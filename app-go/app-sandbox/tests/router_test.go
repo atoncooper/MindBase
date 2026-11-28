@@ -60,14 +60,17 @@ func routerTestConfig() *config.Config {
 }
 
 type harness struct {
-	engine  http.Handler
-	store   *repo.Memory
-	rt      *runtime.Fake
-	cfg     *config.Config
-	execSvc *service.ExecutionService
-	leases  *service.LeaseManager
-	quota   *service.QuotaService
-	pingErr error
+	engine    http.Handler
+	store     *repo.Memory
+	rt        *runtime.Fake
+	cfg       *config.Config
+	execSvc   *service.ExecutionService
+	leases    *service.LeaseManager
+	quota     *service.QuotaService
+	artifacts *service.FakeArtifactStore
+	packages  *service.PackageService
+	pipGuard  *service.PipGuard
+	pingErr   error
 }
 
 func newHarness(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.Config)) *harness {
@@ -80,8 +83,17 @@ func newHarness(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.C
 	m := metrics.New()
 	rt := runtime.NewFakeWith(fakeOpts)
 	quota := service.NewQuotaService(cfg, store, m)
+	workspace := service.NewWorkspaceManager(cfg, rt, store, store, store, store, quota, m)
+	packages := service.NewPackageService(service.PackageDeps{
+		Config: cfg, Runtime: rt, Packages: store, Events: store, Audit: store, Metrics: m,
+	})
+	pipGuard := service.NewPipGuard(cfg, rt, store, m)
 	leases := service.NewLeaseManager(cfg, rt, store, store, store, quota, m)
+	leases.SetWorkspaceManager(workspace)
+	leases.SetPackageLayerProvider(packages)
 	admission := service.NewAdmission(cfg, m)
+	artifactStore := service.NewFakeArtifactStore()
+	lifecycle := service.NewArtifactLifecycle(cfg, store, artifactStore, store, quota, m)
 	execSvc := service.NewExecutionService(service.ExecutionDeps{
 		Config:        cfg,
 		Executions:    store,
@@ -92,23 +104,34 @@ func newHarness(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.C
 		Quota:         quota,
 		Admission:     admission,
 		Runtime:       rt,
-		ArtifactStore: service.NewFakeArtifactStore(),
+		ArtifactStore: artifactStore,
+		Workspace:     workspace,
+		Lifecycle:     lifecycle,
+		PipGuard:      pipGuard,
 		Metrics:       m,
 	})
 	leases.SetCanceler(execSvc)
 	admin := service.NewAdminService(service.AdminDeps{
-		Config:       cfg,
-		Leases:       store,
-		Executions:   store,
-		Artifacts:    store,
-		Usage:        store,
-		Audit:        store,
-		Queries:      store,
-		ExecService:  execSvc,
-		LeaseManager: leases,
-		Quota:        quota,
+		Config:        cfg,
+		Leases:        store,
+		Executions:    store,
+		Artifacts:     store,
+		Usage:         store,
+		Audit:         store,
+		Queries:       store,
+		Workspaces:    store,
+		ExecService:   execSvc,
+		LeaseManager:  leases,
+		Quota:         quota,
+		Workspace:     workspace,
+		Lifecycle:     lifecycle,
+		ArtifactStore: artifactStore,
+		Packages:      packages,
 	})
-	h := &harness{store: store, rt: rt, cfg: cfg, execSvc: execSvc, leases: leases, quota: quota}
+	h := &harness{store: store, rt: rt, cfg: cfg, execSvc: execSvc, leases: leases, quota: quota, artifacts: artifactStore, packages: packages, pipGuard: pipGuard}
+	if h.cfg.Packages.Enabled {
+		packages.Start(context.Background())
+	}
 	h.engine = New(Deps{
 		Cfg:         cfg,
 		Executions:  execSvc,
@@ -121,6 +144,7 @@ func newHarness(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.C
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
+		packages.Shutdown(ctx)
 		execSvc.Shutdown(ctx)
 	})
 	return h

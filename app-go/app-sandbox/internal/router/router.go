@@ -209,6 +209,18 @@ func respondError(c *gin.Context, err error) {
 		c.JSON(http.StatusServiceUnavailable, dto.QueueErrorResponse{Detail: "沙箱执行队列已满，请稍后重试", Kind: "sandbox_queue"})
 	case errors.Is(err, service.ErrQueueTimeout):
 		c.JSON(http.StatusTooManyRequests, dto.QueueErrorResponse{Detail: "沙箱执行排队超时，请稍后重试", Kind: "sandbox_queue"})
+	case errors.Is(err, service.ErrWorkspaceBusy):
+		apiErr(c, http.StatusConflict, "工作区正在被租约或执行占用，无法清理")
+	case errors.Is(err, service.ErrStorageDisabled):
+		apiErr(c, http.StatusServiceUnavailable, "存储生命周期功能未启用")
+	case errors.Is(err, service.ErrPackagesDisabled):
+		apiErr(c, http.StatusServiceUnavailable, "依赖管理未启用（packages.enabled=false）")
+	case errors.Is(err, service.ErrPackageJobNotFound):
+		apiErr(c, http.StatusNotFound, "依赖任务不存在")
+	case errors.Is(err, service.ErrBuildNotPublished):
+		apiErr(c, http.StatusConflict, "该构建不是已发布的安装构建，无法回滚")
+	case errors.Is(err, service.ErrPackageQueueFull):
+		apiErr(c, http.StatusServiceUnavailable, "依赖任务队列已满，请稍后重试")
 	case errors.Is(err, context.Canceled):
 		apiErr(c, http.StatusRequestTimeout, "请求已取消")
 	case errors.Is(err, context.DeadlineExceeded):

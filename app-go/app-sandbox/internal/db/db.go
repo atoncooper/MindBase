@@ -1,7 +1,7 @@
 // Package db initializes the GORM MySQL connection against the shared mind_base
 // database and owns the app-sandbox schema.
 //
-// Migration policy: AutoMigrate of the five sandbox_* tables ONLY (CREATE /
+// Migration policy: AutoMigrate of the six sandbox_* tables ONLY (CREATE /
 // additive ALTER). The service never touches other services' tables; a guard
 // test pins the owned table list.
 package db
@@ -31,6 +31,11 @@ var OwnedModels = []any{
 	&model.SandboxArtifact{},
 	&model.SandboxUsageDaily{},
 	&model.SandboxAudit{},
+	&model.SandboxWorkspace{},
+	&model.SandboxPackage{},
+	&model.SandboxPackageEvent{},
+	&model.SandboxPackageBuild{},
+	&model.SandboxPackageLayer{},
 }
 
 // Init opens MySQL. dsn may be SQLAlchemy-style (mysql+aiomysql://...).

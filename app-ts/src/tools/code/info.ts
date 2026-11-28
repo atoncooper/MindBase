@@ -7,7 +7,8 @@ export function createSandboxInfoTool(execution: CodeInfoPort) {
     name: "sandbox_info",
     description:
       "查询当前代码沙箱的镜像、CPU/内存、网络策略和 app-sandbox 接受的 language 列表。" +
-      "写代码前先调用，避免使用镜像中不存在的 bash/node/pwsh 或科学计算包。",
+      "写代码前先调用，避免使用镜像中不存在的 bash/node/pwsh 或科学计算包。" +
+      "注意：运行期禁止安装依赖，只有管理员预置的包可以 import；缺依赖时如实告知用户由管理员预置，不要尝试安装。",
     inputSchema: {} as Record<string, unknown>,
     defaultTimeoutMs: 15_000,
     async execute(_args, _ctx, signal) {

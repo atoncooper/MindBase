@@ -26,7 +26,14 @@ identity is never accepted from a request body.
   artifacts with paged text/binary reads.
 - **Workspace tools**: paged text read/write, artifact reads, runtime capability
   info, and grep/shell fallbacks.
-- **Admin API** for app-admin (read-only views + cancel/release, `X-Admin-Token`).
+- **Per-uid persistent workspace**: Docker named volume `sandbox-ws-{uid}` mounted at
+  `/workspace` (config `workspace.*`), initialized with `code/analysis/outputs/home`
+  plus `/code` + `/output` symlinks; the volume survives lease release and is
+  reclaimed by the TTL/LRU sweeper through a short-lived helper sandbox.
+- **Artifact lifecycle**: per-tier TTL + standing per-uid byte quota with LRU
+  pruning, orphan object/row reconciliation, and a storage admin API.
+- **Admin API** for app-admin (read-only views + cancel/release + storage
+  overview/purge, `X-Admin-Token`).
 
 ## Architecture
 
@@ -49,8 +56,15 @@ app-sandbox (Gin :8017)
    │
    ├─ runtime.Runtime  ─ fake (tests/demo) | opensandbox (lifecycle + execd)
    └─ tests/            ─ black-box tests (all test files live here)
+   ├─ WorkspaceManager ─ per-uid volume mount/init/measure/quota/purge
+   ├─ ArtifactLifecycle ─ TTL, per-uid LRU quota, orphan reconciliation
+   ├─ PackageService   ─ resolve/install job workers, active layer manifest, rollback
+   ├─ PipGuard         ─ blocked-install / ModuleNotFoundError telemetry into
+   │                     sandbox_package_event (module→distribution aliases)
    └─ MySQL mind_base   ─ sandbox_lease / sandbox_execution / sandbox_artifact /
-                          sandbox_usage_daily / sandbox_audit
+                          sandbox_workspace / sandbox_usage_daily / sandbox_audit /
+                          sandbox_package / sandbox_package_build /
+                          sandbox_package_layer / sandbox_package_event
 ```
 
 The runtime is the source of truth for a sandbox; MySQL stores leases,
@@ -63,13 +77,62 @@ never stored — only `code_sha256`, stdout/stderr previews and captured output.
 |---|---|
 | `sandbox_lease` | id, uid, project_id, purpose, runtime, runtime_id, spec_hash, state, expires_at, last_used_at, created_at |
 | `sandbox_execution` | id, lease_id, uid, project_id, purpose, language, code_sha256, status, exit_code, timeout_ms, stdout/stderr bytes+preview+full, artifact_prefix, error_code, started_at, deadline_at, finished_at |
-| `sandbox_artifact` | id, execution_id, uid, name, object_key, size_bytes, sha256, content_type |
+| `sandbox_artifact` | id, execution_id, uid, name, object_key (`sandbox/{uid}/{yyyy}/{mm}/{executionId}/{sha16}-{name}`), size_bytes, sha256, content_type, expires_at, pinned, last_access_at |
+| `sandbox_workspace` | uid (PK), volume_name, backend (pvc\|host), state, used_bytes, last_access_at, last_write_at, expires_at, pinned |
 | `sandbox_usage_daily` | uid, day (PK), executions, cpu_millis, artifact_bytes, leases_created |
 | `sandbox_audit` | id, uid, action, execution_id, lease_id, project_id, image, outcome, duration_ms, exit_code, detail, request_id, actor, created_at |
+| `sandbox_package` | name (PK), version, size_bytes, source, installed_at, build_id |
+| `sandbox_package_build` | id (PK), kind (resolve\|install), specs_json, status, stage, resolved_json, log_text, volume_subpath, python_version, created_by, error, created_at, started_at, finished_at |
+| `sandbox_package_layer` | id=1 (single row), active_build_id, active_subpath (v-<buildId>), packages_json, python_version, specs_json, total_size_bytes, updated_at |
+| `sandbox_package_event` | id, name, module, source (blocked_install\|import_error), count, first_seen_at, last_seen_at, sample_uid, sample_purpose, sample_execution_id; UNIQUE(name, module, source) |
 
 `stdout_full` / `stderr_full` are MySQL `LONGTEXT` columns added for the paged
 output API; previews stay as the compact list/detail view. `deadline_at` makes
-the sweeper a plain index range scan.
+the sweeper a plain index range scan. `sandbox_artifact.expires_at/pinned/
+last_access_at` and `sandbox_workspace` are additive AutoMigrate extensions
+(pre-existing artifact rows stay readable with NULL lifecycle columns).
+
+### Storage admin API
+
+```
+GET  /internal/admin/storage/overview
+GET  /internal/admin/storage/workspaces?limit=&sort=
+POST /internal/admin/storage/workspaces/{uid}/purge
+GET  /internal/admin/storage/artifacts?uid=&limit=&sort=
+POST /internal/admin/storage/artifacts/purge   {uid?, before?}
+```
+
+snake_case payloads, Chinese `{detail}` errors, `sandbox_audit` actions
+`storage.*`. Purges go through a helper sandbox (never the host filesystem) and
+are refused while the uid has an active lease/execution.
+
+### Package-layer admin API
+
+```
+GET  /internal/admin/packages                        active layer + installed list + layer volume status
+GET  /internal/admin/packages/events?limit=&source=  missing-dependency leaderboard (count desc)
+GET  /internal/admin/packages/jobs?limit=            recent resolve/install jobs
+GET  /internal/admin/packages/jobs/{id}              job status/stage/resolved tree/log/error
+POST /internal/admin/packages/resolve  {specs:[], python?} -> {job_id}
+POST /internal/admin/packages/install  {specs:[], note?}   -> {job_id}
+POST /internal/admin/packages/rollback {build_id|buildId}  -> {active:{...}}
+```
+
+Jobs run in a bounded worker pool (install jobs are serialized): a resolve job
+creates an ephemeral `purpose=package-build` sandbox (stock builder image, no
+workspace volume, egress allow-all), runs
+`pip install --dry-run --only-binary=:all: --report`, downloads the report and
+parses it; an install job mounts the shared layer volume RW at
+`v-<jobID>`, installs wheels with `--target`, verifies with `pip list`, measures
+with `du -sb` (fail when `packages.maxLayerBytes` is exceeded), then flips the
+active layer row. Failures persist a Chinese error + bounded log and best-effort
+clean the partial subPath through a helper sandbox. A restart marks leftover
+queued/resolving/installing jobs failed. The active subPath is part of the lease
+spec hash, so new leases pick it up immediately while old leases keep their mount.
+Specs are validated server-side: 1..30 entries, <=200 chars, no leading `-`, no
+control characters and no shell metacharacters; only wheel installs are allowed.
+`packages.enabled=false` keeps the legacy image-only behavior (read endpoints
+report `enabled:false`, writes answer 503). Never logs index-URL credentials.
 
 ## Lifecycle and lease semantics
 
@@ -82,8 +145,9 @@ queued → running ─┬─→ succeeded (exit 0)
 
 - Lease states: `creating → ready → busy → idle → releasing → terminated`,
   plus `failed`.
-- Reuse key: `uid | projectId | purpose | image+resources | networkPolicyHash`.
-  Different projects never share a lease; policy changes create a new lease.
+- Reuse key: `uid | projectId | purpose | image+resources | networkPolicyHash |
+  volume identity | packageLayer identity`. Different projects never share a
+  lease; policy, workspace-volume or package-layer changes create a new lease.
 - Default TTL: **1800s**. After a successful execution the DB lease is renewed
   **and** OpenSandbox's `expiresAt` is renewed to `now + TTL + 5min`, so a warm
   sandbox does not die while its DB lease is valid.
@@ -174,6 +238,14 @@ GET    /internal/admin/quota?uid=&day=           usage + tier + limits
 GET    /internal/admin/audit                     uid/action/from/to/page/pageSize
 GET    /internal/admin/config                    runtime/image/resources/leaseTtl/admission
 
+GET    /internal/admin/packages                  active layer + installed packages
+GET    /internal/admin/packages/events           missing-dependency telemetry (limit/source)
+GET    /internal/admin/packages/jobs             recent resolve/install jobs (limit)
+GET    /internal/admin/packages/jobs/{id}        job detail (resolved/log/error)
+POST   /internal/admin/packages/resolve          dry-run dependency resolution
+POST   /internal/admin/packages/install          build + activate a package layer
+POST   /internal/admin/packages/rollback         re-activate a published build
+
 GET    /health      liveness
 GET    /ready       200/503 (MySQL ping)
 GET    /metrics     Prometheus text exposition
@@ -228,9 +300,17 @@ Project chats require an approved experiment before the execution/file tools run
 
 ## Runtime image
 
-Default config image is `python:3.12`; the reference deployment uses the
-optional **bash + PowerShell** image built from
-`app-go/app-sandbox/images/pwsh.Dockerfile`:
+**User sandboxes ship the hardened image by default in compose:**
+`SANDBOX_RUNTIME_IMAGE=mindbase-sandbox-python:3.12-hardened`
+(build with `deploy/sandbox/build.sh`; it has no installer, see the package-layer
+section above). Without the hardened image the pip guard telemetry still works
+(code/stderr scanning) but the shim/log path and runtime install blocking do not.
+
+The bare `python:3.12` fallback is for builder sandboxes only (`packages.builderImage`,
+which **must** have pip). The reference deployment can alternatively use the
+optional **bash + PowerShell** image built from `app-go/app-sandbox/images/pwsh.Dockerfile`
+(note: that image still contains pip and therefore does not enforce the guard —
+extend its Dockerfile the same way if it becomes the runtime image):
 
 ```bash
 docker build -f app-go/app-sandbox/images/pwsh.Dockerfile -t mindbase/sandbox-pwsh:7.4 .
@@ -372,7 +452,18 @@ nesting) + project-root `.env` (best effort). Shared fallbacks:
 | `SANDBOX__RUNTIME__TYPE` | `fake` | `fake` or `opensandbox` |
 | `SANDBOX__RUNTIME__OPENSANDBOX__LIFECYCLE_BASE_URL` | — | lifecycle server |
 | `SANDBOX__RUNTIME__OPENSANDBOX__EXECD_BASE_URL` | — | execd base URL |
-| `SANDBOX__RUNTIME__IMAGE` | `python:3.12` | sandbox image (compose uses alpine) |
+| `SANDBOX__RUNTIME__IMAGE` | `python:3.12` (compose: hardened tag) | user sandbox image |
+| `SANDBOX__PACKAGES__ENABLED` | true | package layer + admin install API on/off |
+| `SANDBOX__PACKAGES__LAYER_VOLUME` | `sandbox-packages` | shared layer volume name |
+| `SANDBOX__PACKAGES__MOUNT_PATH` | `/opt/sandbox-packages` | read-only layer mount point |
+| `SANDBOX__PACKAGES__BUILDER_IMAGE` | `python:3.12` | builder sandbox image (must contain pip) |
+| `SANDBOX__PACKAGES__PIP_INDEX_URL` | Tsinghua mirror | builder pip `--index-url` |
+| `SANDBOX__PACKAGES__MAX_LAYER_BYTES` | 2 GiB | fail the build above this size |
+| `SANDBOX__PACKAGES__BUILDER_TIMEOUT_SECONDS` | 600 | one job's budget |
+| `SANDBOX__PACKAGES__WORKER_COUNT` | 2 | bounded job workers (installs serialized) |
+| `SANDBOX__PACKAGES__MODULE_ALIASES` | built-in map | `docx=python-docx,PIL=pillow` CSV override |
+| `SANDBOX__PIP_GUARD__ENABLED` | true | install/import telemetry |
+| `SANDBOX__PIP_GUARD__BLOCK_PACKAGE_INDEX_EGRESS` | true | deny pypi/npm index FQDNs for user sandboxes |
 | `SANDBOX__RUNTIME__RESOURCES__CPU` / `__MEMORY` | 500m / 512Mi | per-sandbox limits |
 | `SANDBOX__LEASE__TTL_SECONDS` / `__MAX_PER_UID` | 1800 / 3 | lease TTL / hard ceiling |
 | `SANDBOX__ADMISSION__MAX_CONCURRENT` / `__MAX_PER_UID` / `__QUEUE_SIZE` / `__QUEUE_TIMEOUT_MS` | 8 / 2 / 32 / 30000 | admission caps |
@@ -389,6 +480,38 @@ nesting) + project-root `.env` (best effort). Shared fallbacks:
 | `SANDBOX__MINIO__ACCESS_KEY` / `__SECRET_KEY` | — | MinIO credentials |
 | `SANDBOX__MINIO__PUBLIC_ENDPOINT` | `/minio-proxy` | browser-visible presign prefix |
 
+## Package layer and pip guard (smart sandbox)
+
+User sandboxes **cannot install packages at runtime**. The hardened runtime image
+(`deploy/sandbox/python-hardened.Dockerfile`, tag `mindbase-sandbox-python:3.12-hardened`)
+removes pip/setuptools/wheel and the bundled ensurepip wheels, replaces
+`pip`/`pip3` with a shim that appends its argv to
+`/workspace/.sandbox/blocked-install.log` and exits 1, makes site-packages
+read-only (best effort) and drops curl/wget. Dependencies come only from the
+admin one-click install: a read-only layer volume mounted at
+`/opt/sandbox-packages` with `PYTHONPATH` injected.
+
+- **Telemetry** (`pipGuard.enabled`): before each exec the submitted code/command
+  is scanned for pip/pip3/ensurepip/uv/npm/yarn/pnpm install patterns
+  (`blocked_install`); after each exec stderr is parsed for
+  `ModuleNotFoundError`/`ImportError` (`import_error`), and the shim log is
+  downloaded, parsed and truncated (so a reused lease does not double count).
+  Rows are upserted into `sandbox_package_event` by `(name, module, source)` with
+  `count++`; import modules are normalized through `packages.moduleAliases`
+  (`docx`→`python-docx`, `PIL`→`pillow`, `yaml`→`pyyaml`, `cv2`→`opencv-python`,
+  `sklearn`→`scikit-learn`, `bs4`→`beautifulsoup4`, `pptx`→`python-pptx`, …). No
+  user code/output content is stored. Telemetry is best effort: it never fails
+  an execution.
+- **Egress** (`pipGuard.blockPackageIndexEgress`): user-sandbox network policies
+  get explicit `deny` rules for `pypi.org`, `files.pythonhosted.org` and
+  `registry.npmjs.org`; builder sandboxes are exempt (allow-all, they need the
+  index). The rule set is part of the lease policy hash.
+- **Layer identity**: `(layerVolume, activeSubpath)` is hashed into the lease
+  `specHash`, so activating/rolling back a layer never reuses a sandbox with the
+  previous mount. New leases pick up a layer change immediately; old leases keep
+  their mount until TTL release.
+- **Ops**: `deploy/sandbox/README.md` (build + smoke test) and compose env
+  toggles `SANDBOX_RUNTIME_IMAGE`, `SANDBOX_PACKAGES_*`, `SANDBOX_PIP_GUARD_*`.
 ## Run locally (fake runtime)
 
 ```bash

@@ -95,8 +95,10 @@ func NewMinioArtifactStore(cfg *config.Config, rt runtime.Runtime) (*MinioArtifa
 	return store, nil
 }
 
-// Collect implements ArtifactStore.
-func (m *MinioArtifactStore) Collect(ctx context.Context, sandboxID string, globs []string) ([]ArtifactCandidate, error) {
+// Collect implements ArtifactStore. The object key is the contract layout
+// sandbox/{uid}/{yyyy}/{mm}/{executionId}/{sha16}-{name}; keyPrefix carries
+// sandbox/{uid}/{yyyy}/{mm}/{executionId}.
+func (m *MinioArtifactStore) Collect(ctx context.Context, sandboxID string, globs []string, keyPrefix string) ([]ArtifactCandidate, error) {
 	globs = normalizeGlobs(globs)
 	if len(globs) == 0 {
 		return nil, nil
@@ -121,7 +123,7 @@ func (m *MinioArtifactStore) Collect(ctx context.Context, sandboxID string, glob
 		sum := sha256.Sum256(data)
 		sha := hex.EncodeToString(sum[:])
 		name := path.Base(file.Path)
-		key := "sandbox/" + sandboxID + "/" + sha[:16] + "-" + sanitizeName(name)
+		key := artifactObjectKey(keyPrefix, sha, name)
 		contentType := mime.TypeByExtension(path.Ext(name))
 		if contentType == "" {
 			contentType = "application/octet-stream"
@@ -160,6 +162,34 @@ func (m *MinioArtifactStore) Read(ctx context.Context, objectKey string, maxByte
 		return nil, fmt.Errorf("artifact exceeds %d bytes", maxBytes)
 	}
 	return data, nil
+}
+
+// Delete implements ArtifactStore (a missing object is not an error).
+func (m *MinioArtifactStore) Delete(ctx context.Context, objectKey string) error {
+	if strings.TrimSpace(objectKey) == "" {
+		return nil
+	}
+	err := m.sdk.RemoveObject(ctx, m.bucket, objectKey, minio.RemoveObjectOptions{})
+	if err != nil && minio.ToErrorResponse(err).Code == "NoSuchKey" {
+		return nil
+	}
+	return err
+}
+
+// List implements ArtifactStore: every object under prefix (recursive).
+func (m *MinioArtifactStore) List(ctx context.Context, prefix string) ([]StoredObject, error) {
+	ch := m.sdk.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true})
+	out := make([]StoredObject, 0, 32)
+	for object := range ch {
+		if object.Err != nil {
+			return nil, object.Err
+		}
+		if object.Key == "" || strings.HasSuffix(object.Key, "/") {
+			continue
+		}
+		out = append(out, StoredObject{Key: object.Key, SizeBytes: object.Size})
+	}
+	return out, nil
 }
 
 func (m *MinioArtifactStore) Presign(ctx context.Context, objectKey string, ttl time.Duration) (string, error) {
@@ -313,6 +343,20 @@ func globToRegex(pattern string) string {
 
 func shellQuotePath(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+// artifactObjectKey builds the documented object key:
+// {prefix}/{sha16}-{sanitized name}. A missing prefix falls back to the
+// legacy sandbox-artifacts root so old call sites keep working.
+func artifactObjectKey(prefix, sha, name string) string {
+	if prefix == "" {
+		prefix = "sandbox-artifacts"
+	}
+	short := sha
+	if len(short) > 16 {
+		short = short[:16]
+	}
+	return strings.TrimRight(prefix, "/") + "/" + short + "-" + sanitizeName(path.Base(name))
 }
 
 func sanitizeName(name string) string {

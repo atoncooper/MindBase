@@ -7,14 +7,19 @@ import (
 )
 
 // The service must never grow DDL for tables owned by another service: pin the
-// owned table list (plan §3: exactly five sandbox_* tables).
+// owned table list (smart-sandbox §3: storage + package-layer sandbox_* tables).
 func TestOwnedTablesAreExactlyTheSandboxTables(t *testing.T) {
 	want := []string{
 		"sandbox_artifact",
 		"sandbox_audit",
 		"sandbox_execution",
 		"sandbox_lease",
+		"sandbox_package",
+		"sandbox_package_build",
+		"sandbox_package_event",
+		"sandbox_package_layer",
 		"sandbox_usage_daily",
+		"sandbox_workspace",
 	}
 	if got := OwnedTables(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("owned tables drifted from plan §3:\n got: %v\nwant: %v", got, want)

@@ -25,6 +25,14 @@ type FakeOptions struct {
 	NotFound bool
 	// ExecFn overrides Exec entirely (timeouts, custom output, ...).
 	ExecFn func(ctx context.Context, req ExecRequest) (*ExecResult, error)
+	// Files seeds the fake filesystem read by DownloadFile (path -> content).
+	// The package pipeline uses it for the pip --report JSON.
+	Files map[string][]byte
+	// DownloadFn overrides DownloadFile entirely (scripted package reports).
+	DownloadFn func(ctx context.Context, sandboxID, path string, maxBytes int64) ([]byte, error)
+	// WriteOK lets WriteFile store content and succeed instead of erroring
+	// (pip-guard log truncation tests).
+	WriteOK bool
 }
 
 // Fake is an in-process Runtime for tests and local demos. It keeps created
@@ -37,6 +45,10 @@ type Fake struct {
 	creates   int
 	deletes   int
 	execs     int
+	// createdSpecs records every Create spec (assert builder mounts/purpose).
+	createdSpecs []CreateSpec
+	// writes records files written through WriteFile (WriteOK mode).
+	writes map[string]string
 }
 
 // NewFake returns a Fake with canned success output.
@@ -47,12 +59,13 @@ func NewFake() *Fake {
 			ExitCode: 0,
 		},
 		sandboxes: make(map[string]*Sandbox),
+		writes:    make(map[string]string),
 	}
 }
 
 // NewFakeWith returns a Fake configured with opts.
 func NewFakeWith(opts FakeOptions) *Fake {
-	f := &Fake{options: opts, sandboxes: make(map[string]*Sandbox)}
+	f := &Fake{options: opts, sandboxes: make(map[string]*Sandbox), writes: make(map[string]string)}
 	if f.options.Stdout == "" && opts.ExecFn == nil && !opts.FailExec {
 		f.options.Stdout = "hello from sandbox\n"
 	}
@@ -71,6 +84,13 @@ func (f *Fake) Calls() (int, int, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.creates, f.execs, f.deletes
+}
+
+// CreatedSpecs returns the Create specs recorded so far (copy).
+func (f *Fake) CreatedSpecs() []CreateSpec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]CreateSpec(nil), f.createdSpecs...)
 }
 
 // SandboxCount returns the number of live fake sandboxes.
@@ -110,6 +130,7 @@ func (f *Fake) Create(ctx context.Context, spec CreateSpec) (*Sandbox, error) {
 	f.mu.Lock()
 	f.sandboxes[sb.ID] = sb
 	f.creates++
+	f.createdSpecs = append(f.createdSpecs, spec)
 	f.mu.Unlock()
 	out := *sb
 	return &out, nil
@@ -139,9 +160,24 @@ func (f *Fake) Delete(_ context.Context, sandboxID string) error {
 	return nil
 }
 
-// WriteFile implements Runtime: fake sandboxes have no real filesystem.
-func (f *Fake) WriteFile(_ context.Context, _ string, _ File) error {
-	return fmt.Errorf("fake runtime: file writes are not supported")
+// WriteFile implements Runtime: only when WriteOK is configured (the fake has no
+// real filesystem); otherwise it reports the documented unsupported error.
+func (f *Fake) WriteFile(_ context.Context, _ string, file File) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.options.WriteOK {
+		return fmt.Errorf("fake runtime: file writes are not supported")
+	}
+	f.writes[file.Path] = file.Content
+	return nil
+}
+
+// WrittenFile returns the content last written through WriteFile.
+func (f *Fake) WrittenFile(path string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	content, ok := f.writes[path]
+	return content, ok
 }
 
 // Renew implements Runtime: fake sandboxes do not expire independently.
@@ -149,9 +185,23 @@ func (f *Fake) Renew(_ context.Context, _ string, _ time.Time) error {
 	return nil
 }
 
-// DownloadFile implements Runtime: the fake backend has no real filesystem.
-func (f *Fake) DownloadFile(_ context.Context, _, _ string, _ int64) ([]byte, error) {
-	return nil, errors.New("fake runtime: file download not supported")
+// DownloadFile implements Runtime: DownloadFn wins, then the seeded Files map.
+func (f *Fake) DownloadFile(ctx context.Context, sandboxID, path string, maxBytes int64) ([]byte, error) {
+	f.mu.Lock()
+	download := f.options.DownloadFn
+	content, ok := f.options.Files[path]
+	f.mu.Unlock()
+	if download != nil {
+		return download(ctx, sandboxID, path, maxBytes)
+	}
+	if !ok {
+		return nil, errors.New("fake runtime: file download not supported")
+	}
+	out := append([]byte(nil), content...)
+	if maxBytes > 0 && int64(len(out)) > maxBytes {
+		return nil, fmt.Errorf("artifact exceeds %d bytes", maxBytes)
+	}
+	return out, nil
 }
 
 // Exec implements Runtime.

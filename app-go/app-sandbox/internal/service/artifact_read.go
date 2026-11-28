@@ -70,6 +70,9 @@ func (s *ExecutionService) ReadArtifact(ctx context.Context, uid int64, executio
 	if err != nil {
 		return nil, fmt.Errorf("read artifact: %w", err)
 	}
+	if s.lifecycle != nil {
+		s.lifecycle.Touch(ctx, []string{row.ID})
+	}
 	result := &ArtifactReadResult{
 		ExecutionID: executionID,
 		Name:        row.Name,

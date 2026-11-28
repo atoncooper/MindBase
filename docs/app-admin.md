@@ -2,7 +2,7 @@
 
 > 管理后台由 `app-admin`（Nginx 静态 UI，`:3001`，仅回环）+ `app-admin-api`（Go + Gin，`:8016`，仅回环）组成；UI 经同源 `/api` 代理到 API，不经过主站公网 Nginx/APISIX。
 > **2026-11-03 起支付域合并**：原独立服务 `app-pay-admin`（Go + SSR WebUI，:8003，profile `pay-admin`）已退役，支付运营能力（订单/会员/权益事件/SKU 管理、会员补偿开通、退款复核）并入本服务；统一账户（`admin_user`）、统一会话（`admin_session`）、统一角色（`admin`/`viewer`）、统一审计（`admin_audit` + 资金 JSONL）。
-> 业务域 = 云盘分享**先分享后审核**（plan/1.0.16）+ 支付域**只读运营查询 + 两类资金写 + SKU 目录 CRUD**（会员补偿开通、退款复核审批、商品目录为权威表可直接增删改）+ 沙箱控制层管理面 + 控制台账户管理。
+> 业务域 = 云盘分享**先分享后审核**（plan/1.0.16）+ 支付域**只读运营查询 + 两类资金写 + SKU 目录 CRUD**（会员补偿开通、退款复核审批、商品目录为权威表可直接增删改）+ 沙箱控制层管理面（含**依赖供应链**与**存储/产物治理**）+ 控制台账户管理。
 > 内容能力 = **受控预览**（Issue #154）：admin 角色可依法预览分享内文件（用户创建分享时已单独确认告知）；**无下载、绝不直连 MinIO**。
 
 ## 定位与红线
@@ -25,7 +25,7 @@
 | `/login` | 登录；`mustChangePassword=true` 时**强制先改密**（POST `/api/me/password`）再进后台 |
 | `/shares` | 分享审核：筛选（审核状态 / 属主 uid / 关键词 / 是否已撤销 / **内容状态**）+ 元数据表格 + **每行「查看」详情抽屉**（元数据 + 分享内文件列表 + 受控预览入口）+ **放行 / 封杀 / 解封**（reason 弹窗，封杀必填）。**默认只看「目标内容存在」的可审核分享**，目标已删除的存量记录需切到「内容：全部/目标已删除」查看（仅审计，无可审核内容）；预览与审核操作仅 admin |
 | `/users` | 用户只读：uid / email / phone / nickname / status / 角色 Tag；行点击抽屉看角色明细。查询框**自动识别** UID（数字）/ 11 位手机号（1[3-9] 开头）/ 邮箱（含 @），前端正则校验 + 后端二次校验，非法输入不发起请求 |
-| `/sandbox` | 沙箱控制层面板：概览 / 执行 / 租约 / 配额 / 审计（详见下文「沙箱管理」） |
+| `/sandbox` | 沙箱控制层面板：概览 / 执行 / 租约 / 配额 / 审计 + **依赖管理**（包层、缺失依赖榜单、解析/安装/回滚）+ **存储管理**（工作区与产物用量/清理）（详见下文「沙箱管理」） |
 | `/pay/orders`、`/pay/orders/:orderNo` | 支付订单列表（订单号/UID/交易号/状态/渠道/创建时间范围）与详情（Descriptions + 回调流水 Table） |
 | `/pay/memberships`、`/pay/memberships/:uid/events` | 会员（UID 查询 + 全量分页；行操作「权益流水」→ 单人事件流） |
 | `/pay/events` | 全局权益事件流（uid/type 筛选，ADMIN_GRANT 审计用） |
@@ -78,7 +78,7 @@ IP 白名单检查应用实际看到的 TCP 对端地址，**不读取 `X-Forwar
 | POST | `/api/shares/:id/approve` | admin | → `approved` + audit |
 | GET | `/api/shares/:id/files/:file_id/preview` | admin | 受控内容预览（短时效内联授权；非分享范围/已删除 404；未配置 500；每次审计 `preview_content`） |
 | POST | `/api/logout` | 登录 | 登出当前会话 |
-| GET | `/api/audit?action=&admin=&page=&pageSize=` | viewer+ | 审计倒序（含登录失败/新设备/新 IP/会话不匹配、`pay_grant` / `pay_refund_approve` / `pay_refund_reject` / `pay_product_*` / `account_*` / 沙箱写动作） |
+| GET | `/api/audit?action=&admin=&page=&pageSize=` | viewer+ | 审计倒序（含登录失败/新设备/新 IP/会话不匹配、`pay_grant` / `pay_refund_approve` / `pay_refund_reject` / `pay_product_*` / `account_*` / 沙箱写动作：执行取消、租约回收、`package.*` 安装/回滚、`storage.*` 清理） |
 
 ### 支付运营（`/api/pay/**`；支付模块关闭时整组 503）
 
@@ -271,7 +271,7 @@ cd frontend-admin && pnpm i && pnpm dev   # http://localhost:3001，/api 代理�
 
 > app-admin 兼作**沙箱控制层（app-sandbox）的管理面板**。app-admin 不直连 sandbox_* 表：所有数据经 app-sandbox 的 `/internal/admin/*` 内部 API 获取，沙箱状态以控制层为唯一真相。
 
-**角色**：`viewer` 只读（页面按钮禁用）；`admin` 可执行「取消执行」「强制回收租约」。真正的门禁在 app-admin `requireAdmin()`（403 兜底）。
+**角色**：`viewer` 只读（页面按钮禁用）；`admin` 可执行「取消执行」「强制回收租约」，以及新增的依赖安装/回滚与存储清理。真正的门禁在 app-admin `requireAdmin()`（403 兜底）。
 
 **代理端点**（app-admin `/api/sandbox/*`，session 登录后）：
 
@@ -287,7 +287,43 @@ cd frontend-admin && pnpm i && pnpm dev   # http://localhost:3001，/api 代理�
 | GET | `/api/sandbox/audit` | viewer+ | `GET /internal/admin/audit` |
 | GET | `/api/sandbox/config` | viewer+ | `GET /internal/admin/config` |
 
-**错误映射**：未配置 → 503 `{detail:"sandbox 管理未配置"}`；上游 4xx → 原状态 + detail；上游 5xx/不可达/非法 JSON → 502 `{detail:"sandbox 服务不可用"}`。写操作成功后写 app-admin 审计（`sandbox.execution.cancel` / `sandbox.lease.release`），审计失败则整次操作返回 500。
+### 依赖管理（新增，`/api/sandbox/packages*`）
+
+> 沙箱**禁运行期安装**，依赖只能由管理员预置。页面不手敲安装命令；安装输入仅包名/版本约束（spec 字符串），依赖解析、体积/冲突检查与构建全部由 app-sandbox 后端完成（契约见 [smart-sandbox.md](smart-sandbox.md) §4/§6）。agent 被拦截的安装尝试与 stderr 的 `ModuleNotFoundError` 会归并进「缺失依赖」榜单，作为安装依据。
+>
+> **联调状态**：上游 app-sandbox 的 `packages` 路由由 follow-up task-9 交付，当前尚未实现；联调完成前依赖管理 Tab 会返回上游 4xx/5xx 空态（app-admin 代理与页面已就绪），存储管理 Tab 不受影响。见 [code-execution.md](code-execution.md) §八。
+
+| 方法 | 路径 | 角色 | 上游 app-sandbox（`/internal/admin/*`） | 说明 |
+|---|---|---|---|---|
+| GET | `/api/sandbox/packages` | viewer+ | `GET /internal/admin/packages` | active build + 已安装包列表 + 包层状态 |
+| GET | `/api/sandbox/packages/events?limit=&source=` | viewer+ | `GET /internal/admin/packages/events` | 缺失依赖统计（`blocked_install` / `import_error`），按次数倒序 |
+| POST | `/api/sandbox/packages/resolve` | admin | `POST /internal/admin/packages/resolve` | dry-run 依赖解析（依赖树/体积/冲突），返回 jobId |
+| POST | `/api/sandbox/packages/install` | admin | `POST /internal/admin/packages/install` | 构建新包层并激活 |
+| GET | `/api/sandbox/packages/jobs/{id}`、`/api/sandbox/packages/jobs?limit=` | viewer+ | `GET /internal/admin/packages/jobs*` | 任务状态/阶段/日志/解析结果、最近任务 |
+| POST | `/api/sandbox/packages/rollback` | admin | `POST /internal/admin/packages/rollback` | 回滚到历史 build |
+
+- **生效方式**：安装成功后**新 lease** 挂载新只读包层立即生效；旧 lease 不变（管理台可另行回收旧 lease）。
+- **审计**：解析/安装/回滚均落 app-sandbox `sandbox_audit`（`package.*`）与 app-admin `admin_audit`；actor = 登录管理员。
+- **角色**：viewer 只读（列表/日志/统计），安装/回滚/resolve 仅 admin；写操作 403 由 `requireAdmin()` 兜底。
+- **安全**：页面不展示包源凭证；安装只接受 spec 字符串，不允许任意 shell 命令。
+
+### 存储管理（新增，`/api/sandbox/storage*`）
+
+> 每 uid 的 `/workspace` 是持久命名卷（跨运行保留，空闲 TTL 默认 30 天 + 档位容量配额按 LRU 回收）；执行产物导出到 MinIO，按档位 TTL（free 7 天 / vip 30 天 / svip 90 天）+ 每 uid 配额 LRU + 孤儿对账 + MinIO lifecycle 兜底回收。管理台只做**查看与清理**，不提供产物内容下载。
+
+| 方法 | 路径 | 角色 | 上游 app-sandbox（`/internal/admin/*`） | 说明 |
+|---|---|---|---|---|
+| GET | `/api/sandbox/storage/overview` | viewer+ | `GET /internal/admin/storage/overview` | 工作区 + 产物汇总（总量/配额/临期/驱逐） |
+| GET | `/api/sandbox/storage/workspaces?limit=&sort=` | viewer+ | `GET /internal/admin/storage/workspaces` | 每 uid 工作区用量/最后访问/过期时间 |
+| POST | `/api/sandbox/storage/workspaces/{uid}/purge` | admin | `POST /internal/admin/storage/workspaces/{uid}/purge` | 清空该 uid 工作区文件 |
+| GET | `/api/sandbox/storage/artifacts?uid=&limit=` | viewer+ | `GET /internal/admin/storage/artifacts` | 产物统计/明细（元数据） |
+| POST | `/api/sandbox/storage/artifacts/purge` | admin | `POST /internal/admin/storage/artifacts/purge` | 按条件（`uid` / `before`）清理产物 |
+
+- **不可逆**：工作区 purge 与产物清理会删除对象与元数据，仅 admin 可执行；写操作双审计（`storage.*`）。
+- **viewer 只读**：只能查看用量/临期/统计，不显示清理按钮（后端 403 兜底）。
+- **保留策略说明**：页面展示与 [smart-sandbox.md](smart-sandbox.md) §2/§7 一致；策略在 app-sandbox 配置（`workspace.ttlSeconds`、`workspace.quota`、`artifacts.ttlByTier`、`artifacts.quotaByTier`、`artifacts.sweepIntervalSeconds`）。
+
+**错误映射**：未配置 → 503 `{detail:"sandbox 管理未配置"}`；上游 4xx → 原状态 + detail；上游 5xx/不可达/非法 JSON → 502 `{detail:"sandbox 服务不可用"}`。写操作成功后写 app-admin 审计（既有 `sandbox.execution.cancel` / `sandbox.lease.release`，新增依赖/存储写动作见上两节），审计失败则整次操作返回 500。
 
 **配置**（两边同时设置才启用；半配置自动清空并告警）：
 

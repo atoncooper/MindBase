@@ -21,6 +21,13 @@ type SweepReport struct {
 	ReleasingRetried   int `json:"releasingRetried"`
 	RuntimeMissing     int `json:"runtimeMissing"`
 	Orphans            int `json:"orphans"`
+	// Storage lifecycle counters (workspace TTL/LRU + artifact TTL/LRU/orphans).
+	WorkspacesPurged int `json:"workspacesPurged"`
+	WorkspacesFailed int `json:"workspacesFailed"`
+	ArtifactsExpired int `json:"artifactsExpired"`
+	ArtifactsPruned  int `json:"artifactsPruned"`
+	ArtifactOrphans  int `json:"artifactOrphans"`
+	ArtifactMissing  int `json:"artifactMissing"`
 }
 
 // Sweeper reclaims everything the happy path leaves behind: expired leases,
@@ -38,6 +45,11 @@ type Sweeper struct {
 	rt         runtime.Runtime
 	metrics    *metrics.Metrics
 	now        func() time.Time
+
+	workspace     *WorkspaceManager
+	lifecycle     *ArtifactLifecycle
+	lastWorkspace time.Time
+	lastArtifacts time.Time
 }
 
 // NewSweeper wires the sweeper.
@@ -60,6 +72,12 @@ func NewSweeper(
 		metrics:    m,
 		now:        time.Now,
 	}
+}
+
+// SetStorage wires the workspace + artifact lifecycle passes (nil = disabled).
+func (s *Sweeper) SetStorage(workspace *WorkspaceManager, lifecycle *ArtifactLifecycle) {
+	s.workspace = workspace
+	s.lifecycle = lifecycle
 }
 
 // Run blocks until ctx is canceled, sweeping every configured interval.
@@ -179,7 +197,52 @@ func (s *Sweeper) SweepOnce(ctx context.Context) (SweepReport, error) {
 		s.count("runtime_missing")
 	}
 
+	// 6) Storage lifecycle: workspace TTL/LRU and artifact TTL/LRU/orphan passes
+	// run on their own (longer) intervals, not on every 15s lease tick.
+	if s.workspace != nil {
+		interval := s.cfg.WorkspaceSweepInterval()
+		if s.lastWorkspace.IsZero() || now.Sub(s.lastWorkspace) >= interval {
+			wreport, werr := s.SweepWorkspacesOnce(ctx)
+			s.lastWorkspace = now
+			if werr != nil {
+				slog.Warn("[SWEEPER] workspace sweep failed", "err", werr)
+			}
+			report.WorkspacesPurged += wreport.Expired + wreport.OverQuota
+			report.WorkspacesFailed += wreport.Failed
+		}
+	}
+	if s.lifecycle != nil {
+		interval := s.cfg.ArtifactSweepInterval()
+		if s.lastArtifacts.IsZero() || now.Sub(s.lastArtifacts) >= interval {
+			areport, aerr := s.SweepArtifactsOnce(ctx)
+			s.lastArtifacts = now
+			if aerr != nil {
+				slog.Warn("[SWEEPER] artifact sweep failed", "err", aerr)
+			}
+			report.ArtifactsExpired += areport.Expired
+			report.ArtifactsPruned += areport.Pruned
+			report.ArtifactOrphans += areport.OrphanObjects
+			report.ArtifactMissing += areport.MissingRows
+		}
+	}
+
 	return report, nil
+}
+
+// SweepWorkspacesOnce runs one workspace TTL/LRU pass (also used by tests).
+func (s *Sweeper) SweepWorkspacesOnce(ctx context.Context) (WorkspaceSweepReport, error) {
+	if s.workspace == nil {
+		return WorkspaceSweepReport{}, nil
+	}
+	return s.workspace.Sweep(ctx, s.now())
+}
+
+// SweepArtifactsOnce runs one artifact TTL/LRU/orphan pass (also used by tests).
+func (s *Sweeper) SweepArtifactsOnce(ctx context.Context) (ArtifactSweepReport, error) {
+	if s.lifecycle == nil {
+		return ArtifactSweepReport{}, nil
+	}
+	return s.lifecycle.Sweep(ctx, s.now())
 }
 
 func (s *Sweeper) count(reason string) {

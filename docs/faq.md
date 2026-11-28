@@ -92,6 +92,18 @@ MySQL 用 `mysqldump`（业务库 `mind_base`、`mind_base_ts` 相关集合在 M
 
 不会。只有 `run_code` 与依赖它的能力不可用；聊天、检索、笔记、文献管理等其余工具正常。
 
+**Q：为什么 agent 不能自己 `pip install` / 装依赖？**
+
+Smart Sandbox 禁止运行期安装：镜像移除了 pip/ensurepip，`pip`/`pip3` 是拦截 shim，包源出口被 egress 策略阻断，site-packages 只读。agent 的安装尝试会被拦截并记入管理员的「缺失依赖」统计（`sandbox_package_event`），工具输出会明确提示「缺少依赖 X；运行期安装已禁用，已上报管理员评估」，并要求如实告知用户任务无法执行。依赖只能由管理员在管理台「沙箱 → 依赖管理」预置（解析 → 确认 → 构建包层，新 lease 生效）；预置后重新执行即可。详见 [smart-sandbox.md](smart-sandbox.md) §6 与 [code-execution.md](code-execution.md) §五。
+
+**Q：沙箱里生成的文件 / 产物去哪了？**
+
+工作区在 `/workspace`（按 uid 持久，跨运行保留）：代码放 `/code`（=`/workspace/code`），产物放 `/output`（=`/workspace/analysis/outputs`）；产物同时导出到 MinIO `sandbox-artifacts`，聊天里以文件卡片提供短时效预签名下载链接（默认 15 分钟）。想长期保存请「保存到云盘」或让 agent 归档到项目/云盘；清理工作区与产物由管理员在「沙箱 → 存储管理」操作。
+
+**Q：沙箱产物保留多久？过期还能找回吗？**
+
+产物 TTL 按会员档位：free 7 天、vip 30 天、svip 90 天；每 uid 另有产物容量配额（free 200MiB / vip 2GiB / svip 10GiB），超限按 LRU 回收，并有孤儿产物对账与 MinIO lifecycle 兜底。下载链接的 15 分钟有效期与保留期是两回事。过期或被回收后不可恢复，需要长期保存请先存到云盘；工作区空闲 30 天后也会回收。
+
 ---
 
 ## 功能

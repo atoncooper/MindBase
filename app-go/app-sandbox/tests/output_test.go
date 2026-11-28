@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	. "app-sandbox/internal/service"
 	"app-sandbox/internal/runtime"
+	. "app-sandbox/internal/service"
 )
 
 func TestExecutionOutputPagingAndOwnership(t *testing.T) {

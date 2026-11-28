@@ -34,6 +34,14 @@ const ACTION_META: Record<string, { label: string; color: string }> = {
   account_create: { label: "新建账户", color: "cyan" },
   account_password_reset: { label: "重置账户密码", color: "gold" },
   account_delete: { label: "删除账户", color: "red" },
+  // 沙箱控制层写操作（app-admin 代理 + 双审计）
+  "sandbox.execution.cancel": { label: "取消执行", color: "orange" },
+  "sandbox.lease.release": { label: "回收租约", color: "orange" },
+  "sandbox.package.resolve": { label: "解析依赖", color: "cyan" },
+  "sandbox.package.install": { label: "安装依赖", color: "geekblue" },
+  "sandbox.package.rollback": { label: "回滚包层", color: "volcano" },
+  "sandbox.storage.workspace.purge": { label: "清空工作区", color: "red" },
+  "sandbox.storage.artifact.purge": { label: "清理产物", color: "red" },
 };
 
 const ACTION_OPTIONS = [
@@ -60,6 +68,13 @@ const ACTION_OPTIONS = [
   { value: "account_create", label: "新建账户" },
   { value: "account_password_reset", label: "重置账户密码" },
   { value: "account_delete", label: "删除账户" },
+  { value: "sandbox.execution.cancel", label: "取消执行" },
+  { value: "sandbox.lease.release", label: "回收租约" },
+  { value: "sandbox.package.resolve", label: "解析依赖" },
+  { value: "sandbox.package.install", label: "安装依赖" },
+  { value: "sandbox.package.rollback", label: "回滚包层" },
+  { value: "sandbox.storage.workspace.purge", label: "清空工作区" },
+  { value: "sandbox.storage.artifact.purge", label: "清理产物" },
 ];
 
 /** 审计目标类型 → 中文标签（未知类型原样展示）。 */
@@ -70,6 +85,11 @@ const TARGET_TYPE_LABEL: Record<string, string> = {
   pay_refund: "退款单",
   pay_product: "商品",
   session: "会话",
+  sandbox_execution: "沙箱执行",
+  sandbox_lease: "沙箱租约",
+  sandbox_package_build: "沙箱构建",
+  sandbox_workspace: "沙箱工作区",
+  sandbox_artifacts: "沙箱产物",
 };
 
 const VIEW_MODE_LABEL: Record<string, string> = {
@@ -281,6 +301,15 @@ function prettyDetail(item: AuditItem): string {
     case "pay_product_disable":
     case "pay_product_delete":
       return productAuditDetail(item.action, raw);
+    case "sandbox.package.install":
+    case "sandbox.package.resolve":
+    case "sandbox.package.rollback":
+    case "sandbox.storage.workspace.purge":
+    case "sandbox.storage.artifact.purge": {
+      // detail = "kind=install job_id=.. note=.. specs=.." / "uid=.. before=.. reason=.."
+      const reason = raw.match(/reason=(.*)$/)?.[1]?.trim();
+      return reason && reason !== "(no reason given)" ? `原因：${reason}` : raw || "-";
+    }
     default:
       return raw || "-";
   }

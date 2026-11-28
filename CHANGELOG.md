@@ -8,6 +8,16 @@
 
 ### Added
 
+- **Smart Sandbox（智能沙箱，2026-11-28）**：管理员治理依赖供应链 + 按 uid 持久工作区 + 产物生命周期。
+  - 运行镜像 `mindbase-sandbox-python:3.12-hardened`（去 pip/ensurepip、pip shim、只读 site-packages），用户沙箱**禁止运行期安装**；
+    被拦截的安装尝试与执行 stderr 的 `ModuleNotFoundError` 归并记录到 `sandbox_package_event`，管理台可查看热度。
+  - 管理台「沙箱 → 依赖管理」：缺失依赖榜单、依赖解析预览（pip --dry-run report）、**一键安装/回滚**（builder 沙箱 +
+    `sandbox-packages` 只读包层按 `subPath` 版本化，新 lease 生效），app-sandbox 新增 `/internal/admin/packages*` API。
+  - 每 uid 持久命名卷 `sandbox-ws-{uid}` 挂载 `/workspace`（`/code`、`/output` 软链）：跨 lease/沙箱保留，TTL+配额 LRU 回收。
+  - MinIO 产物改为 `sandbox/{uid}/{yyyy}/{mm}/{executionId}/{sha16}-名称`，新增 `expires_at/pinned/last_access_at`，
+    TTL+每 uid 配额 LRU+孤儿对账 sweeper；遗留无过期时间行自动回填 TTL。
+  - 管理台「沙箱 → 存储管理」：工作区/产物用量、临期、按 uid 清理、配额/TTL 说明；遵循 viewer 只读、admin 写 + 审计。
+
 - **推理强度改为连续滑杆**：聊天输入栏推理强度从 min/mid/high/max 四档改为 **0–100 连续拖动**（Codex 风格绿→紫渐变轨道，支持键盘微调与本地持久化，旧值自动迁移）；请求字段 `reasoning_effort` 改为数字（后端兼容旧标签与数字字符串），app-ts 新增 `src/agent/reasoning-effort.ts` 统一归一化并映射到网关枚举，附 `test/reasoning-effort.test.ts`。
 
 - **Coding Plan 轮次 token 计量**：用户自带套餐的轮次也按真实 input/output token 记账（独立 5h/日/月窗口 + 按模型拆分，**不扣平台额度**），`GET /quota/summary` 新增 `codingPlan` 段，账户页展示今日/本月已用 token 并注明不计入平台 Credits。

@@ -22,11 +22,14 @@ type MySQL struct {
 func NewMySQL(db *gorm.DB) *MySQL { return &MySQL{db: db} }
 
 var (
-	_ LeaseRepo     = (*MySQL)(nil)
-	_ ExecutionRepo = (*MySQL)(nil)
-	_ ArtifactRepo  = (*MySQL)(nil)
-	_ UsageRepo     = (*MySQL)(nil)
-	_ AuditRepo     = (*MySQL)(nil)
+	_ LeaseRepo        = (*MySQL)(nil)
+	_ ExecutionRepo    = (*MySQL)(nil)
+	_ ArtifactRepo     = (*MySQL)(nil)
+	_ UsageRepo        = (*MySQL)(nil)
+	_ AuditRepo        = (*MySQL)(nil)
+	_ WorkspaceRepo    = (*MySQL)(nil)
+	_ PackageRepo      = (*MySQL)(nil)
+	_ PackageEventRepo = (*MySQL)(nil)
 )
 
 // ── leases ───────────────────────────────────────────────────────────
@@ -329,6 +332,292 @@ func (m *MySQL) ListAuditByUID(ctx context.Context, uid int64, limit int) ([]mod
 	err := m.db.WithContext(ctx).Where("uid = ?", uid).
 		Order("created_at DESC").Limit(clampLimit(limit)).Find(&rows).Error
 	return rows, err
+}
+
+func (m *MySQL) CountActiveExecutionsByUID(ctx context.Context, uid int64) (int64, error) {
+	var n int64
+	err := m.db.WithContext(ctx).Model(&model.SandboxExecution{}).
+		Where("uid = ? AND status IN ?", uid, model.ExecActiveStates).
+		Count(&n).Error
+	return n, err
+}
+
+// ── artifacts (lifecycle) ────────────────────────────────────────────
+
+func (m *MySQL) GetArtifact(ctx context.Context, id string) (*model.SandboxArtifact, error) {
+	var row model.SandboxArtifact
+	err := m.db.WithContext(ctx).Where("id = ?", id).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (m *MySQL) ListArtifactsByUID(ctx context.Context, uid int64, order string, limit int) ([]model.SandboxArtifact, error) {
+	var rows []model.SandboxArtifact
+	err := m.db.WithContext(ctx).Where("uid = ?", uid).
+		Order(artifactOrderClause(order)).Limit(clampLimit(limit)).Find(&rows).Error
+	return rows, err
+}
+
+func (m *MySQL) SumArtifactBytesByUID(ctx context.Context, uid int64) (int64, error) {
+	var total int64
+	err := m.db.WithContext(ctx).Model(&model.SandboxArtifact{}).
+		Where("uid = ?", uid).
+		Select("COALESCE(SUM(size_bytes), 0)").Scan(&total).Error
+	return total, err
+}
+
+func (m *MySQL) DeleteArtifacts(ctx context.Context, ids []string) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res := m.db.WithContext(ctx).Where("id IN ?", ids).Delete(&model.SandboxArtifact{})
+	return res.RowsAffected, res.Error
+}
+
+func (m *MySQL) TouchArtifactAccess(ctx context.Context, ids []string, at time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return m.db.WithContext(ctx).Model(&model.SandboxArtifact{}).
+		Where("id IN ?", ids).Update("last_access_at", at).Error
+}
+
+func (m *MySQL) ListExpiredArtifacts(ctx context.Context, now time.Time, limit int) ([]model.SandboxArtifact, error) {
+	var rows []model.SandboxArtifact
+	err := m.db.WithContext(ctx).
+		Where("pinned = ? AND expires_at IS NOT NULL AND expires_at <= ?", false, now).
+		Order("expires_at ASC").Limit(clampLimit(limit)).Find(&rows).Error
+	return rows, err
+}
+
+func (m *MySQL) ListArtifactUsageByUID(ctx context.Context) ([]ArtifactUsage, error) {
+	var rows []struct {
+		UID   int64 `gorm:"column:uid"`
+		Count int64 `gorm:"column:count"`
+		Bytes int64 `gorm:"column:bytes"`
+	}
+	err := m.db.WithContext(ctx).Model(&model.SandboxArtifact{}).
+		Select("uid, COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes").
+		Group("uid").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ArtifactUsage, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, ArtifactUsage{UID: row.UID, Count: row.Count, Bytes: row.Bytes})
+	}
+	return out, nil
+}
+
+func (m *MySQL) ListArtifactsMissingExpiry(ctx context.Context, limit int) ([]model.SandboxArtifact, error) {
+	var rows []model.SandboxArtifact
+	err := m.db.WithContext(ctx).
+		Where("expires_at IS NULL").
+		Order("created_at ASC").Limit(clampLimit(limit)).Find(&rows).Error
+	return rows, err
+}
+
+func (m *MySQL) SetArtifactExpiry(ctx context.Context, id string, expiresAt time.Time) error {
+	return m.db.WithContext(ctx).Model(&model.SandboxArtifact{}).
+		Where("id = ? AND expires_at IS NULL", id).
+		Update("expires_at", expiresAt).Error
+}
+
+func (m *MySQL) ListArtifactObjectKeys(ctx context.Context, limit int) ([]ArtifactObjectRow, error) {
+	var rows []struct {
+		ID        string `gorm:"column:id"`
+		UID       int64  `gorm:"column:uid"`
+		ObjectKey string `gorm:"column:object_key"`
+		SizeBytes int64  `gorm:"column:size_bytes"`
+	}
+	err := m.db.WithContext(ctx).Model(&model.SandboxArtifact{}).
+		Select("id, uid, object_key, size_bytes").
+		Order("id ASC").Limit(clampLimit(limit)).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ArtifactObjectRow, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, ArtifactObjectRow{ID: row.ID, UID: row.UID, ObjectKey: row.ObjectKey, SizeBytes: row.SizeBytes})
+	}
+	return out, nil
+}
+
+func (m *MySQL) ListArtifactsFiltered(ctx context.Context, filter ArtifactFilter) ([]model.SandboxArtifact, int64, error) {
+	page, pageSize := NormalizePagination(filter.Page, filter.PageSize)
+	q := m.db.WithContext(ctx).Model(&model.SandboxArtifact{})
+	if filter.UID != nil {
+		q = q.Where("uid = ?", *filter.UID)
+	}
+	if filter.Before != nil {
+		q = q.Where("created_at <= ?", *filter.Before)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []model.SandboxArtifact
+	err := q.Order(artifactOrderClause(filter.Sort)).
+		Limit(pageSize).Offset(PageOffset(page, pageSize)).Find(&rows).Error
+	return rows, total, err
+}
+
+func (m *MySQL) ArtifactStorageStats(ctx context.Context, now time.Time) (ArtifactStats, error) {
+	var row struct {
+		Count        int64 `gorm:"column:count"`
+		Bytes        int64 `gorm:"column:bytes"`
+		Pinned       int64 `gorm:"column:pinned"`
+		ExpiringSoon int64 `gorm:"column:expiring_soon"`
+	}
+	soon := now.Add(7 * 24 * time.Hour)
+	err := m.db.WithContext(ctx).Model(&model.SandboxArtifact{}).
+		Select("COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes, "+
+			"COALESCE(SUM(CASE WHEN pinned = 1 THEN 1 ELSE 0 END), 0) AS pinned, "+
+			"COALESCE(SUM(CASE WHEN expires_at IS NOT NULL AND expires_at > ? AND expires_at <= ? THEN 1 ELSE 0 END), 0) AS expiring_soon", now, soon).
+		Scan(&row).Error
+	if err != nil {
+		return ArtifactStats{}, err
+	}
+	return ArtifactStats{Count: row.Count, Bytes: row.Bytes, Pinned: row.Pinned, ExpiringSoon: row.ExpiringSoon}, nil
+}
+
+// artifactOrderClause maps an ordering key onto a fixed SQL clause (never
+// interpolates caller input).
+func artifactOrderClause(order string) string {
+	switch order {
+	case ArtifactOrderSizeDesc:
+		return "size_bytes DESC, created_at DESC"
+	case ArtifactOrderExpiresAsc:
+		return "(expires_at IS NULL) ASC, expires_at ASC, created_at ASC"
+	case ArtifactOrderLRUAsc:
+		return "(last_access_at IS NULL) DESC, last_access_at ASC, created_at ASC"
+	default:
+		return "created_at DESC, id DESC"
+	}
+}
+
+// ── workspaces ───────────────────────────────────────────────────────
+
+func (m *MySQL) GetWorkspace(ctx context.Context, uid int64) (*model.SandboxWorkspace, error) {
+	var row model.SandboxWorkspace
+	err := m.db.WithContext(ctx).Where("uid = ?", uid).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (m *MySQL) SaveWorkspace(ctx context.Context, workspace *model.SandboxWorkspace) error {
+	row := *workspace
+	return m.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "uid"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"volume_name", "backend", "state", "used_bytes", "last_access_at",
+			"last_write_at", "expires_at", "pinned", "updated_at",
+		}),
+	}).Create(&row).Error
+}
+
+func (m *MySQL) TouchWorkspaceAccess(ctx context.Context, uid int64, at, expiresAt time.Time) error {
+	res := m.db.WithContext(ctx).Model(&model.SandboxWorkspace{}).
+		Where("uid = ?", uid).
+		Updates(map[string]any{"last_access_at": at, "expires_at": expiresAt, "updated_at": at})
+	return res.Error
+}
+
+func (m *MySQL) UpdateWorkspaceUsage(ctx context.Context, uid, usedBytes int64, lastWriteAt time.Time, state string) error {
+	updates := map[string]any{
+		"used_bytes":     usedBytes,
+		"last_write_at":  lastWriteAt,
+		"last_access_at": lastWriteAt,
+		"updated_at":     lastWriteAt,
+	}
+	if state != "" {
+		updates["state"] = state
+	}
+	res := m.db.WithContext(ctx).Model(&model.SandboxWorkspace{}).
+		Where("uid = ?", uid).Updates(updates)
+	return res.Error
+}
+
+func (m *MySQL) SetWorkspaceState(ctx context.Context, uid int64, state string) error {
+	res := m.db.WithContext(ctx).Model(&model.SandboxWorkspace{}).
+		Where("uid = ?", uid).Updates(map[string]any{"state": state, "updated_at": time.Now().UTC()})
+	return res.Error
+}
+
+func (m *MySQL) ListExpiredWorkspaces(ctx context.Context, now time.Time, limit int) ([]model.SandboxWorkspace, error) {
+	var rows []model.SandboxWorkspace
+	err := m.db.WithContext(ctx).
+		Where("pinned = ? AND expires_at IS NOT NULL AND expires_at <= ?", false, now).
+		Order("expires_at ASC").Limit(clampLimit(limit)).Find(&rows).Error
+	return rows, err
+}
+
+func (m *MySQL) ListOverQuotaWorkspaceCandidates(ctx context.Context, minBytes int64, limit int) ([]model.SandboxWorkspace, error) {
+	var rows []model.SandboxWorkspace
+	err := m.db.WithContext(ctx).
+		Where("pinned = ? AND used_bytes > ?", false, minBytes).
+		Order("(last_access_at IS NULL) DESC, last_access_at ASC").Limit(clampLimit(limit)).
+		Find(&rows).Error
+	return rows, err
+}
+
+func (m *MySQL) ListWorkspacesFiltered(ctx context.Context, filter WorkspaceFilter) ([]model.SandboxWorkspace, int64, error) {
+	page, pageSize := NormalizePagination(filter.Page, filter.PageSize)
+	q := m.db.WithContext(ctx).Model(&model.SandboxWorkspace{})
+	if filter.State != "" {
+		q = q.Where("state = ?", filter.State)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []model.SandboxWorkspace
+	err := q.Order(workspaceOrderClause(filter.Sort)).
+		Limit(pageSize).Offset(PageOffset(page, pageSize)).Find(&rows).Error
+	return rows, total, err
+}
+
+func (m *MySQL) WorkspaceStats(ctx context.Context, now time.Time) (WorkspaceStats, error) {
+	var row struct {
+		Count          int64 `gorm:"column:count"`
+		UsedBytes      int64 `gorm:"column:used_bytes"`
+		Pinned         int64 `gorm:"column:pinned"`
+		ExpiringSoon   int64 `gorm:"column:expiring_soon"`
+		CleanupPending int64 `gorm:"column:cleanup_pending"`
+	}
+	soon := now.Add(7 * 24 * time.Hour)
+	err := m.db.WithContext(ctx).Model(&model.SandboxWorkspace{}).
+		Select("COUNT(*) AS count, COALESCE(SUM(used_bytes), 0) AS used_bytes, "+
+			"COALESCE(SUM(CASE WHEN pinned = 1 THEN 1 ELSE 0 END), 0) AS pinned, "+
+			"COALESCE(SUM(CASE WHEN expires_at IS NOT NULL AND expires_at > ? AND expires_at <= ? THEN 1 ELSE 0 END), 0) AS expiring_soon, "+
+			"COALESCE(SUM(CASE WHEN state = ? THEN 1 ELSE 0 END), 0) AS cleanup_pending", now, soon, model.WorkspaceStateCleanupPending).
+		Scan(&row).Error
+	if err != nil {
+		return WorkspaceStats{}, err
+	}
+	return WorkspaceStats{Count: row.Count, UsedBytes: row.UsedBytes, Pinned: row.Pinned, ExpiringSoon: row.ExpiringSoon, CleanupPending: row.CleanupPending}, nil
+}
+
+// workspaceOrderClause maps an ordering key onto a fixed SQL clause.
+func workspaceOrderClause(order string) string {
+	switch order {
+	case "last_access_at":
+		return "(last_access_at IS NULL) DESC, last_access_at ASC"
+	case "expires_at":
+		return "(expires_at IS NULL) ASC, expires_at ASC"
+	default:
+		return "used_bytes DESC, uid ASC"
+	}
 }
 
 func clampLimit(limit int) int {

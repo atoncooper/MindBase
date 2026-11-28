@@ -33,6 +33,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -145,11 +146,116 @@ func (c *Client) RuntimeConfig(ctx context.Context) (json.RawMessage, error) {
 	return c.do(ctx, http.MethodGet, "/config", nil)
 }
 
-// do issues one admin-plane request and returns the raw JSON body (nil for an
+// ── package layer (依赖管理) ──────────────────────────────────────────
+//
+// The admin surface below proxies app-sandbox's package supply-chain endpoints
+// (docs/smart-sandbox.md §4). Request bodies keep the upstream contract
+// ({specs, python?, note?, buildId?}) and responses are passed through
+// unchanged: the control plane owns the resolved tree/conflict/log shapes, so
+// a field added upstream needs no app-admin change.
+
+// Packages — GET /internal/admin/packages: the active package layer manifest,
+// the installed package list and the layer volume status.
+func (c *Client) Packages(ctx context.Context) (json.RawMessage, error) {
+	return c.do(ctx, http.MethodGet, "/packages", nil)
+}
+
+// PackageEvents — GET /internal/admin/packages/events?limit=&source=: the
+// missing-dependency leaderboard (blocked installs + ModuleNotFoundError).
+func (c *Client) PackageEvents(ctx context.Context, query url.Values) (json.RawMessage, error) {
+	return c.do(ctx, http.MethodGet, "/packages/events", query)
+}
+
+// ResolvePackages — POST /internal/admin/packages/resolve: dry-run dependency
+// resolution for a list of package specs; returns {jobId} upstream.
+func (c *Client) ResolvePackages(ctx context.Context, specs []string, python string) (json.RawMessage, error) {
+	payload := struct {
+		Specs  []string `json:"specs"`
+		Python string   `json:"python,omitempty"`
+	}{Specs: specs, Python: python}
+	return c.send(ctx, http.MethodPost, "/packages/resolve", nil, payload)
+}
+
+// InstallPackages — POST /internal/admin/packages/install: build a new package
+// layer from specs and activate it; returns {jobId} upstream.
+func (c *Client) InstallPackages(ctx context.Context, specs []string, note string) (json.RawMessage, error) {
+	payload := struct {
+		Specs []string `json:"specs"`
+		Note  string   `json:"note,omitempty"`
+	}{Specs: specs, Note: note}
+	return c.send(ctx, http.MethodPost, "/packages/install", nil, payload)
+}
+
+// PackageJob — GET /internal/admin/packages/jobs/{id}: one build job's status,
+// stage, resolution result and log.
+func (c *Client) PackageJob(ctx context.Context, id string) (json.RawMessage, error) {
+	return c.do(ctx, http.MethodGet, "/packages/jobs/"+pathSegment(id), nil)
+}
+
+// PackageJobs — GET /internal/admin/packages/jobs?limit=: most recent builds.
+func (c *Client) PackageJobs(ctx context.Context, query url.Values) (json.RawMessage, error) {
+	return c.do(ctx, http.MethodGet, "/packages/jobs", query)
+}
+
+// RollbackPackages — POST /internal/admin/packages/rollback: re-activate a
+// historical build as the live package layer.
+func (c *Client) RollbackPackages(ctx context.Context, buildID string) (json.RawMessage, error) {
+	payload := struct {
+		BuildID string `json:"buildId"`
+	}{BuildID: buildID}
+	return c.send(ctx, http.MethodPost, "/packages/rollback", nil, payload)
+}
+
+// ── storage (存储管理) ────────────────────────────────────────────────
+
+// StorageOverview — GET /internal/admin/storage/overview: workspace + artifact
+// totals, quota, expiry and eviction counters.
+func (c *Client) StorageOverview(ctx context.Context) (json.RawMessage, error) {
+	return c.do(ctx, http.MethodGet, "/storage/overview", nil)
+}
+
+// StorageWorkspaces — GET /internal/admin/storage/workspaces?limit=&sort=:
+// per-uid workspace usage / last access / expiry.
+func (c *Client) StorageWorkspaces(ctx context.Context, query url.Values) (json.RawMessage, error) {
+	return c.do(ctx, http.MethodGet, "/storage/workspaces", query)
+}
+
+// PurgeWorkspace — POST /internal/admin/storage/workspaces/{uid}/purge: empty
+// one uid's persistent workspace volume.
+func (c *Client) PurgeWorkspace(ctx context.Context, uid int64) (json.RawMessage, error) {
+	return c.send(ctx, http.MethodPost, "/storage/workspaces/"+strconv.FormatInt(uid, 10)+"/purge", nil, nil)
+}
+
+// StorageArtifacts — GET /internal/admin/storage/artifacts?uid=&limit=:
+// artifact totals plus the detail rows matching the filter.
+func (c *Client) StorageArtifacts(ctx context.Context, query url.Values) (json.RawMessage, error) {
+	return c.do(ctx, http.MethodGet, "/storage/artifacts", query)
+}
+
+// ArtifactPurge is the POST /internal/admin/storage/artifacts/purge body. Both
+// filters empty is a 400 upstream (guards against wiping every artifact).
+type ArtifactPurge struct {
+	UID    *int64 `json:"uid,omitempty"`
+	Before string `json:"before,omitempty"`
+}
+
+// PurgeArtifacts — POST /internal/admin/storage/artifacts/purge: conditionally
+// delete artifact objects ({uid?, before?}); returns the deleted count.
+func (c *Client) PurgeArtifacts(ctx context.Context, payload ArtifactPurge) (json.RawMessage, error) {
+	return c.send(ctx, http.MethodPost, "/storage/artifacts/purge", nil, payload)
+}
+
+// do issues one admin-plane request without a body (GET / DELETE-ish calls).
+func (c *Client) do(ctx context.Context, method, rel string, query url.Values) (json.RawMessage, error) {
+	return c.send(ctx, method, rel, query, nil)
+}
+
+// send issues one admin-plane request and returns the raw JSON body (nil for an
 // empty 2xx response). rel is the path AFTER /internal/admin and already
 // contains any id segment; query is appended verbatim (empty values are the
-// caller's responsibility — the router only forwards present params).
-func (c *Client) do(ctx context.Context, method, rel string, query url.Values) (json.RawMessage, error) {
+// caller's responsibility — the router only forwards present params); payload,
+// when non-nil, is JSON-encoded as the request body.
+func (c *Client) send(ctx context.Context, method, rel string, query url.Values, payload any) (json.RawMessage, error) {
 	if !c.Enabled() {
 		return nil, ErrNotConfigured
 	}
@@ -157,18 +263,29 @@ func (c *Client) do(ctx context.Context, method, rel string, query url.Values) (
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
+	var reqBody io.Reader
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("%w: encode request: %v", ErrUnavailable, err)
+		}
+		reqBody = bytes.NewReader(encoded)
+	}
 	// Bound the call below the client timeout as well, so a caller-side
 	// cancellation (browser closed, admin navigated away) releases the upstream
 	// request immediately instead of holding a sandbox DB connection.
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, method, target, nil)
+	req, err := http.NewRequestWithContext(ctx, method, target, reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("%w: build request: %v", ErrUnavailable, err)
 	}
 	req.Header.Set("X-Admin-Token", c.token)
 	req.Header.Set("Accept", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	// Correlation id: app-sandbox logs it and its own audit rows keep it, so one
 	// operator action stays traceable across both services.
 	req.Header.Set("X-Request-Id", fmt.Sprintf("admin-sandbox-%d", time.Now().UnixNano()))

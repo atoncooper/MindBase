@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"app-admin/internal/repo"
@@ -28,12 +29,21 @@ import (
 const (
 	AuditSandboxExecutionCancel = "sandbox.execution.cancel"
 	AuditSandboxLeaseRelease    = "sandbox.lease.release"
+	// Smart-sandbox supply chain / storage writes (docs/smart-sandbox.md §4/§5).
+	AuditSandboxPackageResolve  = "sandbox.package.resolve"
+	AuditSandboxPackageInstall  = "sandbox.package.install"
+	AuditSandboxPackageRollback = "sandbox.package.rollback"
+	AuditSandboxWorkspacePurge  = "sandbox.storage.workspace.purge"
+	AuditSandboxArtifactPurge   = "sandbox.storage.artifact.purge"
 )
 
 // Ledger target_type values for sandbox writes.
 const (
-	sandboxTargetExecution = "sandbox_execution"
-	sandboxTargetLease     = "sandbox_lease"
+	sandboxTargetExecution    = "sandbox_execution"
+	sandboxTargetLease        = "sandbox_lease"
+	sandboxTargetPackageBuild = "sandbox_package_build"
+	sandboxTargetWorkspace    = "sandbox_workspace"
+	sandboxTargetArtifacts    = "sandbox_artifacts"
 )
 
 // AuditRecorder appends one admin_audit row. Injectable so the router tests can
@@ -112,6 +122,120 @@ func (s *SandboxService) ReleaseLease(ctx context.Context, adminName, id, reason
 	return body, nil
 }
 
+// ── package layer (依赖管理) ─────────────────────────────────────────
+
+// Packages returns the active package layer manifest + installed packages.
+func (s *SandboxService) Packages(ctx context.Context) (json.RawMessage, error) {
+	return s.client.Packages(ctx)
+}
+
+// PackageEvents returns the missing-dependency leaderboard (filters forwarded).
+func (s *SandboxService) PackageEvents(ctx context.Context, query url.Values) (json.RawMessage, error) {
+	return s.client.PackageEvents(ctx, query)
+}
+
+// ResolvePackages starts a dry-run dependency resolution and audits the
+// operator action once the control plane accepts the job. A rejected request is
+// never audited (the ledger records what happened, not what was attempted).
+func (s *SandboxService) ResolvePackages(ctx context.Context, adminName string, specs []string, python string) (json.RawMessage, error) {
+	body, err := s.client.ResolvePackages(ctx, specs, python)
+	if err != nil {
+		return nil, err
+	}
+	jobID := sandboxJobID(body)
+	if err := s.record(adminName, AuditSandboxPackageResolve, sandboxTargetPackageBuild, jobID,
+		fmt.Sprintf("kind=resolve job_id=%s specs=%s", jobID, specsSummary(specs))); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// InstallPackages builds/activates a new package layer and audits the operator
+// action (the new layer becomes live for every new lease).
+func (s *SandboxService) InstallPackages(ctx context.Context, adminName string, specs []string, note string) (json.RawMessage, error) {
+	body, err := s.client.InstallPackages(ctx, specs, note)
+	if err != nil {
+		return nil, err
+	}
+	jobID := sandboxJobID(body)
+	if err := s.record(adminName, AuditSandboxPackageInstall, sandboxTargetPackageBuild, jobID,
+		fmt.Sprintf("kind=install job_id=%s note=%s specs=%s", jobID, reasonOrNone(note), specsSummary(specs))); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// PackageJob returns one build job's status/stage/resolved tree/log.
+func (s *SandboxService) PackageJob(ctx context.Context, id string) (json.RawMessage, error) {
+	return s.client.PackageJob(ctx, id)
+}
+
+// PackageJobs returns the most recent build jobs.
+func (s *SandboxService) PackageJobs(ctx context.Context, query url.Values) (json.RawMessage, error) {
+	return s.client.PackageJobs(ctx, query)
+}
+
+// RollbackPackages re-activates a historical build and audits the action.
+func (s *SandboxService) RollbackPackages(ctx context.Context, adminName, buildID, reason string) (json.RawMessage, error) {
+	body, err := s.client.RollbackPackages(ctx, buildID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.record(adminName, AuditSandboxPackageRollback, sandboxTargetPackageBuild, buildID,
+		fmt.Sprintf("build_id=%s result=ok reason=%s", buildID, reasonOrNone(reason))); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// ── storage (存储管理) ───────────────────────────────────────────────
+
+// StorageOverview returns workspace + artifact totals, per-tier quota and TTL.
+func (s *SandboxService) StorageOverview(ctx context.Context) (json.RawMessage, error) {
+	return s.client.StorageOverview(ctx)
+}
+
+// StorageWorkspaces returns per-uid workspace usage (filters forwarded).
+func (s *SandboxService) StorageWorkspaces(ctx context.Context, query url.Values) (json.RawMessage, error) {
+	return s.client.StorageWorkspaces(ctx, query)
+}
+
+// PurgeWorkspace empties one uid's persistent workspace and audits the action.
+func (s *SandboxService) PurgeWorkspace(ctx context.Context, adminName string, uid int64, reason string) (json.RawMessage, error) {
+	body, err := s.client.PurgeWorkspace(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.record(adminName, AuditSandboxWorkspacePurge, sandboxTargetWorkspace, strconv.FormatInt(uid, 10),
+		fmt.Sprintf("uid=%d result=ok reason=%s", uid, reasonOrNone(reason))); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// StorageArtifacts returns artifact totals plus the matching detail rows.
+func (s *SandboxService) StorageArtifacts(ctx context.Context, query url.Values) (json.RawMessage, error) {
+	return s.client.StorageArtifacts(ctx, query)
+}
+
+// PurgeArtifacts conditionally deletes artifacts and audits the filters used
+// (the deleted count is in the proxied response).
+func (s *SandboxService) PurgeArtifacts(ctx context.Context, adminName string, uid *int64, before, reason string) (json.RawMessage, error) {
+	body, err := s.client.PurgeArtifacts(ctx, sandbox.ArtifactPurge{UID: uid, Before: before})
+	if err != nil {
+		return nil, err
+	}
+	uidText := "all"
+	if uid != nil {
+		uidText = strconv.FormatInt(*uid, 10)
+	}
+	if err := s.record(adminName, AuditSandboxArtifactPurge, sandboxTargetArtifacts, uidText,
+		fmt.Sprintf("uid=%s before=%s result=ok reason=%s", uidText, beforeOrAll(before), reasonOrNone(reason))); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
 // Quota returns one user's daily usage plus tier limits.
 func (s *SandboxService) Quota(ctx context.Context, query url.Values) (json.RawMessage, error) {
 	return s.client.Quota(ctx, query)
@@ -137,6 +261,40 @@ func (s *SandboxService) record(adminName, action, targetType, targetID, detail 
 		return fmt.Errorf("audit %s: %w", action, err)
 	}
 	return nil
+}
+
+// sandboxJobID tolerantly extracts the build-job id from the upstream POST
+// response ({"job_id"} per the snake_case contract; "jobId" accepted so a
+// camelCase upstream revision does not blank the ledger target).
+func sandboxJobID(body json.RawMessage) string {
+	if len(body) == 0 {
+		return ""
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return ""
+	}
+	for _, key := range []string{"job_id", "jobId"} {
+		if value, ok := envelope[key].(string); ok && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// specsSummary renders the requested package specs for the ledger: one line,
+// bounded so a long list cannot bloat the audit row.
+func specsSummary(specs []string) string {
+	return truncateRunes(strings.Join(specs, ","), 300)
+}
+
+// beforeOrAll renders an absent purge cutoff explicitly.
+func beforeOrAll(before string) string {
+	before = strings.TrimSpace(before)
+	if before == "" {
+		return "(no cutoff)"
+	}
+	return before
 }
 
 // reasonOrNone renders an absent console reason so the ledger detail stays

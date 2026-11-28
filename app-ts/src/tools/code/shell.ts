@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineTool } from "../base.js";
 import type { CodeExecutionPort } from "./code-execution.js";
+import { appendMissingDependencyGuidance } from "./dependency-guidance.js";
 import type { ResearchExecutionGuard } from "./execution-guard.js";
 
 const MAX_OUTPUT = 12_000;
@@ -38,7 +39,10 @@ async function runShell(
     );
   }
   const text = [output, ...notices].filter(Boolean).join("\n");
-  return (text || result.error || "命令没有输出").slice(0, MAX_OUTPUT);
+  const base = (text || result.error || "命令没有输出").slice(0, MAX_OUTPUT);
+  // Smart Sandbox: blocked installs / missing modules get the honest guidance
+  // block appended after truncation so it is never cut off by MAX_OUTPUT.
+  return appendMissingDependencyGuidance(base, result.stderr);
 }
 
 /** sandbox_bash: AI-authored bash command, executed inside app-sandbox. */
@@ -48,7 +52,10 @@ export function createSandboxBashTool(execution: CodeExecutionPort, guard?: Rese
     description:
       "在 app-sandbox 隔离沙箱内执行 shell 命令。优先 bash；镜像没有 bash 时自动回退 POSIX sh。" +
       "当前部署的 sandbox-pwsh 镜像包含 bash 5.2，可用数组/[[ ]]/函数等 bash 语法；" +
-      "同一 uid/project 的 lease 会复用 /workspace。不能访问宿主机。PowerShell 用 sandbox_pwsh。",
+      "工作区 /workspace 按用户持久（跨运行保留）：/code 是代码目录（=/workspace/code），" +
+      "/output 是产物目录（=/workspace/analysis/outputs），产物导出 MinIO 按档位保留。 " +
+      "运行期包安装已被禁用：只有管理员预置的包可用，不要尝试 pip/uv/ensurepip/npm install" +
+      "（安装会被沙箱拦截并记录上报）。不能访问宿主机。PowerShell 用 sandbox_pwsh。",
     inputSchema: z.object({
       command: z.string().min(1).max(20_000).describe("完整 bash 命令"),
       timeoutMs: z.number().int().positive().max(600_000).optional(),
@@ -70,7 +77,11 @@ export function createSandboxPwshTool(execution: CodeExecutionPort, guard?: Rese
     name: "sandbox_pwsh",
     description:
       "在 app-sandbox 隔离沙箱内执行 PowerShell 命令。当前部署的 sandbox-pwsh 镜像包含 PowerShell 7.4；" +
-      "其他镜像没有 pwsh 时会明确返回不可用，不会回落到宿主机 PowerShell。",
+      "其他镜像没有 pwsh 时会明确返回不可用，不会回落到宿主机 PowerShell。" +
+      "工作区 /workspace 按用户持久（跨运行保留）：/code 是代码目录（=/workspace/code），" +
+      "/output 是产物目录（=/workspace/analysis/outputs），产物导出 MinIO 按档位保留。" +
+      "运行期包安装已被禁用：只有管理员预置的包可用，不要尝试 pip/uv/ensurepip/npm install" +
+      "（安装会被沙箱拦截并记录上报）。",
     inputSchema: z.object({
       command: z.string().min(1).max(20_000).describe("完整 PowerShell 命令"),
       timeoutMs: z.number().int().positive().max(600_000).optional(),
@@ -91,7 +102,8 @@ export function createSandboxGrepTool(execution: CodeExecutionPort, guard?: Rese
   return defineTool({
     name: "sandbox_grep",
     description:
-      "在沙箱 /workspace 内按正则搜索文件内容。优先 rg，缺省回退 grep；返回 path:line: text。不要手写 grep 命令。",
+      "在沙箱 /workspace（按用户持久，跨运行保留）内按正则搜索文件内容。优先 rg，缺省回退 grep；" +
+      "返回 path:line: text。不要手写 grep 命令。",
     inputSchema: z.object({
       pattern: z.string().min(1).max(2000),
       path: z.string().optional().describe("搜索目录/文件，默认 /workspace"),

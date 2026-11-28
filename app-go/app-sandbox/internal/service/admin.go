@@ -64,7 +64,7 @@ type QuotaAdminSnapshot struct {
 	Limits        map[string]int64
 }
 
-// AdminDeps carries the repositories/services the admin API reads and the two
+// AdminDeps carries the repositories/services the admin API reads and the
 // write paths it delegates to.
 type AdminDeps struct {
 	Config       *config.Config
@@ -74,27 +74,72 @@ type AdminDeps struct {
 	Usage        repo.UsageRepo
 	Audit        repo.AuditRepo
 	Queries      repo.AdminQueries
+	Workspaces   repo.WorkspaceRepo
 	ExecService  *ExecutionService
 	LeaseManager *LeaseManager
 	Quota        *QuotaService
-	Now          func() time.Time
+	// Workspace/Lifecycle/ArtifactStore power the storage admin API (nil-safe).
+	Workspace     *WorkspaceManager
+	Lifecycle     *ArtifactLifecycle
+	ArtifactStore ArtifactStore
+	// Packages powers the package-layer admin API (nil = packages disabled).
+	Packages *PackageService
+	Now      func() time.Time
+}
+
+// StorageOverview is GET /internal/admin/storage/overview.
+type StorageOverview struct {
+	Workspaces            repo.WorkspaceStats
+	Artifacts             repo.ArtifactStats
+	WorkspaceQuotaByTier  map[string]int64
+	ArtifactQuotaByTier   map[string]int64
+	WorkspaceTTLSeconds   int
+	ArtifactTTLByTier     map[string]int64
+	WorkspaceSweepSeconds int
+	ArtifactSweepSeconds  int
+	WorkspaceEnabled      bool
+	WorkspaceBackend      string
+	OrphanDryRun          bool
+}
+
+// StorageWorkspacePage is one page of the admin workspace list.
+type StorageWorkspacePage struct {
+	Rows     []model.SandboxWorkspace
+	Total    int64
+	Page     int
+	PageSize int
+}
+
+// StorageArtifactPage is one page of the admin artifact list plus the table
+// aggregate.
+type StorageArtifactPage struct {
+	Rows     []model.SandboxArtifact
+	Total    int64
+	Page     int
+	PageSize int
+	Summary  repo.ArtifactStats
 }
 
 // AdminService serves the internal admin API: read-only queries over the
 // sandbox_* tables plus cancel/release, which delegate to the live services so
 // runtime state and audit stay consistent with the agent paths.
 type AdminService struct {
-	cfg       *config.Config
-	leases    repo.LeaseRepo
-	execs     repo.ExecutionRepo
-	artifacts repo.ArtifactRepo
-	usage     repo.UsageRepo
-	audit     repo.AuditRepo
-	queries   repo.AdminQueries
-	execSvc   *ExecutionService
-	leaseMgr  *LeaseManager
-	quota     *QuotaService
-	now       func() time.Time
+	cfg        *config.Config
+	leases     repo.LeaseRepo
+	execs      repo.ExecutionRepo
+	artifacts  repo.ArtifactRepo
+	usage      repo.UsageRepo
+	audit      repo.AuditRepo
+	queries    repo.AdminQueries
+	workspaces repo.WorkspaceRepo
+	execSvc    *ExecutionService
+	leaseMgr   *LeaseManager
+	quota      *QuotaService
+	storage    *WorkspaceManager
+	lifecycle  *ArtifactLifecycle
+	store      ArtifactStore
+	packages   *PackageService
+	now        func() time.Time
 }
 
 // NewAdminService wires the admin service.
@@ -104,16 +149,21 @@ func NewAdminService(d AdminDeps) *AdminService {
 		now = time.Now
 	}
 	return &AdminService{
-		cfg:       d.Config,
-		leases:    d.Leases,
-		execs:     d.Executions,
-		artifacts: d.Artifacts,
-		usage:     d.Usage,
-		audit:     d.Audit,
-		queries:   d.Queries,
-		execSvc:   d.ExecService,
-		leaseMgr:  d.LeaseManager,
-		quota:     d.Quota,
-		now:       now,
+		cfg:        d.Config,
+		leases:     d.Leases,
+		execs:      d.Executions,
+		artifacts:  d.Artifacts,
+		usage:      d.Usage,
+		audit:      d.Audit,
+		queries:    d.Queries,
+		workspaces: d.Workspaces,
+		execSvc:    d.ExecService,
+		leaseMgr:   d.LeaseManager,
+		quota:      d.Quota,
+		storage:    d.Workspace,
+		lifecycle:  d.Lifecycle,
+		store:      d.ArtifactStore,
+		packages:   d.Packages,
+		now:        now,
 	}
 }

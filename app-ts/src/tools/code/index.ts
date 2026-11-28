@@ -4,6 +4,7 @@ import type { Artifact } from "../../context/types.js";
 import { buildFileArtifact } from "../../artifacts/file.js";
 import { DOCX_MIME } from "../../doc-parser/docx.js";
 import type { CodeExecutionPort, CodeExecutionResult } from "./code-execution.js";
+import { missingDependencyGuidance } from "./dependency-guidance.js";
 import type { ResearchExecutionGuard } from "./execution-guard.js";
 import { CodeRetryBudget } from "./retry-budget.js";
 
@@ -89,6 +90,10 @@ export function createRunCodeTool(exec: CodeExecutionPort, guard?: ResearchExecu
     description:
       "在隔离沙箱中运行一段代码并返回 stdout/stderr，附带 execution_id 与产物列表（如有）。" +
       "python 始终可用；javascript 需要镜像包含 node（默认镜像没有）。" +
+      "工作区：/workspace 按用户持久（跨运行保留，不是一次性容器）；代码写 /code（=/workspace/code），" +
+      "产物写 /output（=/workspace/analysis/outputs）；产物导出到 MinIO，按会员档位保留、过期回收，下载链接短时效。" +
+      "运行期包安装已被禁用：只有管理员预置的包可 import，绝不要尝试 pip/uv/ensurepip/npm install" +
+      "（沙箱会拦截安装并记录上报，详见工具输出指引）。" +
       "长任务必须显式传 timeoutMs（默认 130000ms，上限 1 小时）；输出被截断时用 sandbox_execution_output 续读。" +
       "同一份完整代码版本（language+code+files 都未变）最多执行 6 次（首次 + 5 次重试）；改代码会重新获得重试预算。",
     maxRepeats: 6,
@@ -106,7 +111,7 @@ export function createRunCodeTool(exec: CodeExecutionPort, guard?: ResearchExecu
       files: z
         .array(
           z.object({
-            path: z.string().min(1).max(512).describe("沙箱内的绝对路径，必须在 /workspace 下"),
+            path: z.string().min(1).max(512).describe("沙箱内的绝对路径，必须在 /workspace 下（代码建议写 /code）"),
             content: z.string().max(1_000_000).describe("文件文本内容"),
           }),
         )
@@ -117,7 +122,7 @@ export function createRunCodeTool(exec: CodeExecutionPort, guard?: ResearchExecu
         .array(z.string().min(1).max(512))
         .max(10)
         .optional()
-        .describe("额外产物 glob，必须在 /workspace/analysis/outputs 下"),
+        .describe("额外产物 glob，必须在 /output（=/workspace/analysis/outputs）下"),
     }),
     async execute(args, ctx, signal) {
       // Research project chats require an approved experiment first ().
@@ -193,6 +198,11 @@ export function createRunCodeTool(exec: CodeExecutionPort, guard?: ResearchExecu
       lines.push(res.stdout ? `stdout:\n${res.stdout.slice(0, 4000)}` : "stdout: (空)");
       if (res.stderr) lines.push(`stderr:\n${res.stderr.slice(0, 2000)}`);
       if (!res.ok && res.error) lines.push(`error: ${res.error}`);
+      // Smart Sandbox: a missing dependency / blocked install is NOT a retryable
+      // failure. Surface the honest guidance block, and suppress the generic
+      // "retry with a bigger timeout" hint so the model does not loop on installs.
+      const dependencyGuidance = missingDependencyGuidance(res.stderr);
+      if (dependencyGuidance) lines.push(dependencyGuidance);
       if (!res.ok) {
         lines.push(
           "retry_budget: attempt " +
@@ -204,7 +214,12 @@ export function createRunCodeTool(exec: CodeExecutionPort, guard?: ResearchExecu
             ", code_version=" +
             retry.version,
         );
-        if (retry.remainingRetries > 0) {
+        if (dependencyGuidance) {
+          lines.push(
+            "依赖缺失不属于可重试错误：不要重试安装或改写代码规避，也不要声称代码已成功运行；" +
+              "如实告知用户当前沙箱无法执行该任务。",
+          );
+        } else if (retry.remainingRetries > 0) {
           lines.push(
             "提示：若确认是超时/瞬时问题，可用相同代码和更大 timeoutMs 重试；剩余 " +
               retry.remainingRetries +
