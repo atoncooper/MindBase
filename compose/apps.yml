@@ -249,8 +249,11 @@ services:
       # site-packages; see deploy/sandbox/). Build it locally with deploy/sandbox/build.sh;
       # set SANDBOX_RUNTIME_IMAGE to override (e.g. a registry-pushed tag).
       - SANDBOX__RUNTIME__IMAGE=${SANDBOX_RUNTIME_IMAGE:-mindbase-sandbox-python:3.12-hardened}
-      - SANDBOX__RUNTIME__RESOURCES__CPU=250m
-      - SANDBOX__RUNTIME__RESOURCES__MEMORY=256Mi
+      # Smart sandbox workloads include numpy/pandas/matplotlib (and pip installs in
+      # the package builder), which need more than the old 250m/256Mi. Override per
+      # deployment when the host is small; values must stay >= builder needs.
+      - SANDBOX__RUNTIME__RESOURCES__CPU=${SANDBOX_RUNTIME_CPU:-1}
+      - SANDBOX__RUNTIME__RESOURCES__MEMORY=${SANDBOX_RUNTIME_MEMORY:-1Gi}
       # Admin-provisioned package layer (docs/smart-sandbox.md §7). The layer volume is
       # created by the runtime on first install; user sandboxes mount it read-only.
       - SANDBOX__PACKAGES__ENABLED=${SANDBOX_PACKAGES_ENABLED:-true}

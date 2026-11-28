@@ -1,11 +1,11 @@
-package repo
+package tests
 
 // Live-DB integration checks for the admin read queries. These are the queries
 // that only break against a real MySQL (missing comma in the projection, wrong
 // column alias for a scan target, recursive-CTE shape). CI has no MySQL, so the
 // test SKIPS unless APPADMIN_TEST_DSN points at a dev/shared database:
 //
-//	APPADMIN_TEST_DSN='mysql+aiomysql://mind_base:mind-base@127.0.0.1:3306/mind_base' go test ./internal/repo/
+//	APPADMIN_TEST_DSN='mysql+aiomysql://mind_base:mind-base@127.0.0.1:3306/mind_base' go test ./tests/
 //
 // It is read-only: no writes, no migrations.
 
@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"app-admin/internal/db"
+	"app-admin/internal/repo"
 )
 
 func TestLiveShareQueries(t *testing.T) {
@@ -26,7 +27,7 @@ func TestLiveShareQueries(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
-	rows, total, err := ListShares(ShareFilters{Limit: 20, Offset: 0})
+	rows, total, err := repo.ListShares(repo.ShareFilters{Limit: 20, Offset: 0})
 	if err != nil {
 		t.Fatalf("ListShares: %v", err)
 	}
@@ -50,9 +51,9 @@ func TestLiveShareQueries(t *testing.T) {
 	// target file/folder was soft-deleted, while the dead-target view returns
 	// only those legacy rows.
 	yes, no := true, false
-	availableRows, availableTotal, err := ListShares(ShareFilters{Available: &yes, Limit: 50})
+	availableRows, availableTotal, err := repo.ListShares(repo.ShareFilters{Available: &yes, Limit: 50})
 	if err != nil {
-		t.Fatalf("ListShares(available=true): %v", err)
+		t.Fatalf("repo.ListShares(available=true): %v", err)
 	}
 	if availableTotal > total {
 		t.Fatalf("available total %d > all total %d", availableTotal, total)
@@ -62,9 +63,9 @@ func TestLiveShareQueries(t *testing.T) {
 			t.Fatalf("available filter returned dead target share %d", availableRows[i].ID)
 		}
 	}
-	deadRows, _, err := ListShares(ShareFilters{Available: &no, Limit: 50})
+	deadRows, _, err := repo.ListShares(repo.ShareFilters{Available: &no, Limit: 50})
 	if err != nil {
-		t.Fatalf("ListShares(available=false): %v", err)
+		t.Fatalf("repo.ListShares(available=false): %v", err)
 	}
 	for i := range deadRows {
 		if deadRows[i].TargetAvailable {
@@ -74,12 +75,12 @@ func TestLiveShareQueries(t *testing.T) {
 
 	// Detail projection must scan (column list / comma placement).
 	if len(rows) > 0 {
-		share, err := GetShare(rows[0].ID)
+		share, err := repo.GetShare(rows[0].ID)
 		if err != nil {
-			t.Fatalf("GetShare(%d): %v", rows[0].ID, err)
+			t.Fatalf("repo.GetShare(%d): %v", rows[0].ID, err)
 		}
 		if share == nil {
-			t.Fatalf("GetShare(%d) = nil", rows[0].ID)
+			t.Fatalf("repo.GetShare(%d) = nil", rows[0].ID)
 		}
 	}
 
@@ -88,14 +89,14 @@ func TestLiveShareQueries(t *testing.T) {
 		if rows[i].TargetType != "folder" || rows[i].FolderID == nil || *rows[i].FolderID <= 0 {
 			continue
 		}
-		agg, err := FolderAggregates([]int64{*rows[i].FolderID})
+		agg, err := repo.FolderAggregates([]int64{*rows[i].FolderID})
 		if err != nil {
 			t.Fatalf("FolderAggregates: %v", err)
 		}
 		if a, ok := agg[*rows[i].FolderID]; !ok || a.Count < 0 {
 			t.Fatalf("FolderAggregates missing/invalid root %d: %+v", *rows[i].FolderID, agg)
 		}
-		files, _, err := FolderFiles(*rows[i].FolderID)
+		files, _, err := repo.FolderFiles(*rows[i].FolderID)
 		if err != nil {
 			t.Fatalf("FolderFiles: %v", err)
 		}
@@ -107,7 +108,7 @@ func TestLiveShareQueries(t *testing.T) {
 		break
 	}
 
-	users, _, err := ListUsers(UserQuery{}, 10, 0)
+	users, _, err := repo.ListUsers(repo.UserQuery{}, 10, 0)
 	if err != nil {
 		t.Fatalf("ListUsers: %v", err)
 	}
@@ -117,7 +118,7 @@ func TestLiveShareQueries(t *testing.T) {
 		}
 	}
 
-	if _, _, err := ListAudits("", "", 10, 0); err != nil {
+	if _, _, err := repo.ListAudits("", "", 10, 0); err != nil {
 		t.Fatalf("ListAudits: %v", err)
 	}
 }

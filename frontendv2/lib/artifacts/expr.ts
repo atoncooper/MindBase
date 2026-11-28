@@ -4,11 +4,16 @@
 // "a*sin(b*x + c) + d"). We must never eval()/new Function() untrusted output,
 // so this module parses a small grammar and compiles it to a closure tree.
 //
-// Supported: numbers, x, declared params, + - * / ^, unary +/-,
+// Supported: numbers, declared variables, + - * / ^, unary +/-,
 // parentheses, implicit multiplication (2x, 3sin(x)), and a whitelist of
 // functions/constants. Anything else throws at compile time.
+//
+// Two entry points:
+//   compileExpr(src, paramNames)      -> f(x, params)          (2D plot curves)
+//   compileExprVars(src, variables)   -> f(vars)               (3D: x/y or t)
 
 export type EvalFn = (x: number, params: Record<string, number>) => number;
+export type VarEvalFn = (vars: Record<string, number>) => number;
 
 type Node =
   | { k: "num"; v: number }
@@ -89,7 +94,7 @@ class Parser {
 
   constructor(
     private readonly tokens: Token[],
-    private readonly params: ReadonlySet<string>,
+    private readonly variables: ReadonlySet<string>,
   ) {}
 
   parse(): Node {
@@ -194,10 +199,9 @@ class Parser {
         }
         return { k: "call", name, args };
       }
-      if (name === "x") return { k: "var", name };
       if (name in CONSTANTS) return { k: "num", v: CONSTANTS[name] };
-      if (this.params.has(name)) return { k: "var", name };
-      throw new Error(`未知变量 "${name}"（可用的参数：${[...this.params].join(", ") || "无"}）`);
+      if (this.variables.has(name)) return { k: "var", name };
+      throw new Error(`未知变量 "${name}"（可用：${[...this.variables].join(", ") || "无"}）`);
     }
 
     if (tok.t === "op" && tok.v === "(") {
@@ -211,36 +215,37 @@ class Parser {
   }
 }
 
-function compileNode(node: Node): EvalFn {
+function compileNode(node: Node): VarEvalFn {
   switch (node.k) {
     case "num":
       return () => node.v;
-    case "var":
-      if (node.name === "x") return (x) => x;
-      return (_x, params) => params[node.name] ?? 0;
+    case "var": {
+      const name = node.name;
+      return (vars) => vars[name] ?? 0;
+    }
     case "neg": {
       const inner = compileNode(node.a);
-      return (x, p) => -inner(x, p);
+      return (vars) => -inner(vars);
     }
     case "call": {
       const fn = FUNCS[node.name].fn;
       const args = node.args.map(compileNode);
-      return (x, p) => fn(...args.map((a) => a(x, p)));
+      return (vars) => fn(...args.map((a) => a(vars)));
     }
     case "bin": {
       const a = compileNode(node.a);
       const b = compileNode(node.b);
       switch (node.op) {
         case "+":
-          return (x, p) => a(x, p) + b(x, p);
+          return (vars) => a(vars) + b(vars);
         case "-":
-          return (x, p) => a(x, p) - b(x, p);
+          return (vars) => a(vars) - b(vars);
         case "*":
-          return (x, p) => a(x, p) * b(x, p);
+          return (vars) => a(vars) * b(vars);
         case "/":
-          return (x, p) => a(x, p) / b(x, p);
+          return (vars) => a(vars) / b(vars);
         case "^":
-          return (x, p) => Math.pow(a(x, p), b(x, p));
+          return (vars) => Math.pow(a(vars), b(vars));
         default:
           throw new Error(`不支持的运算符 "${node.op}"`);
       }
@@ -248,9 +253,15 @@ function compileNode(node: Node): EvalFn {
   }
 }
 
-/** Compile one expression against the declared parameter names. */
-export function compileExpr(src: string, paramNames: readonly string[] = []): EvalFn {
+/** Compile one expression against an explicit variable whitelist (3D surfaces use x/y, parametric curves t). */
+export function compileExprVars(src: string, variables: readonly string[]): VarEvalFn {
   const tokens = tokenize(src);
-  const node = new Parser(tokens, new Set(paramNames)).parse();
+  const node = new Parser(tokens, new Set(variables)).parse();
   return compileNode(node);
+}
+
+/** Compile one 2D expression against the declared parameter names (x is the free variable). */
+export function compileExpr(src: string, paramNames: readonly string[] = []): EvalFn {
+  const fn = compileExprVars(src, ["x", ...paramNames]);
+  return (x, params) => fn({ ...params, x });
 }

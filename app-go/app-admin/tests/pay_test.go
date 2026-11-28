@@ -1,19 +1,17 @@
-package router
+package tests
 
-// Payment-operations console tests: query endpoints, the
-// compensation grant fund write, and the refund-review proxy. Everything runs
-// against TWO in-memory SQLite databases (main admin_* tables + app_pay row
-// mappings), mirroring the production split without MySQL.
+// Payment-operations console tests: query endpoints, the compensation grant
+// fund write, and the refund-review proxy. Migrated from the former inline
+// internal/router/pay_test.go into the single black-box tests package; it runs
+// against TWO in-memory SQLite databases (see pay_helpers_test.go).
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -22,221 +20,10 @@ import (
 	"app-admin/internal/config"
 	"app-admin/internal/db"
 	"app-admin/internal/model"
-	"app-admin/internal/payops"
 	"app-admin/internal/repo"
+	"app-admin/internal/router"
 	"app-admin/internal/service"
-
-	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
-
-// ── shared test harness ─────────────────────────────────────────────────
-
-// setupTestDBs swaps BOTH global GORM handles for fresh in-memory SQLite
-// databases: the main DB gets the admin_* own tables, the pay DB gets the
-// pay_* row mappings (production MySQL never migrates them, but the test tables
-// mirror the Java schema). Previous handles are restored on cleanup so tests
-// that expect "no database" keep working regardless of order.
-func setupTestDBs(t *testing.T) {
-	t.Helper()
-	prevMain, prevPay := db.DB, db.PayDB
-	db.DB = openTestSQLite(t, &model.AdminUser{}, &model.AdminSession{}, &model.AdminAudit{})
-	db.PayDB = openTestSQLite(t,
-		&model.PayOrder{}, &model.PayMembership{}, &model.PayMembershipEvent{},
-		&model.PayCallbackLog{}, &model.PayProduct{}, &model.PayRefundApproval{},
-	)
-	t.Cleanup(func() { db.DB, db.PayDB = prevMain, prevPay })
-}
-
-func openTestSQLite(t *testing.T, models ...any) *gorm.DB {
-	t.Helper()
-	gdb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	sqlDB, err := gdb.DB()
-	if err != nil {
-		t.Fatalf("sqlite handle: %v", err)
-	}
-	// One connection keeps the :memory: database identical across queries.
-	sqlDB.SetMaxOpenConns(1)
-	if err := gdb.AutoMigrate(models...); err != nil {
-		t.Fatalf("migrate test schema: %v", err)
-	}
-	return gdb
-}
-
-// apiDo performs one console request. Unsafe methods carry a same-origin Origin
-// header because the browser CSRF gate runs before the session gate (the real
-// SPA always sends it).
-func apiDo(e http.Handler, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if method != http.MethodGet && method != http.MethodHead {
-		req.Header.Set("Origin", "http://"+req.Host)
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-	return rec
-}
-
-// sessionCookieOf extracts the admin_session value from a login response.
-func sessionCookieOf(w *httptest.ResponseRecorder) string {
-	const prefix = "admin_session="
-	ck := w.Header().Get("Set-Cookie")
-	i := strings.Index(ck, prefix)
-	if i < 0 {
-		return ""
-	}
-	rest := ck[i+len(prefix):]
-	if j := strings.IndexByte(rest, ';'); j >= 0 {
-		rest = rest[:j]
-	}
-	return rest
-}
-
-// loginAs logs in and returns the Cookie header.
-func loginAs(t *testing.T, e http.Handler, username, password string) map[string]string {
-	t.Helper()
-	w := apiDo(e, http.MethodPost, "/api/login",
-		fmt.Sprintf("{\"username\":%q,\"password\":%q}", username, password), nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("login %s: got %d, body %s", username, w.Code, w.Body.String())
-	}
-	token := sessionCookieOf(w)
-	if token == "" {
-		t.Fatalf("login %s returned no session cookie", username)
-	}
-	return map[string]string{"Cookie": "admin_session=" + token}
-}
-
-func loginAsAdmin(t *testing.T, e http.Handler) map[string]string {
-	t.Helper()
-	return loginAs(t, e, "admin", "app-admin")
-}
-
-func decodeJSON(t *testing.T, body string, v any) {
-	t.Helper()
-	if err := json.Unmarshal([]byte(body), v); err != nil {
-		t.Fatalf("parse %q: %v", body, err)
-	}
-}
-
-// payTestOptions configures the payment-console test router.
-type payTestOptions struct {
-	payDisabled   bool // no Pay deps: /api/pay/** must answer 503
-	opsBaseURL    string
-	opsKey        string
-	refundEnabled bool
-	grantCaps     service.GrantCaps
-}
-
-type payTestEnv struct {
-	engine    *gin.Engine
-	headers   map[string]string
-	auditPath string
-	cfg       *config.Config
-}
-
-// newPayTestEnv builds the unified console with the payment module wired to
-// the SQLite pay DB (or deliberately disabled) and logs in as the seeded admin.
-func newPayTestEnv(t *testing.T, opt payTestOptions) *payTestEnv {
-	t.Helper()
-	setupTestDBs(t)
-	if err := repo.EnsureSeedAdmin("admin", "app-admin"); err != nil {
-		t.Fatalf("seed admin: %v", err)
-	}
-	cfg := &config.Config{}
-	cfg.Pay.AuditFile = filepath.Join(t.TempDir(), "pay-audit.jsonl")
-	cfg.Pay.Ops.BaseURL = opt.opsBaseURL
-	cfg.Pay.Ops.Key = opt.opsKey
-	cfg.Pay.Ops.RefundReviewEnabled = opt.refundEnabled
-	if !opt.payDisabled {
-		cfg.PayRDBMS.URL = "mysql+aiomysql://u:p@pay-mysql:3306/app_pay"
-	}
-	audit := service.NewPayAudit(cfg.Pay.AuditFile)
-	t.Cleanup(func() { _ = audit.Close() })
-
-	deps := Deps{
-		Auth:    service.NewAuthService(0),
-		Console: service.NewConsoleUserService(),
-	}
-	if !opt.payDisabled {
-		deps.Pay = service.NewPayQueryService()
-		deps.Grants = service.NewPayGrantServiceWithAudit(audit, opt.grantCaps, repo.RecordAudit)
-		deps.Ops = payops.New(opt.opsBaseURL, opt.opsKey, 5)
-		deps.PayAudit = audit
-	}
-	e := New(cfg, deps)
-	return &payTestEnv{
-		engine:    e,
-		headers:   loginAsAdmin(t, e),
-		auditPath: cfg.Pay.AuditFile,
-		cfg:       cfg,
-	}
-}
-
-func (env *payTestEnv) do(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	return apiDo(env.engine, method, path, body, env.headers)
-}
-
-// ── seeding helpers ─────────────────────────────────────────────────────
-
-func seedPayOrder(t *testing.T, orderNo string, uid int64, status, channel string, cents int64, createdAt time.Time) *model.PayOrder {
-	t.Helper()
-	o := &model.PayOrder{
-		OrderNo:      orderNo,
-		UID:          uid,
-		SkuCode:      "VIP_MONTHLY",
-		ProductTitle: "VIP 月卡",
-		DurationDays: 30,
-		AmountCents:  cents,
-		Channel:      channel,
-		Status:       status,
-		Version:      1,
-		ExpiresAt:    createdAt.Add(30 * time.Minute),
-		CreatedAt:    createdAt,
-		UpdatedAt:    createdAt,
-	}
-	if err := db.PayDB.Create(o).Error; err != nil {
-		t.Fatalf("seed order: %v", err)
-	}
-	return o
-}
-
-func seedPayCallback(t *testing.T, orderNo, sig, handle string) {
-	t.Helper()
-	payload := "{\"masked\":\"...\"}"
-	cb := &model.PayCallbackLog{
-		OrderNo:         orderNo,
-		Channel:         "ALIPAY",
-		PayloadMasked:   &payload,
-		SignatureResult: sig,
-		HandleResult:    handle,
-		CreatedAt:       time.Now(),
-	}
-	if err := db.PayDB.Create(cb).Error; err != nil {
-		t.Fatalf("seed callback: %v", err)
-	}
-}
-
-func seedPayMembership(t *testing.T, uid int64, tier string, expire time.Time, lastOrder *string) {
-	t.Helper()
-	now := time.Now()
-	if err := db.PayDB.Create(&model.PayMembership{
-		UID: uid, Tier: tier, ExpireAt: expire, LastOrderNo: lastOrder,
-		CreatedAt: now, UpdatedAt: now,
-	}).Error; err != nil {
-		t.Fatalf("seed membership: %v", err)
-	}
-}
 
 // ── health ──────────────────────────────────────────────────────────────
 
@@ -244,7 +31,7 @@ func TestHealthPayStatusMatrix(t *testing.T) {
 	// Main database unavailable -> 503 database unavailable (existing contract).
 	setupTestDBs(t)
 	db.DB = nil
-	if w := apiDo(New(&config.Config{}, Deps{}), http.MethodGet, "/health", "", nil); w.Code != http.StatusServiceUnavailable ||
+	if w := apiDo(router.New(&config.Config{}, router.Deps{}), http.MethodGet, "/health", "", nil); w.Code != http.StatusServiceUnavailable ||
 		w.Body.String() != `{"detail":"database unavailable"}` {
 		t.Fatalf("main db down: got %d %s", w.Code, w.Body.String())
 	}
@@ -254,7 +41,7 @@ func TestHealthPayStatusMatrix(t *testing.T) {
 	db.PayDB = nil
 	cfg := &config.Config{}
 	cfg.PayRDBMS.URL = "mysql+aiomysql://u:p@pay-mysql:3306/app_pay"
-	w := apiDo(New(cfg, Deps{}), http.MethodGet, "/health", "", nil)
+	w := apiDo(router.New(cfg, router.Deps{}), http.MethodGet, "/health", "", nil)
 	if w.Code != http.StatusServiceUnavailable || w.Body.String() != `{"detail":"pay database unavailable"}` {
 		t.Fatalf("pay db configured but down: got %d %s", w.Code, w.Body.String())
 	}
@@ -263,7 +50,7 @@ func TestHealthPayStatusMatrix(t *testing.T) {
 	setupTestDBs(t)
 	cfg = &config.Config{}
 	cfg.PayRDBMS.URL = "mysql+aiomysql://u:p@pay-mysql:3306/app_pay"
-	w = apiDo(New(cfg, Deps{}), http.MethodGet, "/health", "", nil)
+	w = apiDo(router.New(cfg, router.Deps{}), http.MethodGet, "/health", "", nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("healthy: got %d %s", w.Code, w.Body.String())
 	}
@@ -281,7 +68,7 @@ func TestHealthPayStatusMatrix(t *testing.T) {
 	setupTestDBs(t)
 	db.PayDB = nil // no second connection configured
 	cfg = &config.Config{}
-	w = apiDo(New(cfg, Deps{}), http.MethodGet, "/health", "", nil)
+	w = apiDo(router.New(cfg, router.Deps{}), http.MethodGet, "/health", "", nil)
 	decodeJSON(t, w.Body.String(), &health)
 	if w.Code != http.StatusOK || health.Pay != "disabled" {
 		t.Fatalf("pay disabled health: got %d %s", w.Code, w.Body.String())
@@ -1076,13 +863,4 @@ func TestRefundReviewRejectsViewer(t *testing.T) {
 	if len(up.recorded()) != 0 {
 		t.Fatal("a rejected viewer must never reach the upstream")
 	}
-}
-
-func contains(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
 }

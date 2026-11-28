@@ -117,7 +117,93 @@ export interface ComparisonSpec {
   recommendation?: string;
 }
 
-export type InteractiveSpec = PlotSpec | DiagramSpec | ChartSpec | ComparisonSpec;
+// 3D math artifact (three.js, declarative only) — limits mirror
+// app-ts/src/artifacts/interactive.ts.
+export const MAX_THREE_BYTES = 64 * 1024;
+export const MAX_THREE_MESHES = 8;
+export const MAX_THREE_SURFACE_SAMPLES = 48;
+export const MAX_THREE_PARAMETRIC_SAMPLES = 600;
+export const MAX_THREE_POINTS = 2000;
+export const MAX_THREE_VECTORS = 64;
+export const MAX_THREE_LABEL_CHARS = 80;
+export const MAX_THREE_COORD = 1e6;
+const MAX_THREE_EXPR_CHARS = 300;
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+export type Vec3 = [number, number, number];
+
+export interface ThreeSurfaceMeshSpec {
+  type: "surface";
+  expr: string;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  samples?: number;
+  color?: string;
+}
+
+export interface ThreeParametricMeshSpec {
+  type: "parametric";
+  x: string;
+  y: string;
+  z: string;
+  tMin: number;
+  tMax: number;
+  samples?: number;
+  color?: string;
+  label?: string;
+}
+
+export interface ThreeCurveMeshSpec {
+  type: "curve";
+  points: Vec3[];
+  color?: string;
+  dashed?: boolean;
+}
+
+export interface ThreePointsMeshSpec {
+  type: "points";
+  points: Vec3[];
+  size?: number;
+  color?: string;
+}
+
+export interface ThreeVectorSpec {
+  from: Vec3;
+  to: Vec3;
+  color?: string;
+}
+
+export interface ThreeVectorsMeshSpec {
+  type: "vectors";
+  vectors: ThreeVectorSpec[];
+}
+
+export type ThreeMeshSpec =
+  | ThreeSurfaceMeshSpec
+  | ThreeParametricMeshSpec
+  | ThreeCurveMeshSpec
+  | ThreePointsMeshSpec
+  | ThreeVectorsMeshSpec;
+
+export interface ThreeCameraSpec {
+  position: Vec3;
+  target?: Vec3;
+}
+
+export interface ThreeSpec {
+  version?: number;
+  id?: string;
+  title: string;
+  subtitle?: string;
+  camera?: ThreeCameraSpec;
+  axes?: boolean;
+  grid?: boolean;
+  meshes: ThreeMeshSpec[];
+}
+
+export type InteractiveSpec = PlotSpec | DiagramSpec | ChartSpec | ComparisonSpec | ThreeSpec;
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -234,6 +320,108 @@ export function isComparisonSpec(value: unknown): value is ComparisonSpec {
     }
   }
   return true;
+}
+
+function isVec3(value: unknown): value is Vec3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((coord) => finite(coord) && Math.abs(coord) <= MAX_THREE_COORD)
+  );
+}
+
+function isThreeColor(value: unknown): value is string | undefined {
+  return value === undefined || (typeof value === "string" && HEX_COLOR.test(value));
+}
+
+function isThreeExpr(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_THREE_EXPR_CHARS;
+}
+
+function isThreeSamples(value: unknown, max: number): value is number | undefined {
+  return value === undefined || (Number.isInteger(value) && (value as number) >= 2 && (value as number) <= max);
+}
+
+function isThreeMesh(value: unknown): value is ThreeMeshSpec {
+  if (!record(value)) return false;
+  const mesh = value as unknown as ThreeMeshSpec;
+  switch (mesh.type) {
+    case "surface":
+      return (
+        isThreeExpr(mesh.expr) &&
+        finite(mesh.xMin) &&
+        finite(mesh.xMax) &&
+        finite(mesh.yMin) &&
+        finite(mesh.yMax) &&
+        mesh.xMax > mesh.xMin &&
+        mesh.yMax > mesh.yMin &&
+        isThreeSamples(mesh.samples, MAX_THREE_SURFACE_SAMPLES) &&
+        isThreeColor(mesh.color)
+      );
+    case "parametric":
+      return (
+        isThreeExpr(mesh.x) &&
+        isThreeExpr(mesh.y) &&
+        isThreeExpr(mesh.z) &&
+        finite(mesh.tMin) &&
+        finite(mesh.tMax) &&
+        mesh.tMax > mesh.tMin &&
+        isThreeSamples(mesh.samples, MAX_THREE_PARAMETRIC_SAMPLES) &&
+        isThreeColor(mesh.color) &&
+        (mesh.label === undefined ||
+          (typeof mesh.label === "string" && mesh.label.length > 0 && mesh.label.length <= MAX_THREE_LABEL_CHARS))
+      );
+    case "curve":
+      return (
+        Array.isArray(mesh.points) &&
+        mesh.points.length >= 2 &&
+        mesh.points.length <= MAX_THREE_POINTS &&
+        mesh.points.every(isVec3) &&
+        isThreeColor(mesh.color) &&
+        (mesh.dashed === undefined || typeof mesh.dashed === "boolean")
+      );
+    case "points":
+      return (
+        Array.isArray(mesh.points) &&
+        mesh.points.length >= 1 &&
+        mesh.points.length <= MAX_THREE_POINTS &&
+        mesh.points.every(isVec3) &&
+        isThreeColor(mesh.color) &&
+        (mesh.size === undefined || (finite(mesh.size) && mesh.size > 0 && mesh.size <= 1))
+      );
+    case "vectors":
+      return (
+        Array.isArray(mesh.vectors) &&
+        mesh.vectors.length >= 1 &&
+        mesh.vectors.length <= MAX_THREE_VECTORS &&
+        mesh.vectors.every(
+          (vector) =>
+            record(vector) && isVec3(vector.from) && isVec3(vector.to) && isThreeColor(vector.color),
+        )
+      );
+    default:
+      return false;
+  }
+}
+
+/** Structural guard: enough to render safely; the server enforced the tight limits. */
+export function isThreeSpec(value: unknown): value is ThreeSpec {
+  if (!record(value)) return false;
+  const spec = value as unknown as ThreeSpec;
+  if (typeof spec.title !== "string" || spec.title.length === 0) return false;
+  if (!optionalString(spec.subtitle)) return false;
+  if (spec.axes !== undefined && typeof spec.axes !== "boolean") return false;
+  if (spec.grid !== undefined && typeof spec.grid !== "boolean") return false;
+  if (spec.camera !== undefined) {
+    if (!record(spec.camera) || !isVec3(spec.camera.position)) return false;
+    if (spec.camera.target !== undefined && !isVec3(spec.camera.target)) return false;
+  }
+  return (
+    Array.isArray(spec.meshes) &&
+    spec.meshes.length >= 1 &&
+    spec.meshes.length <= MAX_THREE_MESHES &&
+    spec.meshes.every(isThreeMesh)
+  );
 }
 
 export function specByteSize(value: unknown): number {

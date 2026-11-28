@@ -327,3 +327,17 @@ npm test
 ```
 
 覆盖：三层窗口与重置边界、5h 滚动、模型权重、成本整数运算、fail-open/fail-closed、匿名桶、图片批量、非聊天估算、coding_plan 次数例外、stock cap、summary 契约，以及 Coding Plan 实际 token 独立计量（不占平台窗口/成本、估算兜底、零/非法 usage、5h 滚动、按模型拆分、quota 关闭仍统计）。
+
+
+## 12. 用量历史与可视化（2026-11-28）
+
+- **接口**：`GET /quota/usage/history?days=14`（默认 14，钳制 1..90）。按业务时区（Asia/Shanghai）返回最近 N 天
+  的逐日聚合、按模型/按用途聚合与区间合计：`days[]`（input_tokens / output_tokens / calls / cost_micro_yuan）、
+  `models[]`、`purposes[]`、`totals{}`、`unit:"token"`、`enabled`。匿名/无 uid、账本未接入或查询异常时返回
+  200 空数据（前端降级为「仅当前额度」视图），不影响 `/quota/summary`。
+- **数据源**：`ai_usage_daily`（Mongo）按 `{uid, day}` 现有索引读取已聚合日行，在 app-ts 内二次汇总；
+  无 schema/索引变更；memory 实现用于离线测试。
+- **前端**：聊天额度角标与账户「今日用量」卡片提供「用量统计」入口，打开右侧抽屉：14 天输入/输出/合计折线、
+  模型环形图（>6 类转条形）、用途条形、今日 token/成本、5h/日/月窗口百分比与 Coding Plan 卡片；
+  手写 SVG，无新增图表依赖；Esc/遮罩关闭、焦点圈定、summary-only 降级。
+- **网关**：`/quota/usage/history` 已加入 APISIX `chat_ts` 路由白名单（`apisix/apisix.yaml.template`）。

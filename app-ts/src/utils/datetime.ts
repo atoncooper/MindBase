@@ -42,6 +42,18 @@ export function today(timeZone: string = config.timezone.name): string {
   return formatDateIn(new Date(), timeZone);
 }
 
+/**
+ * Calendar arithmetic on a "YYYY-MM-DD" local day label (inclusive ranges,
+ * e.g. usage-history windows). Day labels are timezone-free calendar values, so
+ * UTC midnight arithmetic is exact — no DST/offset drift.
+ */
+export function addDays(day: string, delta: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!match) throw new Error(`invalid day label: ${day}`);
+  const base = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return new Date(base + delta * 86_400_000).toISOString().slice(0, 10);
+}
+
 /** Milvus monthly partition name `_YYYY_MM` in the configured timezone. */
 export function partitionNameForMonth(date: Date, timeZone: string = config.timezone.name): string {
   const ymd = formatDateIn(date, timeZone);

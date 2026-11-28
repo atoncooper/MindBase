@@ -84,6 +84,21 @@ func apiDo(e http.Handler, method, path, body string, headers map[string]string)
 	return rec
 }
 
+// sessionCookieOf extracts the admin_session value from a login response.
+func sessionCookieOf(w *httptest.ResponseRecorder) string {
+	const prefix = "admin_session="
+	ck := w.Header().Get("Set-Cookie")
+	i := strings.Index(ck, prefix)
+	if i < 0 {
+		return ""
+	}
+	rest := ck[i+len(prefix):]
+	if j := strings.IndexByte(rest, ';'); j >= 0 {
+		rest = rest[:j]
+	}
+	return rest
+}
+
 // loginAs logs in and returns the Cookie header for later requests.
 func loginAs(t *testing.T, e http.Handler, username, password string) map[string]string {
 	t.Helper()
@@ -92,20 +107,17 @@ func loginAs(t *testing.T, e http.Handler, username, password string) map[string
 	if w.Code != http.StatusOK {
 		t.Fatalf("login %s: got %d, body %s", username, w.Code, w.Body.String())
 	}
-	const prefix = "admin_session="
-	ck := w.Header().Get("Set-Cookie")
-	i := strings.Index(ck, prefix)
-	if i < 0 {
-		t.Fatalf("login %s returned no session cookie", username)
+	token := sessionCookieOf(w)
+	if token == "" {
+		t.Fatalf("login %s returned an empty/no session cookie", username)
 	}
-	rest := ck[i+len(prefix):]
-	if j := strings.IndexByte(rest, ';'); j >= 0 {
-		rest = rest[:j]
-	}
-	if rest == "" {
-		t.Fatalf("login %s returned an empty session cookie", username)
-	}
-	return map[string]string{"Cookie": "admin_session=" + rest}
+	return map[string]string{"Cookie": "admin_session=" + token}
+}
+
+// loginAsAdmin logs in as the seeded default console admin.
+func loginAsAdmin(t *testing.T, e http.Handler) map[string]string {
+	t.Helper()
+	return loginAs(t, e, "admin", "app-admin")
 }
 
 func decodeJSON(t *testing.T, body string, v any) {

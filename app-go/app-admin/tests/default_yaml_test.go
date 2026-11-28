@@ -1,22 +1,25 @@
-package config
+package tests
 
 // The embedded default.yaml is the source of truth for every non-secret knob;
 // this guard catches a malformed YAML edit (main only fails at startup) and
-// pins the payment-operations defaults added by the app-pay-admin merge.
+// pins the payment-operations defaults added by the app-pay-admin merge
+// (black-box mirror of the former inline internal/config guard).
 
 import (
 	"os"
 	"testing"
 
+	"app-admin/internal/config"
+
 	"gopkg.in/yaml.v3"
 )
 
 func TestDefaultYAMLParsesAndCarriesPayDefaults(t *testing.T) {
-	raw, err := os.ReadFile("../../default.yaml")
+	raw, err := os.ReadFile("../default.yaml")
 	if err != nil {
 		t.Fatalf("read default.yaml: %v", err)
 	}
-	var cfg Config
+	var cfg config.Config
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("default.yaml is not valid YAML: %v", err)
 	}

@@ -1,9 +1,14 @@
-// Guard tests for config layering: APPADMIN__ env overrides must win over the
-// embedded defaults, and Validate must reject a config that cannot reach the
-// shared MySQL (the service is useless and dangerous without a DSN).
-package config
+// Guard tests for config layering (migrated from the former inline
+// internal/config package): APPADMIN__ env overrides must win over the embedded
+// defaults, and Validate must reject a config that cannot reach the shared
+// MySQL (the service is useless and dangerous without a DSN).
+package tests
 
-import "testing"
+import (
+	"testing"
+
+	"app-admin/internal/config"
+)
 
 func TestApplyEnvOverrides(t *testing.T) {
 	t.Setenv("APPADMIN__RDBMS__URL", "mysql+aiomysql://u:p@mysql:3306/mind_base")
@@ -18,8 +23,10 @@ func TestApplyEnvOverrides(t *testing.T) {
 	t.Setenv("APPADMIN__SANDBOX_ADMIN__TOKEN", "sandbox-secret")
 	t.Setenv("APPADMIN__LOG__OUTPUT", "both")
 
-	var cfg Config
-	applyEnvOverrides(&cfg)
+	cfg, err := config.Load(nil, "")
+	if err != nil {
+		t.Fatalf("config.Load with env overrides: %v", err)
+	}
 
 	if cfg.RDBMS.URL != "mysql+aiomysql://u:p@mysql:3306/mind_base" {
 		t.Fatalf("rdbms.url override lost: %q", cfg.RDBMS.URL)
@@ -51,28 +58,28 @@ func TestApplyEnvOverrides(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
-	if err := Validate(&Config{RDBMS: RDBMSConfig{URL: "x"}, Seed: SeedConfig{Username: "a", Password: "b"}}); err != nil {
+	if err := config.Validate(&config.Config{RDBMS: config.RDBMSConfig{URL: "x"}, Seed: config.SeedConfig{Username: "a", Password: "b"}}); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
-	if err := Validate(&Config{Seed: SeedConfig{Username: "a", Password: "b"}}); err == nil {
+	if err := config.Validate(&config.Config{Seed: config.SeedConfig{Username: "a", Password: "b"}}); err == nil {
 		t.Fatal("empty dsn must be rejected")
 	}
-	if err := Validate(&Config{RDBMS: RDBMSConfig{URL: "x"}}); err == nil {
+	if err := config.Validate(&config.Config{RDBMS: config.RDBMSConfig{URL: "x"}}); err == nil {
 		t.Fatal("blank seed must be rejected")
 	}
-	if err := Validate(&Config{
-		RDBMS: RDBMSConfig{URL: "x"}, Seed: SeedConfig{Username: "a", Password: "b"},
-		Security: SecurityConfig{IPAllowlist: []string{"not-an-ip"}},
+	if err := config.Validate(&config.Config{
+		RDBMS: config.RDBMSConfig{URL: "x"}, Seed: config.SeedConfig{Username: "a", Password: "b"},
+		Security: config.SecurityConfig{IPAllowlist: []string{"not-an-ip"}},
 	}); err == nil {
 		t.Fatal("invalid IP allowlist entry must be rejected")
 	}
-	validOrigin := &Config{RDBMS: RDBMSConfig{URL: "x"}, Seed: SeedConfig{Username: "a", Password: "b"}}
+	validOrigin := &config.Config{RDBMS: config.RDBMSConfig{URL: "x"}, Seed: config.SeedConfig{Username: "a", Password: "b"}}
 	validOrigin.Security.CORS.AllowOrigins = []string{"https://admin.example.com"}
-	if err := Validate(validOrigin); err != nil {
+	if err := config.Validate(validOrigin); err != nil {
 		t.Fatalf("valid exact origin rejected: %v", err)
 	}
 	validOrigin.Security.CORS.AllowOrigins = []string{"https://admin.example.com/path"}
-	if err := Validate(validOrigin); err == nil {
+	if err := config.Validate(validOrigin); err == nil {
 		t.Fatal("CORS origin with a path must be rejected")
 	}
 }
@@ -80,27 +87,27 @@ func TestValidate(t *testing.T) {
 // Half-configured review wiring must NOT fail Validate (optional feature must
 // not block the console); NormalizeCloudReview clears it and reports.
 func TestValidateCloudReviewAllOrNothing(t *testing.T) {
-	base := func() *Config {
-		return &Config{
-			RDBMS: RDBMSConfig{URL: "x"},
-			Seed:  SeedConfig{Username: "a", Password: "b"},
+	base := func() *config.Config {
+		return &config.Config{
+			RDBMS: config.RDBMSConfig{URL: "x"},
+			Seed:  config.SeedConfig{Username: "a", Password: "b"},
 		}
 	}
 	both := base()
-	both.CloudReview = CloudReviewConfig{BaseURL: "http://app-cloud:8007", Token: "t"}
-	if err := Validate(both); err != nil {
+	both.CloudReview = config.CloudReviewConfig{BaseURL: "http://app-cloud:8007", Token: "t"}
+	if err := config.Validate(both); err != nil {
 		t.Fatalf("fully wired review config rejected: %v", err)
 	}
-	if NormalizeCloudReview(both) {
+	if config.NormalizeCloudReview(both) {
 		t.Fatal("fully wired config must survive normalization")
 	}
 
 	loneURL := base()
-	loneURL.CloudReview = CloudReviewConfig{BaseURL: "http://app-cloud:8007"}
-	if err := Validate(loneURL); err != nil {
+	loneURL.CloudReview = config.CloudReviewConfig{BaseURL: "http://app-cloud:8007"}
+	if err := config.Validate(loneURL); err != nil {
 		t.Fatalf("half wiring must not block startup: %v", err)
 	}
-	if !NormalizeCloudReview(loneURL) {
+	if !config.NormalizeCloudReview(loneURL) {
 		t.Fatal("half wiring must be reported as disabled")
 	}
 	if loneURL.CloudReview.BaseURL != "" || loneURL.CloudReview.Token != "" {
@@ -108,13 +115,13 @@ func TestValidateCloudReviewAllOrNothing(t *testing.T) {
 	}
 
 	loneToken := base()
-	loneToken.CloudReview = CloudReviewConfig{Token: "t"}
-	if !NormalizeCloudReview(loneToken) {
+	loneToken.CloudReview = config.CloudReviewConfig{Token: "t"}
+	if !config.NormalizeCloudReview(loneToken) {
 		t.Fatal("lone token must be reported as disabled")
 	}
 
 	none := base()
-	if NormalizeCloudReview(none) {
+	if config.NormalizeCloudReview(none) {
 		t.Fatal("both empty is intentionally disabled, not a mismatch")
 	}
 }
@@ -123,27 +130,27 @@ func TestValidateCloudReviewAllOrNothing(t *testing.T) {
 // review preview: a lone base URL/token is cleared and reported (proxy 503),
 // never half-enabled, and must not block startup.
 func TestValidateSandboxAdminAllOrNothing(t *testing.T) {
-	base := func() *Config {
-		return &Config{
-			RDBMS: RDBMSConfig{URL: "x"},
-			Seed:  SeedConfig{Username: "a", Password: "b"},
+	base := func() *config.Config {
+		return &config.Config{
+			RDBMS: config.RDBMSConfig{URL: "x"},
+			Seed:  config.SeedConfig{Username: "a", Password: "b"},
 		}
 	}
 	both := base()
-	both.SandboxAdmin = SandboxAdminConfig{BaseURL: "http://app-sandbox:8017", Token: "t"}
-	if err := Validate(both); err != nil {
+	both.SandboxAdmin = config.SandboxAdminConfig{BaseURL: "http://app-sandbox:8017", Token: "t"}
+	if err := config.Validate(both); err != nil {
 		t.Fatalf("fully wired sandbox proxy rejected: %v", err)
 	}
-	if NormalizeSandboxAdmin(both) {
+	if config.NormalizeSandboxAdmin(both) {
 		t.Fatal("fully wired config must survive normalization")
 	}
 
 	loneURL := base()
-	loneURL.SandboxAdmin = SandboxAdminConfig{BaseURL: "http://app-sandbox:8017"}
-	if err := Validate(loneURL); err != nil {
+	loneURL.SandboxAdmin = config.SandboxAdminConfig{BaseURL: "http://app-sandbox:8017"}
+	if err := config.Validate(loneURL); err != nil {
 		t.Fatalf("half wiring must not block startup: %v", err)
 	}
-	if !NormalizeSandboxAdmin(loneURL) {
+	if !config.NormalizeSandboxAdmin(loneURL) {
 		t.Fatal("half wiring must be reported as disabled")
 	}
 	if loneURL.SandboxAdmin.BaseURL != "" || loneURL.SandboxAdmin.Token != "" {
@@ -151,13 +158,13 @@ func TestValidateSandboxAdminAllOrNothing(t *testing.T) {
 	}
 
 	loneToken := base()
-	loneToken.SandboxAdmin = SandboxAdminConfig{Token: "t"}
-	if !NormalizeSandboxAdmin(loneToken) {
+	loneToken.SandboxAdmin = config.SandboxAdminConfig{Token: "t"}
+	if !config.NormalizeSandboxAdmin(loneToken) {
 		t.Fatal("lone token must be reported as disabled")
 	}
 
 	none := base()
-	if NormalizeSandboxAdmin(none) {
+	if config.NormalizeSandboxAdmin(none) {
 		t.Fatal("both empty is intentionally disabled, not a mismatch")
 	}
 }
@@ -177,8 +184,10 @@ func TestApplyPayEnvOverrides(t *testing.T) {
 	t.Setenv("APPADMIN__PAY__OPS__REFUND_REVIEW_ENABLED", "true")
 	t.Setenv("APPADMIN__PAY__AUDIT_FILE", "/app/logs/pay-audit.jsonl")
 
-	var cfg Config
-	applyEnvOverrides(&cfg)
+	cfg, err := config.Load(nil, "")
+	if err != nil {
+		t.Fatalf("config.Load with env overrides: %v", err)
+	}
 
 	if cfg.PayRDBMS.URL != "mysql+aiomysql://u:p@app-pay-mysql:3306/app_pay" ||
 		cfg.PayRDBMS.MaxOpenConns != 7 || cfg.PayRDBMS.MaxIdleConns != 3 || cfg.PayRDBMS.ConnMaxLifetime != 600 {
@@ -203,17 +212,19 @@ func TestApplyServerTLSEnvOverrides(t *testing.T) {
 	t.Setenv("APPADMIN__SERVER__TLS__CERT", "/app/certs/server.crt")
 	t.Setenv("APPADMIN__SERVER__TLS__KEY", "/app/certs/server.key")
 
-	var cfg Config
-	applyEnvOverrides(&cfg)
+	cfg, err := config.Load(nil, "")
+	if err != nil {
+		t.Fatalf("config.Load with env overrides: %v", err)
+	}
 	if !cfg.Server.TLS.Enabled || cfg.Server.TLS.Cert != "/app/certs/server.crt" ||
 		cfg.Server.TLS.Key != "/app/certs/server.key" {
 		t.Fatalf("server.tls override lost: %+v", cfg.Server.TLS)
 	}
 
-	cfg.RDBMS = RDBMSConfig{URL: "x"}
-	cfg.Seed = SeedConfig{Username: "a", Password: "b"}
+	cfg.RDBMS = config.RDBMSConfig{URL: "x"}
+	cfg.Seed = config.SeedConfig{Username: "a", Password: "b"}
 	cfg.Server.TLS.Cert = ""
-	if err := Validate(&cfg); err == nil {
+	if err := config.Validate(cfg); err == nil {
 		t.Fatal("tls.enabled without cert must be rejected")
 	}
 }
@@ -231,8 +242,10 @@ func TestApplySessionSecurityEnvOverrides(t *testing.T) {
 	t.Setenv("APPADMIN__SECURITY__LOGIN__MAX_FAILS_PER_ACCOUNT", "7")
 	t.Setenv("APPADMIN__SECURITY__LOGIN__ACCOUNT_WINDOW_SECONDS", "1200")
 
-	var cfg Config
-	applyEnvOverrides(&cfg)
+	cfg, err := config.Load(nil, "")
+	if err != nil {
+		t.Fatalf("config.Load with env overrides: %v", err)
+	}
 
 	if got := cfg.Session.DeviceBindingMode(); got != "id" {
 		t.Fatalf("session.device_binding mode = %q, want id", got)
@@ -256,12 +269,12 @@ func TestApplySessionSecurityEnvOverrides(t *testing.T) {
 // Unknown binding modes and out-of-range prefixes fail loud; zero prefixes are
 // normalized to the documented defaults.
 func TestValidateSessionPolicy(t *testing.T) {
-	valid := func() *Config {
-		return &Config{RDBMS: RDBMSConfig{URL: "x"}, Seed: SeedConfig{Username: "a", Password: "b"}}
+	valid := func() *config.Config {
+		return &config.Config{RDBMS: config.RDBMSConfig{URL: "x"}, Seed: config.SeedConfig{Username: "a", Password: "b"}}
 	}
 
 	cfg := valid()
-	if err := Validate(cfg); err != nil {
+	if err := config.Validate(cfg); err != nil {
 		t.Fatalf("empty binding config rejected: %v", err)
 	}
 	if cfg.Session.IPv4Prefix != 24 || cfg.Session.IPv6Prefix != 64 {
@@ -277,53 +290,53 @@ func TestValidateSessionPolicy(t *testing.T) {
 	for _, binding := range []string{"", "off", "id", "strict"} {
 		cfg = valid()
 		cfg.Session.DeviceBinding = binding
-		if err := Validate(cfg); err != nil {
+		if err := config.Validate(cfg); err != nil {
 			t.Fatalf("device_binding %q rejected: %v", binding, err)
 		}
 	}
 	cfg = valid()
 	cfg.Session.DeviceBinding = "fingerprint"
-	if err := Validate(cfg); err == nil {
+	if err := config.Validate(cfg); err == nil {
 		t.Fatal("unknown device_binding must be rejected")
 	}
 
 	for _, binding := range []string{"", "off", "subnet", "exact"} {
 		cfg = valid()
 		cfg.Session.IPBinding = binding
-		if err := Validate(cfg); err != nil {
+		if err := config.Validate(cfg); err != nil {
 			t.Fatalf("ip_binding %q rejected: %v", binding, err)
 		}
 	}
 	cfg = valid()
 	cfg.Session.IPBinding = "prefix"
-	if err := Validate(cfg); err == nil {
+	if err := config.Validate(cfg); err == nil {
 		t.Fatal("unknown ip_binding must be rejected")
 	}
 
 	cfg = valid()
 	cfg.Session.IPv4Prefix = 33
-	if err := Validate(cfg); err == nil {
+	if err := config.Validate(cfg); err == nil {
 		t.Fatal("ipv4_prefix 33 must be rejected")
 	}
 	cfg = valid()
 	cfg.Session.IPv6Prefix = 129
-	if err := Validate(cfg); err == nil {
+	if err := config.Validate(cfg); err == nil {
 		t.Fatal("ipv6_prefix 129 must be rejected")
 	}
 	cfg = valid()
 	cfg.Session.IPv4Prefix, cfg.Session.IPv6Prefix = 20, 56
-	if err := Validate(cfg); err != nil {
+	if err := config.Validate(cfg); err != nil {
 		t.Fatalf("custom prefixes rejected: %v", err)
 	}
 
 	cfg = valid()
 	cfg.Security.TrustedProxies = []string{"not-an-ip"}
-	if err := Validate(cfg); err == nil {
+	if err := config.Validate(cfg); err == nil {
 		t.Fatal("invalid trusted_proxies entry must be rejected")
 	}
 	cfg = valid()
 	cfg.Security.TrustedProxies = []string{"172.16.0.0/12", "10.1.2.3"}
-	if err := Validate(cfg); err != nil {
+	if err := config.Validate(cfg); err != nil {
 		t.Fatalf("valid trusted proxies rejected: %v", err)
 	}
 }
@@ -331,33 +344,33 @@ func TestValidateSessionPolicy(t *testing.T) {
 // Refund-review wiring is all-or-nothing: base URL + ops key must both be set;
 // half wiring is cleared (workbench stays hidden) and reported to main.
 func TestNormalizePayOps(t *testing.T) {
-	both := &Config{}
+	both := &config.Config{}
 	both.Pay.Ops.BaseURL = "http://apisix:9080"
 	both.Pay.Ops.Key = "k"
-	if NormalizePayOps(both) {
+	if config.NormalizePayOps(both) {
 		t.Fatal("fully wired pay ops must survive normalization")
 	}
 	if both.Pay.Ops.BaseURL == "" || both.Pay.Ops.Key == "" {
 		t.Fatalf("fully wired pay ops must not be cleared: %+v", both.Pay.Ops)
 	}
 
-	loneURL := &Config{}
+	loneURL := &config.Config{}
 	loneURL.Pay.Ops.BaseURL = "http://apisix:9080"
-	if !NormalizePayOps(loneURL) {
+	if !config.NormalizePayOps(loneURL) {
 		t.Fatal("lone base url must be reported as disabled")
 	}
 	if loneURL.Pay.Ops.BaseURL != "" || loneURL.Pay.Ops.Key != "" {
 		t.Fatalf("half wiring must be cleared: %+v", loneURL.Pay.Ops)
 	}
 
-	loneKey := &Config{}
+	loneKey := &config.Config{}
 	loneKey.Pay.Ops.Key = "k"
-	if !NormalizePayOps(loneKey) {
+	if !config.NormalizePayOps(loneKey) {
 		t.Fatal("lone ops key must be reported as disabled")
 	}
 
-	none := &Config{}
-	if NormalizePayOps(none) {
+	none := &config.Config{}
+	if config.NormalizePayOps(none) {
 		t.Fatal("both empty is intentionally disabled, not a mismatch")
 	}
 }

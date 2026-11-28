@@ -159,6 +159,9 @@ func volumePayload(mounts []VolumeMount) []map[string]any {
 		if sub := strings.TrimSpace(mount.SubPath); sub != "" {
 			entry["subPath"] = sub
 		}
+		if mount.DeleteOnTermination {
+			entry["pvc"].(map[string]any)["deleteOnSandboxTermination"] = true
+		}
 		out = append(out, entry)
 	}
 	return out

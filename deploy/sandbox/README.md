@@ -3,6 +3,8 @@
 智能沙箱（[docs/smart-sandbox.md](../../docs/smart-sandbox.md) §7）的运行镜像与构建脚本。
 用户沙箱**禁止运行期安装依赖**：镜像没有 pip/ensurepip，包层只由管理员在管理台一键构建并被
 只读挂载。构建包层用 stock `python:3.12`（含 pip），因此运行镜像与构建镜像必须分开。
+镜像内置 **numpy / pandas / matplotlib** 基线（构建期安装，运行期不可装），常用 2D 绘图/数据分析开箱可用；
+更多依赖走管理员包层。
 
 ## 组成
 

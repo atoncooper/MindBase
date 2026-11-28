@@ -1,4 +1,4 @@
-package service
+package tests
 
 // Fund-audit JSONL tests: hash-chain linkage across lines AND across a restart
 // (the chain must resume from the last hash, not restart at GENESIS), plus the
@@ -10,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"app-admin/internal/service"
 )
 
 func TestPayAuditHashChainAndResume(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pay-audit.jsonl")
 
-	audit := NewPayAudit(path)
+	audit := service.NewPayAudit(path)
 	audit.Log("MEMBERSHIP_EXTENDED", "operator", "admin", "uid", "5001", "days", 30)
 	audit.Log("REFUND_CONFIRMED", "operator", "admin", "order_no", "PO1")
 	if err := audit.Close(); err != nil {
@@ -44,7 +46,7 @@ func TestPayAuditHashChainAndResume(t *testing.T) {
 	}
 
 	// Reopen: the chain resumes from the persisted tail hash.
-	resumed := NewPayAudit(path)
+	resumed := service.NewPayAudit(path)
 	resumed.Log("REFUND_REJECTED", "operator", "admin", "order_no", "PO2")
 	if err := resumed.Close(); err != nil {
 		t.Fatalf("close resumed audit: %v", err)
@@ -59,7 +61,7 @@ func TestPayAuditHashChainAndResume(t *testing.T) {
 }
 
 func TestPayAuditNilSinkIsSafe(t *testing.T) {
-	var nilAudit *PayAudit
+	var nilAudit *service.PayAudit
 	nilAudit.Log("NOOP", "k", "v") // must not panic when the pay module is off
 	if err := nilAudit.Close(); err != nil {
 		t.Fatalf("nil audit close: %v", err)

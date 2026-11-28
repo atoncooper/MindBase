@@ -123,6 +123,57 @@ export interface QuotaSummary {
   storeUnavailable: boolean;
 }
 
+/* ── 用量历史（GET /quota/usage/history，snake_case 新增契约） ───────── */
+
+/** 历史序列中的一天（业务时区 Asia/Shanghai 自然日）。 */
+export interface QuotaUsageHistoryDay {
+  /** "YYYY-MM-DD" */
+  day: string;
+  input_tokens: number;
+  output_tokens: number;
+  calls: number;
+  /** 微元（1e-6 元） */
+  cost_micro_yuan: number;
+}
+
+export interface QuotaUsageHistoryModel {
+  model: string;
+  /** 区间内 input + output tokens */
+  tokens: number;
+  cost_micro_yuan: number;
+}
+
+export interface QuotaUsageHistoryPurpose {
+  purpose: string;
+  /** 区间内 input + output tokens */
+  tokens: number;
+  calls: number;
+}
+
+export interface QuotaUsageHistoryTotals {
+  input_tokens: number;
+  output_tokens: number;
+  calls: number;
+  cost_micro_yuan: number;
+}
+
+/**
+ * GET /quota/usage/history 的响应（老后端没有该端点 → 前端降级为
+ * summary-only 模式）。days 按时间升序，今天在末尾；无用量的日子补零。
+ */
+export interface QuotaUsageHistory {
+  unit: "token";
+  /** 历史数据源可用（账本已接入）；false 时只展示摘要 */
+  enabled: boolean;
+  days: QuotaUsageHistoryDay[];
+  models: QuotaUsageHistoryModel[];
+  purposes: QuotaUsageHistoryPurpose[];
+  totals: QuotaUsageHistoryTotals;
+}
+
 export const quotaApi = {
   getSummary: () => request<QuotaSummary>("/quota/summary"),
+  /** 近 N 天 token 用量历史（默认 14；后端钳制 1..90） */
+  getUsageHistory: (days = 14) =>
+    request<QuotaUsageHistory>(`/quota/usage/history?days=${Math.max(1, Math.min(90, Math.trunc(days)))}`),
 };

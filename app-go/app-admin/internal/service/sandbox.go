@@ -19,8 +19,8 @@ import (
 	"strconv"
 	"strings"
 
+	"app-admin/internal/integration/sandbox"
 	"app-admin/internal/repo"
-	"app-admin/internal/sandbox"
 )
 
 // Audit actions for sandbox writes — dotted domain names, so the shared ledger

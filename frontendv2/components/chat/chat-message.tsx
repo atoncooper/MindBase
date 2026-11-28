@@ -22,7 +22,7 @@ import { ThinkingPanel } from "./thinking-panel";
 import { domainOf, isInternalSource, sourceHref } from "./tool-step-card";
 import { InteractiveArtifact } from "./artifacts/interactive-artifact";
 import { FileArtifactCard } from "./artifacts/file-artifact-card";
-import { isChartSpec, isComparisonSpec, isDiagramSpec, isPlotSpec } from "@/lib/artifacts/interactive-spec";
+import { isChartSpec, isComparisonSpec, isDiagramSpec, isPlotSpec, isThreeSpec } from "@/lib/artifacts/interactive-spec";
 import { isFileArtifactData, legacyFileArtifactData } from "@/lib/artifacts/file-spec";
 import { useElapsedSeconds } from "./streaming-elapsed";
 
@@ -305,11 +305,15 @@ function ArtifactCard({ artifact }: { artifact: ChatArtifact }) {
         : jsonPreview(data, 80);
     return <StructuredArtifactCard badge="批" title="已批改" detail={detail} />;
   }
-  // Interactive artifacts (plot / diagram / chart / comparison): declarative
-  // specs rendered by trusted canvas/SVG/React components. Invalid payloads
-  // fall through to the JSON fallback below instead of breaking the message.
+  // Interactive artifacts (plot / diagram / chart / comparison / three):
+  // declarative specs rendered by trusted canvas/SVG/React components (the 3D
+  // view builds a three.js scene from spec data only). Invalid payloads fall
+  // through to the JSON fallback below instead of breaking the message.
   if (kind === "plot" && isPlotSpec(data)) {
     return <InteractiveArtifact kind="plot" data={data} />;
+  }
+  if (kind === "three" && isThreeSpec(data)) {
+    return <InteractiveArtifact kind="three" data={data} />;
   }
   if (kind === "diagram" && isDiagramSpec(data)) {
     return <InteractiveArtifact kind="diagram" data={data} />;

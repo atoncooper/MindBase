@@ -1,7 +1,8 @@
-package payops
+package tests
 
-// Refund-review client tests: the two decision endpoints, the ops-key header,
-// body shape and the {"detail"} error passthrough (mapped to 502 upstream).
+// Refund-review client tests (migrated from the former inline
+// internal/payops copy): the two decision endpoints, the ops-key header, body
+// shape and the {"detail"} error passthrough (mapped to 502 upstream).
 
 import (
 	"context"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"app-admin/internal/payops"
 )
 
 type capturedCall struct {
@@ -30,11 +33,11 @@ func TestClientEnabled(t *testing.T) {
 		{"", "", false},
 	}
 	for _, tc := range cases {
-		if got := New(tc.base, tc.key, 0).Enabled(); got != tc.want {
+		if got := payops.New(tc.base, tc.key, 0).Enabled(); got != tc.want {
 			t.Fatalf("New(%q,%q).Enabled() = %v, want %v", tc.base, tc.key, got, tc.want)
 		}
 	}
-	if (*Client)(nil).Enabled() {
+	if (*payops.Client)(nil).Enabled() {
 		t.Fatal("nil client must not be enabled")
 	}
 }
@@ -53,7 +56,7 @@ func TestClientConfirmAndReject(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := New(srv.URL+"/", "ops-key", 5)
+	client := payops.New(srv.URL+"/", "ops-key", 5)
 	ctx := context.Background()
 	if err := client.ConfirmRefund(ctx, "PO1", "admin", "复核通过"); err != nil {
 		t.Fatalf("confirm refund: %v", err)
@@ -106,7 +109,7 @@ func TestClientErrorPassthrough(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	err := New(srv.URL, "ops-key", 5).ConfirmRefund(context.Background(), "PO1", "admin", "")
+	err := payops.New(srv.URL, "ops-key", 5).ConfirmRefund(context.Background(), "PO1", "admin", "")
 	if err == nil {
 		t.Fatal("upstream failure must return an error")
 	}

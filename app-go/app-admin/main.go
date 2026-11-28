@@ -27,14 +27,14 @@ import (
 
 	_ "time/tzdata" // embed IANA tz database so Asia/Shanghai works in distroless
 
-	"app-admin/internal/cloud"
 	"app-admin/internal/config"
 	"app-admin/internal/db"
+	"app-admin/internal/integration/cloud"
+	"app-admin/internal/integration/sandbox"
 	"app-admin/internal/logger"
 	"app-admin/internal/payops"
 	"app-admin/internal/repo"
 	"app-admin/internal/router"
-	"app-admin/internal/sandbox"
 	"app-admin/internal/service"
 )
 

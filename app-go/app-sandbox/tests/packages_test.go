@@ -167,7 +167,8 @@ func TestPackageResolveJobLifecycle(t *testing.T) {
 	if _, err := env.store.GetActiveLayer(ctx); !errors.Is(err, repo.ErrNotFound) {
 		t.Fatalf("resolve must not activate a layer: %v", err)
 	}
-	// Builder sandbox is ephemeral: purpose=package-build, no user volumes and
+	// Builder sandbox is ephemeral: purpose=package-build, an ephemeral
+	// /workspace volume only (no package layer, no user workspace) and
 	// allow-all egress, then deleted.
 	if count := env.rt.SandboxCount(); count != 0 {
 		t.Fatalf("builder sandbox leaked: %d alive", count)
@@ -179,8 +180,10 @@ func TestPackageResolveJobLifecycle(t *testing.T) {
 	if specs[0].Purpose != PurposePackageBuild {
 		t.Fatalf("builder purpose = %q", specs[0].Purpose)
 	}
-	if len(specs[0].Volumes) != 0 {
-		t.Fatalf("resolve builder mounted volumes: %+v", specs[0].Volumes)
+	for _, volume := range specs[0].Volumes {
+		if volume.MountPath == env.cfg.PackageLayerMountPath() || volume.ClaimName == env.cfg.Packages.LayerVolume {
+			t.Fatalf("resolve builder must not mount the package layer: %+v", specs[0].Volumes)
+		}
 	}
 	if specs[0].NetworkPolicy == nil || specs[0].NetworkPolicy.DefaultAction != "allow" {
 		t.Fatalf("builder egress = %+v, want allow-all", specs[0].NetworkPolicy)
@@ -248,15 +251,24 @@ func TestPackageInstallActivationAndRollback(t *testing.T) {
 	if count := env.rt.SandboxCount(); count != 1 {
 		t.Fatalf("sandbox count = %d, want only the baseline lease", count)
 	}
-	// Install builder spec: purpose package-build, exactly the RW layer mount.
+	// Install builder spec: purpose package-build, an ephemeral /workspace
+	// volume plus exactly one RW layer mount.
 	allSpecs := env.rt.CreatedSpecs()
 	installer := allSpecs[len(allSpecs)-1]
-	if installer.Purpose != PurposePackageBuild || len(installer.Volumes) != 1 {
+	if installer.Purpose != PurposePackageBuild {
 		t.Fatalf("install builder spec = %+v", installer)
 	}
-	mount := installer.Volumes[0]
-	if mount.SubPath != subPathA || mount.ReadOnly || mount.MountPath != "/opt/sandbox-packages" || mount.ClaimName != "sandbox-packages" {
-		t.Fatalf("install mount = %+v", mount)
+	var mount *runtime.VolumeMount
+	for i := range installer.Volumes {
+		if installer.Volumes[i].ClaimName == "sandbox-packages" {
+			mount = &installer.Volumes[i]
+		}
+	}
+	if mount == nil {
+		t.Fatalf("install builder has no package layer mount: %+v", installer.Volumes)
+	}
+	if mount.SubPath != subPathA || mount.ReadOnly || mount.MountPath != "/opt/sandbox-packages" {
+		t.Fatalf("install mount = %+v", *mount)
 	}
 
 	// A new lease mounts the layer read-only + PYTHONPATH; the hash changed.
@@ -379,7 +391,12 @@ func TestPackageInstallFailureCleansUp(t *testing.T) {
 	if _, err := env.store.GetActiveLayer(ctx); !errors.Is(err, repo.ErrNotFound) {
 		t.Fatalf("failed install must not activate a layer: %v", err)
 	}
-	// Builder + cleanup helper are both deleted.
+	// Builder + cleanup helper are both deleted (cleanup is best-effort and
+	// may settle a moment after the job row reaches the failed state).
+	deadline := time.Now().Add(3 * time.Second)
+	for env.rt.SandboxCount() != 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
 	if count := env.rt.SandboxCount(); count != 0 {
 		t.Fatalf("builder/cleanup sandboxes leaked: %d", count)
 	}

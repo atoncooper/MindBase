@@ -1,9 +1,12 @@
-import type {
-  DailyLedgerSummary,
-  GatewayLedgerSummary,
-  GatewayUsageReport,
-  UsageLedgerRepository,
-  UsageTurnRecord,
+import {
+  buildUsageRange,
+  type DailyLedgerSummary,
+  type GatewayLedgerSummary,
+  type GatewayUsageReport,
+  type UsageLedgerRepository,
+  type UsageRangeResult,
+  type UsageRangeRow,
+  type UsageTurnRecord,
 } from "../usage-ledger.js";
 
 interface DailyRow {
@@ -56,6 +59,23 @@ export class MemoryUsageLedger implements UsageLedgerRepository {
       sum.rows += 1;
     }
     return sum;
+  }
+
+  async listDailyRange(uid: string, fromDay: string, toDay: string): Promise<UsageRangeResult> {
+    const rows: UsageRangeRow[] = [];
+    for (const row of this.rows.values()) {
+      if (row.uid !== uid || row.day < fromDay || row.day > toDay) continue;
+      rows.push({
+        day: row.day,
+        purpose: row.purpose,
+        model: row.model,
+        calls: row.calls,
+        inputTokens: row.inputTokens,
+        outputTokens: row.outputTokens,
+        costMicroYuan: row.costMicroYuan,
+      });
+    }
+    return buildUsageRange(rows, fromDay, toDay);
   }
 
   async summarizeGatewayWindow(fromMs: number, toMs: number): Promise<GatewayLedgerSummary> {

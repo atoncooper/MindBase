@@ -3,7 +3,7 @@
 import { memo, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ChevronDown, FileText, FlaskConical, Loader2, X } from "lucide-react";
+import { ChevronDown, ChartLine, FileText, FlaskConical, Loader2, X } from "lucide-react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { ChatSidebar } from "./chat-sidebar";
 import { ChatHeader } from "./chat-header";
@@ -20,6 +20,7 @@ import { ChatHistoryRail, type ChatHistoryItem } from "./chat-history-rail";
 import { QueuedMessages, type QueuedMessage } from "./queued-messages";
 import { ChatEmpty } from "./chat-empty";
 import { SummaryModal } from "./summary-modal";
+import { TokenStatsSidebar } from "@/components/quota/token-stats-sidebar";
 import { QuizFromSummaryDialog } from "./quiz-from-summary-dialog";
 import { academicApi, chatApi, codingPlanApi, quotaApi, type AcademicProjectSummary, type ChatModel, type ChatSession, type ChatMessage as ApiChatMessage, type CodingPlan, type SessionDocument, type QuotaSummary } from "@/lib/api";
 import { STAGE_LABELS } from "@/components/research/research-ui";
@@ -333,6 +334,8 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
   const [quotaBlock, setQuotaBlock] = useState<QuotaBlockInfo | null>(null);
   // 今日用量角标（/quota/summary）：挂载时与每轮结束后刷新
   const [quotaSummary, setQuotaSummary] = useState<QuotaSummary | null>(null);
+  // 「用量统计」抽屉（历史趋势 + 模型/用途拆分，复用上面的 summary）
+  const [tokenStatsOpen, setTokenStatsOpen] = useState(false);
 
   // 移动端适配：md+ 默认展开常驻侧栏，<768px 默认收起，避免首屏被 288px 抽屉盖住。
   useEffect(() => {
@@ -1965,15 +1968,26 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
               const fiveHour = quotaSummary?.enabled
                 ? quotaSummary.windows?.find((w) => w.window === "five_hour")
                 : undefined;
-              if (!day || day.limit < 0) return null;
-              const ratio = day.limit > 0 ? day.used / day.limit : 0;
+              if (!quotaSummary) return null;
+              // 不限量（limit<0）时不显示百分比，但保留「用量统计」入口
+              const hasWindow = Boolean(day && day.limit >= 0);
+              const ratio = day && day.limit > 0 ? day.used / day.limit : 0;
               return (
-                <div className="mb-1 flex justify-end gap-3 px-1 text-xs text-secondary">
-                  <span>今日 token 用量 {day.usedPercent ?? 0}%</span>
-                  {fiveHour && fiveHour.used > 0 && (
+                <div className="mb-1 flex items-center justify-end gap-3 px-1 text-xs text-secondary">
+                  {hasWindow && <span>今日 token 用量 {day?.usedPercent ?? 0}%</span>}
+                  {hasWindow && fiveHour && fiveHour.used > 0 && (
                     <span>5 小时窗口 {fiveHour.usedPercent ?? 0}%</span>
                   )}
-                  {ratio >= 0.8 ? <span>· 额度即将用完</span> : null}
+                  {hasWindow && ratio >= 0.8 ? <span>· 额度即将用完</span> : null}
+                  <button
+                    type="button"
+                    onClick={() => setTokenStatsOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[11px] text-secondary transition-colors hover:border-border hover:text-foreground"
+                    aria-label="打开 Token 用量统计"
+                  >
+                    <ChartLine className="h-3 w-3" aria-hidden="true" />
+                    用量统计
+                  </button>
                 </div>
               );
             })()}
@@ -2051,6 +2065,12 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
           </button>
         </div>
       )}
+
+      <TokenStatsSidebar
+        open={tokenStatsOpen}
+        onClose={() => setTokenStatsOpen(false)}
+        summary={quotaSummary}
+      />
 
       <SummaryModal
         open={summaryOpen}

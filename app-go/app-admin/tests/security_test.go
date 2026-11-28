@@ -1,4 +1,4 @@
-package router
+package tests
 
 // Login security tests: device fingerprint binding, session IP binding
 // (exact / subnet), trusted-proxy client address resolution, the CORS header
@@ -16,6 +16,7 @@ import (
 	"app-admin/internal/db"
 	"app-admin/internal/model"
 	"app-admin/internal/repo"
+	"app-admin/internal/router"
 	"app-admin/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -34,7 +35,7 @@ func newSecurityTestEnv(t *testing.T, cfg *config.Config) *gin.Engine {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	return New(cfg, Deps{
+	return router.New(cfg, router.Deps{
 		Auth:    service.NewAuthServiceWithLimits(0, service.LoginLimits{}),
 		Console: service.NewConsoleUserService(),
 	})

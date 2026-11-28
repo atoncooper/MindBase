@@ -1,20 +1,22 @@
-// Guard test: Migrate must ONLY create admin_user / admin_session /
-// admin_audit. The shared bilirag tables (cloud_*, users, rbac_*) belong to
-// app-cloud / app-user — if this test ever fails, a shared-table DDL leaked
-// into the admin plane and a live schema is at risk of drift (
-// red line).
-package db
+// Guard test (migrated from the former inline internal/db guard): Migrate must
+// ONLY create admin_user / admin_session / admin_audit. The shared bilirag
+// tables (cloud_*, users, rbac_*) belong to app-cloud / app-user — if this test
+// ever fails, a shared-table DDL leaked into the admin plane and a live schema
+// is at risk of drift (red line).
+package tests
 
 import (
 	"strings"
 	"testing"
+
+	"app-admin/internal/db"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
 func TestSchemaDDLOnlyContainsOwnTables(t *testing.T) {
-	ddl := schemaDDL()
+	ddl := db.SchemaDDL()
 	if len(ddl) != 3 {
 		t.Fatalf("Migrate must create exactly the 3 admin tables, got %d statements", len(ddl))
 	}
@@ -81,7 +83,7 @@ func TestSchemaDDLOnlyContainsOwnTables(t *testing.T) {
 // A deployment whose admin_session table predates device binding must be
 // upgraded in place: ensureSessionColumns adds the column once and is idempotent.
 func TestEnsureSessionColumnsAddsDeviceHash(t *testing.T) {
-	prev := DB
+	prev := db.DB
 	gdb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -91,11 +93,11 @@ func TestEnsureSessionColumnsAddsDeviceHash(t *testing.T) {
 		t.Fatalf("sqlite handle: %v", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	DB = gdb
-	t.Cleanup(func() { DB = prev })
+	db.DB = gdb
+	t.Cleanup(func() { db.DB = prev })
 
 	// Legacy table without the fingerprint column.
-	if err := DB.Exec(`create table admin_session (
+	if err := db.DB.Exec(`create table admin_session (
 		session_token varchar(128) not null primary key,
 		admin_user_id int          not null,
 		expires_at    datetime     not null,
@@ -105,23 +107,23 @@ func TestEnsureSessionColumnsAddsDeviceHash(t *testing.T) {
 	)`).Error; err != nil {
 		t.Fatalf("create legacy table: %v", err)
 	}
-	if exists, err := sessionColumnExists("device_hash"); err != nil || exists {
+	if exists, err := db.SessionColumnExists("device_hash"); err != nil || exists {
 		t.Fatalf("column must be missing before migration: exists=%v err=%v", exists, err)
 	}
-	if err := ensureSessionColumns(); err != nil {
+	if err := db.EnsureSessionColumns(); err != nil {
 		t.Fatalf("add device_hash: %v", err)
 	}
-	if exists, err := sessionColumnExists("device_hash"); err != nil || !exists {
+	if exists, err := db.SessionColumnExists("device_hash"); err != nil || !exists {
 		t.Fatalf("device_hash must exist after migration: exists=%v err=%v", exists, err)
 	}
 	// Existing rows get the empty default, so they can be recognized as
 	// pre-binding sessions and rejected.
-	if err := DB.Exec("insert into admin_session (session_token, admin_user_id, expires_at) values (?, ?, datetime('now'))",
+	if err := db.DB.Exec("insert into admin_session (session_token, admin_user_id, expires_at) values (?, ?, datetime('now'))",
 		"legacy-token", 1).Error; err != nil {
 		t.Fatalf("insert legacy row: %v", err)
 	}
 	var deviceHash string
-	if err := DB.Raw("select device_hash from admin_session where session_token = ?", "legacy-token").
+	if err := db.DB.Raw("select device_hash from admin_session where session_token = ?", "legacy-token").
 		Scan(&deviceHash).Error; err != nil {
 		t.Fatalf("read device_hash: %v", err)
 	}
@@ -129,12 +131,15 @@ func TestEnsureSessionColumnsAddsDeviceHash(t *testing.T) {
 		t.Fatalf("legacy rows must default to an empty device hash, got %q", deviceHash)
 	}
 	// Running it again must be a no-op (no duplicate-column error).
-	if err := ensureSessionColumns(); err != nil {
+	if err := db.EnsureSessionColumns(); err != nil {
 		t.Fatalf("ensureSessionColumns must be idempotent: %v", err)
 	}
 }
 
 func TestToGormDSN(t *testing.T) {
+	// The conversion appends an optional &tls= from the process env; pin it
+	// empty so a developer shell with MYSQL_TLS_MODE set cannot fail the guard.
+	t.Setenv("MYSQL_TLS_MODE", "")
 	cases := []struct{ in, want string }{
 		{
 			"mysql+aiomysql://mind_base:pw@mysql:3306/mind_base",
@@ -150,8 +155,8 @@ func TestToGormDSN(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		if got := toGormDSN(tc.in); got != tc.want {
-			t.Fatalf("toGormDSN(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := db.ToGormDSN(tc.in); got != tc.want {
+			t.Fatalf("db.ToGormDSN(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
@@ -160,17 +165,17 @@ func TestToGormDSN(t *testing.T) {
 // console must degrade to 503 instead of crashing when app_pay is absent, so
 // the nil/initialized states are pinned here.
 func TestPayConnectionAvailability(t *testing.T) {
-	prev := PayDB
-	PayDB = nil
-	defer func() { PayDB = prev }()
+	prev := db.PayDB
+	db.PayDB = nil
+	defer func() { db.PayDB = prev }()
 
-	if PayAvailable() {
+	if db.PayAvailable() {
 		t.Fatal("PayAvailable must be false when the pay connection is not initialized")
 	}
-	if err := PayPing(); err == nil {
+	if err := db.PayPing(); err == nil {
 		t.Fatal("PayPing must fail when the pay connection is not initialized")
 	}
-	if err := PayClose(); err != nil {
+	if err := db.PayClose(); err != nil {
 		t.Fatalf("PayClose on an uninitialized connection must be a no-op: %v", err)
 	}
 }

@@ -1,9 +1,9 @@
-package router
+package tests
 
-// Console account management tests: admin-only /api/console/users
-// lifecycle, validation, audit trail, forced password change + session
-// invalidation, self-delete / last-admin guards, and independence from the
-// payment database.
+// Console account management tests (migrated from the former inline
+// internal/router copy): admin-only /api/console/users lifecycle, validation,
+// audit trail, forced password change + session invalidation, self-delete /
+// last-admin guards, and independence from the payment database.
 
 import (
 	"fmt"

@@ -45,6 +45,11 @@ type VolumeMount struct {
 	SubPath   string
 	MountPath string
 	ReadOnly  bool
+	// DeleteOnTermination asks the runtime to remove the named volume when the
+	// sandbox is deleted. Only safe for volumes created for this sandbox (e.g.
+	// the builder's ephemeral /workspace); user workspaces/package layers are
+	// shared and must keep the default false.
+	DeleteOnTermination bool
 }
 
 // CreateSpec describes one sandbox creation request.

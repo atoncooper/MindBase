@@ -3,8 +3,9 @@
 // Interactive artifact cards for the chat transcript.
 //
 // Dispatched by <ArtifactCard> for kind "plot" / "diagram" / "chart" /
-// "comparison". Every renderer is a trusted React component fed a validated
-// declarative spec — no HTML/JS from the model, no iframe. Diagrams
+// "comparison" / "three". Every renderer is a trusted React component fed a
+// validated declarative spec — no HTML/JS from the model, no iframe; the 3D
+// view drives three.js from spec data only. Diagrams
 // additionally download as a .drawio file so users can open/edit them in
 // draw.io without shipping the 4.9MB viewer; charts copy their raw numbers as
 // CSV and comparisons copy as a Markdown table.
@@ -16,12 +17,14 @@ import { ComparisonView } from "./comparison-view";
 import { DiagramView } from "./diagram-view";
 import { InteractiveArtifactFrame, type InteractiveArtifactKind } from "./interactive-frame";
 import { PlotView } from "./plot-view";
+import { ThreeView } from "./three-view";
 import { downloadDrawioFile } from "@/lib/artifacts/drawio-export";
 import {
   isChartSpec,
   isComparisonSpec,
   isDiagramSpec,
   isPlotSpec,
+  isThreeSpec,
   type ChartSpec,
   type ComparisonSpec,
 } from "@/lib/artifacts/interactive-spec";
@@ -32,6 +35,8 @@ const DIAGRAM_HEIGHT = 320;
 const DIAGRAM_EXPANDED_HEIGHT = 520;
 const CHART_HEIGHT = 320;
 const CHART_EXPANDED_HEIGHT = 520;
+const THREE_HEIGHT = 360;
+const THREE_EXPANDED_HEIGHT = 600;
 
 export function InteractiveArtifact({ kind, data }: { kind: InteractiveArtifactKind; data: unknown }) {
   if (kind === "plot") {
@@ -81,6 +86,23 @@ export function InteractiveArtifact({ kind, data }: { kind: InteractiveArtifactK
           }
         >
           <DiagramView spec={data} height={DIAGRAM_HEIGHT} />
+        </InteractiveArtifactFrame>
+      </div>
+    );
+  }
+
+  if (kind === "three") {
+    if (!isThreeSpec(data)) return null;
+    return (
+      <div className="sm:col-span-2">
+        <InteractiveArtifactFrame
+          kind="three"
+          title={data.title}
+          subtitle={data.subtitle ?? `${data.meshes.length} 个图元 · 拖动旋转 / 滚轮缩放`}
+          spec={data}
+          expandedChildren={<ThreeView spec={data} height={THREE_EXPANDED_HEIGHT} />}
+        >
+          <ThreeView spec={data} height={THREE_HEIGHT} />
         </InteractiveArtifactFrame>
       </div>
     );

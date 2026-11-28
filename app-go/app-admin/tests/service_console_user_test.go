@@ -1,4 +1,4 @@
-package service
+package tests
 
 // Console account-management rule tests: self-delete / last-admin guards,
 // duplicate handling, password reset side effects (forced change + session
@@ -12,6 +12,7 @@ import (
 	"app-admin/internal/db"
 	"app-admin/internal/model"
 	"app-admin/internal/repo"
+	"app-admin/internal/service"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -48,18 +49,18 @@ func seedConsoleUser(t *testing.T, username, password, role string) *model.Admin
 func TestConsoleDeleteGuards(t *testing.T) {
 	setupConsoleTestDB(t)
 	admin := seedConsoleUser(t, "root-admin", "root-pass-123", repo.RoleAdmin)
-	svc := NewConsoleUserService()
+	svc := service.NewConsoleUserService()
 
 	// Last-admin guard: an actor id that is not the target (defensive path —
 	// the HTTP route is admin-only, so this protects role transitions/races).
 	// Only ONE admin exists at this point, so deletion must be refused.
-	if err := svc.Delete(999, "root-admin", admin.ID); !errors.Is(err, ErrLastAdmin) {
+	if err := svc.Delete(999, "root-admin", admin.ID); !errors.Is(err, service.ErrLastAdmin) {
 		t.Fatalf("delete last admin: got %v, want ErrLastAdmin", err)
 	}
 
 	// Self-deletion refused even when several admins exist.
 	other := seedConsoleUser(t, "second-admin", "second-pass-123", repo.RoleAdmin)
-	if err := svc.Delete(other.ID, "root-admin", other.ID); !errors.Is(err, ErrCannotDeleteSelf) {
+	if err := svc.Delete(other.ID, "root-admin", other.ID); !errors.Is(err, service.ErrCannotDeleteSelf) {
 		t.Fatalf("self delete: got %v, want ErrCannotDeleteSelf", err)
 	}
 
@@ -79,7 +80,7 @@ func TestConsoleDeleteGuards(t *testing.T) {
 
 func TestConsoleCreateAndResetRules(t *testing.T) {
 	setupConsoleTestDB(t)
-	svc := NewConsoleUserService()
+	svc := service.NewConsoleUserService()
 	seedConsoleUser(t, "admin", "admin-pass-123", repo.RoleAdmin)
 
 	// Default role is viewer; must_change_password is forced.
@@ -105,13 +106,13 @@ func TestConsoleCreateAndResetRules(t *testing.T) {
 		name, username, password, role string
 		want                           error
 	}{
-		{"short username", "x", "ops-pass-123", "", ErrConsoleInvalidUsername},
-		{"blank username", "   ", "ops-pass-123", "", ErrConsoleInvalidUsername},
-		{"short password", "ok-name", "short", "", ErrConsoleInvalidPassword},
+		{"short username", "x", "ops-pass-123", "", service.ErrConsoleInvalidUsername},
+		{"blank username", "   ", "ops-pass-123", "", service.ErrConsoleInvalidUsername},
+		{"short password", "ok-name", "short", "", service.ErrConsoleInvalidPassword},
 		{"long password", "ok-name", "0123456789" + "0123456789" + "0123456789" + "0123456789" +
 			"0123456789" + "0123456789" + "0123456789" + "0123456789" + "0123456789" +
-			"0123456789" + "0123456789" + "0123456789" + "0123456789", "", ErrConsoleInvalidPassword},
-		{"bad role", "ok-name", "ops-pass-123", "superuser", ErrConsoleInvalidRole},
+			"0123456789" + "0123456789" + "0123456789" + "0123456789", "", service.ErrConsoleInvalidPassword},
+		{"bad role", "ok-name", "ops-pass-123", "superuser", service.ErrConsoleInvalidRole},
 	}
 	for _, tc := range cases {
 		if _, err := svc.Create("root-admin", tc.username, tc.password, tc.role); !errors.Is(err, tc.want) {
@@ -138,7 +139,7 @@ func TestConsoleCreateAndResetRules(t *testing.T) {
 		t.Fatalf("reset unknown: got %v, want ErrUserNotFound", err)
 	}
 	// Weak reset password rejected before touching the row.
-	if err := svc.ResetPassword("root-admin", created.ID, "short"); !errors.Is(err, ErrConsoleInvalidPassword) {
-		t.Fatalf("weak reset: got %v, want ErrConsoleInvalidPassword", err)
+	if err := svc.ResetPassword("root-admin", created.ID, "short"); !errors.Is(err, service.ErrConsoleInvalidPassword) {
+		t.Fatalf("weak reset: got %v, want service.ErrConsoleInvalidPassword", err)
 	}
 }

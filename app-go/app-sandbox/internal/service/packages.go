@@ -612,7 +612,20 @@ func (s *PackageService) createBuilder(ctx context.Context, jobID string, volume
 	createCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	sum := sha256.Sum256([]byte("package-build|" + jobID))
-	return s.rt.Create(createCtx, runtime.CreateSpec{
+	// execd expects a writable /workspace working directory even for builder
+	// sandboxes (leaseless builders otherwise have no /workspace and the first
+	// exec stream can end before execution_complete). Give each job its own
+	// throwaway named volume; it is small and never mounted by user sandboxes.
+	mounts := make([]runtime.VolumeMount, 0, len(volumes)+1)
+	mounts = append(mounts, runtime.VolumeMount{
+		Name:                "builder-ws",
+		ClaimName:           "sandbox-pkg-build-" + sanitizeVolumeSuffix(jobID),
+		MountPath:           "/workspace",
+		ReadOnly:            false,
+		DeleteOnTermination: true,
+	})
+	mounts = append(mounts, volumes...)
+	builder, err := s.rt.Create(createCtx, runtime.CreateSpec{
 		Purpose:  PurposePackageBuild,
 		SpecHash: hex.EncodeToString(sum[:]),
 		Image:    s.cfg.Packages.BuilderImage,
@@ -622,8 +635,48 @@ func (s *PackageService) createBuilder(ctx context.Context, jobID string, volume
 		// Builder sandboxes need the package index; the user-sandbox egress
 		// deny rules never apply here.
 		NetworkPolicy: &runtime.NetworkPolicy{DefaultAction: "allow"},
-		Volumes:       volumes,
+		Volumes:       mounts,
 	})
+	if err != nil {
+		return nil, err
+	}
+	// Create returns as soon as the lifecycle request is accepted; wait for the
+	// container to report Running (and give execd a short settle window) so the
+	// first pip command is not raced by daemon startup.
+	for attempt := 0; attempt < 100; attempt++ {
+		select {
+		case <-ctx.Done():
+			return builder, nil
+		case <-time.After(200 * time.Millisecond):
+		}
+		got, gerr := s.rt.Get(ctx, builder.ID)
+		if gerr != nil {
+			continue
+		}
+		if strings.EqualFold(got.State, "running") || strings.EqualFold(got.State, "ready") {
+			time.Sleep(250 * time.Millisecond)
+			return builder, nil
+		}
+	}
+	return builder, nil
+}
+
+// sanitizeVolumeSuffix keeps a Docker volume name <= 63 chars and valid.
+func sanitizeVolumeSuffix(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(raw) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Trim(b.String(), "-._")
+	if out == "" {
+		out = "job"
+	}
+	if len(out) > 40 {
+		out = out[:40]
+	}
+	return out
 }
 
 func (s *PackageService) deleteBuilder(ctx context.Context, sandboxID string) {

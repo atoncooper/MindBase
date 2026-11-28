@@ -1,137 +1,22 @@
-// Sandbox console proxy tests: the viewer/admin split,
-// the {"detail"} mapping for unconfigured / upstream 4xx / upstream failure,
-// verbatim query + body pass-through, and the app-admin audit trail for the two
-// writes. Everything is httptest + in-memory: no MySQL and no real app-sandbox
-// (the router tests inject identity like the session gate would, because the
-// real gate is DB-backed and covered by TestAPI401WithoutCookie).
-package router
+package tests
+
+// Sandbox console proxy tests (migrated from the former inline
+// internal/router/sandbox_test.go): the viewer/admin split, the {"detail"}
+// mapping for unconfigured / upstream 4xx / upstream failure, verbatim query +
+// body pass-through, and the app-admin audit trail for the writes. Everything is
+// httptest + in-memory SQLite; the session gate is real.
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 
-	"app-admin/internal/config"
-	"app-admin/internal/sandbox"
+	"app-admin/internal/integration/sandbox"
 	"app-admin/internal/service"
-
-	"github.com/gin-gonic/gin"
 )
-
-// ── helpers ──────────────────────────────────────────────────────────
-
-// sandboxTestEngine mounts ONLY the sandbox routes with a fake session gate that
-// trusts the X-Test-Role header ("" = unauthenticated).
-func sandboxTestEngine(svc *service.SandboxService) *gin.Engine {
-	gin.SetMode(gin.TestMode)
-	e := gin.New()
-	r := &Router{cfg: &config.Config{}, sandbox: svc}
-	gate := e.Group("/api", func(c *gin.Context) {
-		role := c.GetHeader("X-Test-Role")
-		if role == "" {
-			detail(c, http.StatusUnauthorized, "login required")
-			c.Abort()
-			return
-		}
-		c.Set(ctxIdentity, adminIdentity{Username: "ops-admin", Role: role})
-		c.Next()
-	})
-	r.registerSandboxRoutes(gate)
-	return e
-}
-
-// doRequest performs one console request; role "" leaves the request anonymous.
-func doRequest(e *gin.Engine, method, path, role, body string) *httptest.ResponseRecorder {
-	rec := httptest.NewRecorder()
-	var reader io.Reader
-	if body != "" {
-		reader = strings.NewReader(body)
-	}
-	req := httptest.NewRequest(method, path, reader)
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if role != "" {
-		req.Header.Set("X-Test-Role", role)
-	}
-	e.ServeHTTP(rec, req)
-	return rec
-}
-
-// upstreamCall is one request the fake app-sandbox received.
-type upstreamCall struct {
-	Method    string
-	Path      string
-	RawQuery  string
-	Token     string
-	RequestID string
-}
-
-// sandboxUpstream is a fake app-sandbox admin API: it records every call and
-// answers with one canned status/body.
-type sandboxUpstream struct {
-	mu     sync.Mutex
-	calls  []upstreamCall
-	status int
-	body   string
-	server *httptest.Server
-}
-
-func newSandboxUpstream(t *testing.T, status int, body string) *sandboxUpstream {
-	t.Helper()
-	u := &sandboxUpstream{status: status, body: body}
-	u.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u.mu.Lock()
-		u.calls = append(u.calls, upstreamCall{
-			Method:    r.Method,
-			Path:      r.URL.Path,
-			RawQuery:  r.URL.RawQuery,
-			Token:     r.Header.Get("X-Admin-Token"),
-			RequestID: r.Header.Get("X-Request-Id"),
-		})
-		status, body := u.status, u.body
-		u.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(u.server.Close)
-	return u
-}
-
-func (u *sandboxUpstream) recorded() []upstreamCall {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return append([]upstreamCall(nil), u.calls...)
-}
-
-// auditRow is one ledger write captured by the fake recorder.
-type auditRow struct {
-	Admin, Action, TargetType, TargetID, Detail string
-}
-
-func newAuditRecorder() (*[]auditRow, service.AuditRecorder) {
-	var mu sync.Mutex
-	rows := []auditRow{}
-	recorder := func(admin, action, targetType, targetID, detail string) error {
-		mu.Lock()
-		defer mu.Unlock()
-		rows = append(rows, auditRow{admin, action, targetType, targetID, detail})
-		return nil
-	}
-	return &rows, recorder
-}
-
-func wiredSandbox(t *testing.T, up *sandboxUpstream) (*service.SandboxService, *[]auditRow) {
-	t.Helper()
-	rows, audit := newAuditRecorder()
-	return service.NewSandboxServiceWithAudit(sandbox.NewClient(up.server.URL, "s3cret-token"), audit), rows
-}
 
 // ── auth gate ────────────────────────────────────────────────────────
 
@@ -174,7 +59,7 @@ func TestSandboxRoutesRequireLogin(t *testing.T) {
 func TestSandboxViewerCanReadButNotWrite(t *testing.T) {
 	up := newSandboxUpstream(t, http.StatusOK, `{"leases":{"total":0}}`)
 	svc, rows := wiredSandbox(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	if rec := doRequest(e, http.MethodGet, "/api/sandbox/overview", "viewer", ""); rec.Code != http.StatusOK {
 		t.Fatalf("viewer must read the overview, got %d body=%s", rec.Code, rec.Body.String())
@@ -201,7 +86,7 @@ func TestSandboxViewerCanReadButNotWrite(t *testing.T) {
 func TestSandboxAdminWritesProxyAndAudit(t *testing.T) {
 	up := newSandboxUpstream(t, http.StatusOK, `{"ok":true}`)
 	svc, rows := wiredSandbox(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	rec := doRequest(e, http.MethodPost, "/api/sandbox/executions/e-42/cancel", "admin", `{"reason":"agent stuck"}`)
 	if rec.Code != http.StatusOK {
@@ -239,7 +124,7 @@ func TestSandboxAdminWritesProxyAndAudit(t *testing.T) {
 		t.Fatalf("both writes must be audited, got %+v", *rows)
 	}
 	cancel := (*rows)[0]
-	if cancel.Admin != "ops-admin" || cancel.Action != "sandbox.execution.cancel" ||
+	if cancel.Admin != "admin" || cancel.Action != "sandbox.execution.cancel" ||
 		cancel.TargetType != "sandbox_execution" || cancel.TargetID != "e-42" {
 		t.Fatalf("unexpected cancel audit row: %+v", cancel)
 	}
@@ -260,7 +145,7 @@ func TestSandboxAdminWritesProxyAndAudit(t *testing.T) {
 func TestSandboxAdminWriteEmptyUpstreamBody(t *testing.T) {
 	up := newSandboxUpstream(t, http.StatusNoContent, "")
 	svc, rows := wiredSandbox(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	rec := doRequest(e, http.MethodPost, "/api/sandbox/executions/e1/cancel", "admin", "")
 	if rec.Code != http.StatusOK || rec.Body.String() != `{"ok":true}` {
@@ -279,7 +164,7 @@ func TestSandboxAuditFailureFailsWrite(t *testing.T) {
 		sandbox.NewClient(up.server.URL, "s3cret-token"),
 		func(string, string, string, string, string) error { return errors.New("audit table down") },
 	)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	rec := doRequest(e, http.MethodPost, "/api/sandbox/executions/e1/cancel", "admin", "")
 	if rec.Code != http.StatusInternalServerError {
@@ -302,7 +187,7 @@ func TestSandboxUnconfiguredReturns503(t *testing.T) {
 		{"nil client", service.NewSandboxService(nil)},
 	}
 	for _, tc := range cases {
-		e := sandboxTestEngine(tc.svc)
+		e := sandboxTestEngine(t, tc.svc)
 		for _, path := range []string{"/api/sandbox/overview", "/api/sandbox/leases", "/api/sandbox/config"} {
 			if rec := doRequest(e, http.MethodGet, path, "viewer", ""); rec.Code != http.StatusServiceUnavailable ||
 				rec.Body.String() != `{"detail":"sandbox 管理未配置"}` {
@@ -330,7 +215,7 @@ func TestSandboxUpstream4xxPassthrough(t *testing.T) {
 	for _, tc := range cases {
 		up := newSandboxUpstream(t, tc.status, tc.body)
 		svc, rows := wiredSandbox(t, up)
-		e := sandboxTestEngine(svc)
+		e := sandboxTestEngine(t, svc)
 
 		rec := doRequest(e, http.MethodGet, "/api/sandbox/executions/e1", "viewer", "")
 		if rec.Code != tc.status {
@@ -351,7 +236,7 @@ func TestSandboxUpstreamFailureReturns502(t *testing.T) {
 	for _, status := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
 		up := newSandboxUpstream(t, status, `{"detail":"db down"}`)
 		svc, _ := wiredSandbox(t, up)
-		e := sandboxTestEngine(svc)
+		e := sandboxTestEngine(t, svc)
 
 		rec := doRequest(e, http.MethodGet, "/api/sandbox/overview", "viewer", "")
 		if rec.Code != http.StatusBadGateway || rec.Body.String() != `{"detail":"sandbox 服务不可用"}` {
@@ -362,7 +247,7 @@ func TestSandboxUpstreamFailureReturns502(t *testing.T) {
 	// Malformed 2xx payload: a proxy/HTML page must not be handed to the SPA.
 	up := newSandboxUpstream(t, http.StatusOK, "<html>gateway</html>")
 	svc, _ := wiredSandbox(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 	if rec := doRequest(e, http.MethodGet, "/api/sandbox/overview", "viewer", ""); rec.Code != http.StatusBadGateway {
 		t.Fatalf("malformed upstream JSON must map to 502, got %d %s", rec.Code, rec.Body.String())
 	}
@@ -372,7 +257,7 @@ func TestSandboxUpstreamFailureReturns502(t *testing.T) {
 	deadAddr := dead.server.URL
 	dead.server.Close()
 	deadSvc := service.NewSandboxServiceWithAudit(sandbox.NewClient(deadAddr, "t"), nil)
-	deadEngine := sandboxTestEngine(deadSvc)
+	deadEngine := sandboxTestEngine(t, deadSvc)
 	if rec := doRequest(deadEngine, http.MethodGet, "/api/sandbox/overview", "viewer", ""); rec.Code != http.StatusBadGateway {
 		t.Fatalf("unreachable upstream must map to 502, got %d %s", rec.Code, rec.Body.String())
 	}
@@ -385,7 +270,7 @@ func TestSandboxUpstreamAuthFailureDoesNotSurface401(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		up := newSandboxUpstream(t, status, `{"detail":"无效的 Admin Token"}`)
 		svc, _ := wiredSandbox(t, up)
-		e := sandboxTestEngine(svc)
+		e := sandboxTestEngine(t, svc)
 
 		rec := doRequest(e, http.MethodGet, "/api/sandbox/overview", "viewer", "")
 		if rec.Code == http.StatusUnauthorized {
@@ -405,7 +290,7 @@ func TestSandboxReadsPassThroughBodyAndQuery(t *testing.T) {
 	payload := `{"items":[{"id":"e1","status":"failed"}],"total":1,"page":2,"pageSize":50}`
 	up := newSandboxUpstream(t, http.StatusOK, payload)
 	svc, _ := wiredSandbox(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	query := url.Values{
 		"uid":       {"42"},
@@ -457,7 +342,7 @@ func TestSandboxReadsPassThroughBodyAndQuery(t *testing.T) {
 func TestSandboxQueryValidation(t *testing.T) {
 	up := newSandboxUpstream(t, http.StatusOK, `{}`)
 	svc, _ := wiredSandbox(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	cases := []string{
 		"/api/sandbox/executions?uid=abc",

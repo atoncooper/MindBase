@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Artifact } from "../context/types.js";
 
 /**
- * Interactive artifact specs (plot / diagram / chart / comparison).
+ * Interactive artifact specs (plot / diagram / chart / comparison / three).
  *
  * The model emits a small, fully declarative JSON spec — never HTML or JS —
  * and the web client renders it with trusted components (canvas / SVG / DOM).
@@ -29,6 +29,17 @@ export const MAX_COMPARISON_LISTS = 6;
 export const MAX_COMPARISON_ATTRS = 8;
 export const MAX_ARTIFACTS_PER_TURN = 4;
 export const MAX_ARTIFACT_BYTES_PER_TURN = 64 * 1024;
+// 3D math artifact (declarative Three.js spec) — mirrors frontendv2/lib/artifacts/interactive-spec.ts.
+export const MAX_THREE_BYTES = 64 * 1024;
+export const MAX_THREE_MESHES = 8;
+/** Surface grid resolution per axis (samples × samples vertices). */
+export const MAX_THREE_SURFACE_SAMPLES = 48;
+export const MAX_THREE_PARAMETRIC_SAMPLES = 600;
+export const MAX_THREE_POINTS = 2000;
+export const MAX_THREE_VECTORS = 64;
+export const MAX_THREE_LABEL_CHARS = 80;
+/** Coordinate sanity bound: keeps a spec renderable and rejects absurd numbers. */
+export const MAX_THREE_COORD = 1e6;
 
 const FUNCS = new Set([
   "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh",
@@ -140,29 +151,157 @@ export const comparisonArgsSchema = z.object({
   recommendation: z.string().max(200).optional().describe("结论 / 推荐（≤200 字；没有把握就省略，不要编造）"),
 });
 
+// ---------------------------------------------------------------------------
+// 3D math artifact (three.js, declarative only)
+//
+// The model describes 3D geometry as data — a height field z=f(x,y), a
+// parametric space curve, polyline/point clouds and arrow vectors. The web
+// client renders it with three.js + OrbitControls; no JS/HTML from the model is
+// ever executed. Expressions are restricted to the same whitelist as 2D plots,
+// with x/y (surface) or t (parametric) as the only variables.
+// ---------------------------------------------------------------------------
+
+const colorSchema = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/)
+  .describe("颜色，6 位十六进制，如 #4F46E5（省略则用默认配色）");
+const coordSchema = z.number().finite().min(-MAX_THREE_COORD).max(MAX_THREE_COORD);
+const vec3Schema = z.tuple([coordSchema, coordSchema, coordSchema]);
+
+export const surfaceMeshSchema = z.object({
+  type: z.literal("surface").describe("曲面 z=f(x,y)"),
+  expr: z
+    .string()
+    .min(1)
+    .max(MAX_EXPR_CHARS)
+    .describe("高度函数 z=f(x,y)，只能含 x、y、常数与白名单函数，如 sin(x)*cos(y)"),
+  xMin: coordSchema.describe("x 下界"),
+  xMax: coordSchema.describe("x 上界（必须大于 xMin）"),
+  yMin: coordSchema.describe("y 下界"),
+  yMax: coordSchema.describe("y 上界（必须大于 yMin）"),
+  samples: z
+    .number()
+    .int()
+    .min(2)
+    .max(MAX_THREE_SURFACE_SAMPLES)
+    .optional()
+    .describe("每个方向的采样点数 2..48（默认 32，越大越平滑也越吃性能）"),
+  color: colorSchema.optional(),
+});
+
+export const parametricMeshSchema = z.object({
+  type: z.literal("parametric").describe("参数曲线 (x(t), y(t), z(t))"),
+  x: z.string().min(1).max(MAX_EXPR_CHARS).describe("x(t) 表达式，只能含 t、常数与白名单函数"),
+  y: z.string().min(1).max(MAX_EXPR_CHARS).describe("y(t) 表达式，只能含 t、常数与白名单函数"),
+  z: z.string().min(1).max(MAX_EXPR_CHARS).describe("z(t) 表达式，只能含 t、常数与白名单函数"),
+  tMin: coordSchema.describe("参数 t 下界"),
+  tMax: coordSchema.describe("参数 t 上界（必须大于 tMin）"),
+  samples: z
+    .number()
+    .int()
+    .min(2)
+    .max(MAX_THREE_PARAMETRIC_SAMPLES)
+    .optional()
+    .describe("采样点数 2..600（默认 240）"),
+  color: colorSchema.optional(),
+  label: z.string().min(1).max(MAX_THREE_LABEL_CHARS).optional().describe("图例名，如「螺旋线」"),
+});
+
+export const curveMeshSchema = z.object({
+  type: z.literal("curve").describe("三维折线（顶点序列）"),
+  points: z
+    .array(vec3Schema)
+    .min(2)
+    .max(MAX_THREE_POINTS)
+    .describe("折线顶点 [[x,y,z], ...]（2..2000 个，按顺序连线）"),
+  color: colorSchema.optional(),
+  dashed: z.boolean().optional().describe("是否虚线"),
+});
+
+export const pointsMeshSchema = z.object({
+  type: z.literal("points").describe("三维点云"),
+  points: z.array(vec3Schema).min(1).max(MAX_THREE_POINTS).describe("点坐标 [[x,y,z], ...]（最多 2000 个）"),
+  size: z.number().finite().positive().max(1).optional().describe("点大小（默认 0.03）"),
+  color: colorSchema.optional(),
+});
+
+export const vectorMeshSchema = z.object({
+  type: z.literal("vectors").describe("三维箭头向量场"),
+  vectors: z
+    .array(
+      z.object({
+        from: vec3Schema.describe("起点 [x,y,z]"),
+        to: vec3Schema.describe("终点 [x,y,z]（箭头指向这里）"),
+        color: colorSchema.optional(),
+      }),
+    )
+    .min(1)
+    .max(MAX_THREE_VECTORS)
+    .describe("箭头列表（最多 64 个）"),
+});
+
+export const threeMeshSchema = z.discriminatedUnion("type", [
+  surfaceMeshSchema,
+  parametricMeshSchema,
+  curveMeshSchema,
+  pointsMeshSchema,
+  vectorMeshSchema,
+]);
+
+export const threeArgsSchema = z.object({
+  title: z.string().min(1).max(120).describe("图标题，如「z = sin(x)·cos(y)」"),
+  subtitle: z.string().max(160).optional().describe("一句话说明图形含义或交互方式"),
+  camera: z
+    .object({
+      position: vec3Schema.describe("相机位置 [x,y,z]"),
+      target: vec3Schema.optional().describe("相机看向的目标点 [x,y,z]（默认原点/图形中心）"),
+    })
+    .optional()
+    .describe("初始相机（可省略，前端按图形范围自动取景）"),
+  axes: z.boolean().optional().describe("是否显示坐标轴（默认显示）"),
+  grid: z.boolean().optional().describe("是否显示地面网格（默认显示）"),
+  meshes: z
+    .array(threeMeshSchema)
+    .min(1)
+    .max(MAX_THREE_MESHES)
+    .describe("三维图元列表（1..8 个）：曲面 / 参数曲线 / 折线 / 点云 / 向量场"),
+});
+
 export type PlotArgs = z.infer<typeof plotArgsSchema>;
 export type DiagramArgs = z.infer<typeof diagramArgsSchema>;
 export type ChartArgs = z.infer<typeof chartArgsSchema>;
 export type ComparisonArgs = z.infer<typeof comparisonArgsSchema>;
+export type ThreeMeshArgs = z.infer<typeof threeMeshSchema>;
+export type ThreeArgs = z.infer<typeof threeArgsSchema>;
 
 export type PlotArtifactData = PlotArgs & { version: number; id: string };
 export type DiagramArtifactData = DiagramArgs & { version: number; id: string };
 export type ChartArtifactData = ChartArgs & { version: number; id: string };
 export type ComparisonArtifactData = ComparisonArgs & { version: number; id: string };
+export type ThreeArtifactData = ThreeArgs & { version: number; id: string };
 
 /** Reject identifiers that are neither x, a declared param, a whitelisted function nor a constant. */
-export function validateExpression(expr: string, params: readonly string[]): string | null {
+/**
+ * Validate an expression against an explicit variable whitelist (2D curves use
+ * ["x"], 3D surfaces ["x","y"], parametric curves ["t"]). Only identifiers that
+ * are a declared variable, a whitelisted function or a constant are accepted.
+ */
+export function validateMathExpression(expr: string, variables: readonly string[]): string | null {
   if (!/^[0-9A-Za-z_+\-*/^().,\s]+$/.test(expr)) {
     return "表达式只能包含数字、变量、括号和 + - * / ^ 与函数调用";
   }
-  const allowed = new Set<string>(["x", ...params.map((p) => p.toLowerCase()), ...FUNCS, ...CONSTS]);
+  const allowed = new Set<string>([...variables.map((v) => v.toLowerCase()), ...FUNCS, ...CONSTS]);
   const identifiers = expr.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
   for (const raw of identifiers) {
     if (!allowed.has(raw.toLowerCase())) {
-      return `表达式里有未知变量/函数 "${raw}"（可用：x、${params.join(", ") || "无参数"}、sin/cos/tan/sqrt/abs/log/ln/exp 等）`;
+      return `表达式里有未知变量/函数 "${raw}"（可用：${variables.join("、")}、sin/cos/tan/sqrt/abs/log/ln/exp 等）`;
     }
   }
   return null;
+}
+
+export function validateExpression(expr: string, params: readonly string[]): string | null {
+  return validateMathExpression(expr, ["x", ...params]);
 }
 
 function oversized(data: unknown): string | null {
@@ -238,6 +377,51 @@ export function buildComparisonArtifact(
   const sizeError = oversized(data);
   if (sizeError) return { ok: false, error: sizeError };
   return { ok: true, artifact: { kind: "comparison", data } };
+}
+
+export function buildThreeArtifact(
+  args: ThreeArgs,
+): { ok: true; artifact: Artifact } | { ok: false; error: string } {
+  if (args.meshes.length === 0) return { ok: false, error: "meshes 不能为空，至少需要 1 个三维图元" };
+  if (args.meshes.length > MAX_THREE_MESHES) {
+    return { ok: false, error: `三维图元最多 ${MAX_THREE_MESHES} 个（当前 ${args.meshes.length} 个）` };
+  }
+  for (const [index, mesh] of args.meshes.entries()) {
+    const at = `meshes[${index}]`;
+    if (mesh.type === "surface") {
+      if (mesh.xMax <= mesh.xMin) return { ok: false, error: `${at}（surface）的 xMax 必须大于 xMin` };
+      if (mesh.yMax <= mesh.yMin) return { ok: false, error: `${at}（surface）的 yMax 必须大于 yMin` };
+      const error = validateMathExpression(mesh.expr, ["x", "y"]);
+      if (error) return { ok: false, error: `${at}（surface）：${error}` };
+      continue;
+    }
+    if (mesh.type === "parametric") {
+      if (mesh.tMax <= mesh.tMin) return { ok: false, error: `${at}（parametric）的 tMax 必须大于 tMin` };
+      for (const axis of ["x", "y", "z"] as const) {
+        const error = validateMathExpression(mesh[axis], ["t"]);
+        if (error) return { ok: false, error: `${at}（parametric 的 ${axis}(t)）：${error}` };
+      }
+      continue;
+    }
+    if (mesh.type === "curve") {
+      if (mesh.points.length < 2) return { ok: false, error: `${at}（curve）至少需要 2 个顶点` };
+      continue;
+    }
+    if (mesh.type === "points") {
+      if (mesh.points.length === 0) return { ok: false, error: `${at}（points）至少需要 1 个点` };
+      continue;
+    }
+    if (mesh.vectors.length === 0) return { ok: false, error: `${at}（vectors）至少需要 1 个向量` };
+  }
+  const data: ThreeArtifactData = { ...args, version: SPEC_VERSION, id: `three_${randomUUID().slice(0, 8)}` };
+  const size = Buffer.byteLength(JSON.stringify(data), "utf8");
+  if (size > MAX_THREE_BYTES) {
+    return {
+      ok: false,
+      error: `3D spec 体积 ${size}B 超过上限 ${MAX_THREE_BYTES}B，请减少采样点/顶点/向量数量`,
+    };
+  }
+  return { ok: true, artifact: { kind: "three", data } };
 }
 
 /** Keep a turn's persisted artifacts bounded (per-turn byte/count caps). */

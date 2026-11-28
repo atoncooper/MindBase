@@ -39,8 +39,12 @@ path = "/root/.opensandbox/opensandbox.db"
 
 [docker]
 network_mode = "bridge"
+# Keep the published execd/egress ports below Windows' dynamic exclusion range
+# (Hyper-V/WinNAT reserves blocks in 50000-65535 on many hosts, which made
+# sandbox creates fail with "bind: access permissions"). 40000-48000 stays
+# outside the common excluded windows; on Linux any free range works.
 port_range_min = 40000
-port_range_max = 60000
+port_range_max = 48000
 # 0.0.0.0 keeps the published execd ports reachable from the app-sandbox
 # container via host.docker.internal. Restrict with a host firewall in prod.
 publish_host = "0.0.0.0"

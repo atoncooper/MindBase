@@ -8,6 +8,16 @@
 
 ### Added
 
+- **Token 统计侧边栏与用量历史（2026-11-28）**：`GET /quota/usage/history?days=14`（usage ledger 按日/模型/用途聚合，匿名与账本缺失降级为空）；聊天/账户页新增「用量统计」右侧抽屉，含 14 天输入/输出折线、模型环形图、用途条形图、窗口额度与 Coding Plan token 卡片（手写 SVG，无新图表依赖）。
+
+- **数学提示词 + Three.js 3D 图形产物（2026-11-28）**：新增 `render_three` 声明式 3D 规格（曲面 z=f(x,y)、参数曲线、空间曲线/点/向量场；服务端与前端双重校验，无任意 JS 执行），前端用 three.js + OrbitControls 渲染可旋转缩放的数学 3D 图形；新增数学专用与 Three.js 专用提示词（含 matplotlib 2D 绘图指引：沙箱预装包 + Agg + `/workspace/analysis/outputs` 输出 PNG）；聊天轨迹条优化（最多 12 个标记、隐藏滚动条、滚轮浏览、悬浮显示消息预览）。
+
+- **沙箱科学栈基线与 matplotlib 2D 出图（2026-11-28）**：硬化运行镜像内置 numpy/pandas/matplotlib（构建期安装、运行期仍禁 pip），
+  沙箱 `run_code` 可用 Agg 后端生成 PNG 并以产物卡展示（已端到端验证）；其余依赖仍由管理台包层一键安装。
+  同时修复 builder 就绪等待/临时工作区卷与 Windows Docker 端口段配置（40000–48000），并提升沙箱默认资源到 1 CPU/1 GiB。
+
+- **app-admin 集成层重构 + 测试统一（2026-11-28）**：app-cloud / app-sandbox 客户端移入 `internal/integration/{cloud,sandbox}`；app-admin 全部 `_test.go` 迁移到黑盒 `tests` 包（无 internal 测试文件），新增两个客户端错误映射测试，覆盖保持全绿。
+
 - **Smart Sandbox（智能沙箱，2026-11-28）**：管理员治理依赖供应链 + 按 uid 持久工作区 + 产物生命周期。
   - 运行镜像 `mindbase-sandbox-python:3.12-hardened`（去 pip/ensurepip、pip shim、只读 site-packages），用户沙箱**禁止运行期安装**；
     被拦截的安装尝试与执行 stderr 的 `ModuleNotFoundError` 归并记录到 `sandbox_package_event`，管理台可查看热度。

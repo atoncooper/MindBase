@@ -1,7 +1,8 @@
-// Router guard tests: the role gate must keep moderation writes admin-only,
-// /health must fail closed when the DB is unreachable, and every failure must
-// speak the {"detail": ...} error contract.
-package router
+// Router guard tests (migrated from the former inline internal/router guard):
+// the role gate must keep moderation writes admin-only, /health must fail
+// closed when the DB is unreachable, and every failure must speak the
+// {"detail": ...} error contract.
+package tests
 
 import (
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"testing"
 
 	"app-admin/internal/config"
+	"app-admin/internal/db"
+	"app-admin/internal/router"
 	"app-admin/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -16,7 +19,7 @@ import (
 
 func newTestRouter() *gin.Engine {
 	cfg := &config.Config{Security: config.SecurityConfig{}}
-	return New(cfg, Deps{
+	return router.New(cfg, router.Deps{
 		Auth:    service.NewAuthService(0),
 		Users:   service.NewUserService(),
 		Shares:  service.NewShareService(nil),
@@ -33,6 +36,12 @@ func hit(e *gin.Engine, path string) (int, string) {
 }
 
 func TestHealthFailsClosedWithoutDB(t *testing.T) {
+	// Pin "no connection at all": other tests may have left SQLite handles in
+	// the globals (they restore them, but this guard must be order-independent).
+	prevMain, prevPay := db.DB, db.PayDB
+	db.DB, db.PayDB = nil, nil
+	t.Cleanup(func() { db.DB, db.PayDB = prevMain, prevPay })
+
 	e := newTestRouter()
 	code, body := hit(e, "/health")
 	if code != http.StatusServiceUnavailable {
@@ -61,7 +70,7 @@ func TestAPI401WithoutCookie(t *testing.T) {
 func TestIPAllowlistUsesPeerAddressNotForwardedHeader(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Security.IPAllowlist = []string{"192.0.2.0/24", "2001:db8::1"}
-	e := New(cfg, Deps{
+	e := router.New(cfg, router.Deps{
 		Auth:    service.NewAuthService(0),
 		Users:   service.NewUserService(),
 		Shares:  service.NewShareService(nil),
@@ -94,7 +103,7 @@ func TestIPAllowlistUsesPeerAddressNotForwardedHeader(t *testing.T) {
 func TestOriginGateAllowsSameOriginAndConfiguredSPAOnly(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Security.CORS.AllowOrigins = []string{"https://admin-ui.example"}
-	e := New(cfg, Deps{
+	e := router.New(cfg, router.Deps{
 		Auth:    service.NewAuthService(0),
 		Users:   service.NewUserService(),
 		Shares:  service.NewShareService(nil),
@@ -131,7 +140,7 @@ func TestOriginGateAllowsSameOriginAndConfiguredSPAOnly(t *testing.T) {
 func TestOriginGateValidatesPreflight(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Security.CORS.AllowOrigins = []string{"https://admin-ui.example"}
-	e := New(cfg, Deps{
+	e := router.New(cfg, router.Deps{
 		Auth:    service.NewAuthService(0),
 		Users:   service.NewUserService(),
 		Shares:  service.NewShareService(nil),
@@ -169,31 +178,21 @@ func TestOriginGateValidatesPreflight(t *testing.T) {
 }
 
 // requireAdmin gate: a viewer identity must be rejected with 403 while an
-// admin passes - this is the (ban / unban / approve) red line.
+// admin passes - this is the (ban / unban / approve / sandbox write) red line.
+// Exercises the exported HTTP surface with real sessions (the former inline
+// test reached the unexported middleware directly). The sandbox plane is
+// deliberately unwired, so the admin request proves it passed the gate by
+// reaching the 503 "not configured" answer instead of a 403/401.
 func TestRequireAdminGate(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	e := gin.New()
-	seedRole := func(c *gin.Context) {
-		c.Set(ctxIdentity, adminIdentity{Role: c.GetHeader("X-Test-Role")})
-		c.Next()
-	}
-	e.POST("/m", seedRole, requireAdmin(), func(c *gin.Context) {
-		c.String(http.StatusOK, "ok")
-	})
+	env := newSandboxTestEnv(t, service.NewSandboxService(nil))
 
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/m", nil)
-	req.Header.Set("X-Test-Role", "viewer")
-	e.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
+	rec := env.do("viewer", http.MethodPost, "/api/sandbox/leases/l1/release", `{"reason":"x"}`)
+	if rec.Code != http.StatusForbidden || rec.Body.String() != `{"detail":"admin role required"}` {
 		t.Fatalf("viewer must be rejected with 403, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/m", nil)
-	req.Header.Set("X-Test-Role", "admin")
-	e.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("admin must pass, got %d body=%s", rec.Code, rec.Body.String())
+	rec = env.do("admin", http.MethodPost, "/api/sandbox/leases/l1/release", `{"reason":"x"}`)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("admin must pass the gate and reach the service, got %d body=%s", rec.Code, rec.Body.String())
 	}
 }

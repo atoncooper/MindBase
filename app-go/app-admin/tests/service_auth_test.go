@@ -2,7 +2,7 @@
 // IP) and the change-password gates. All memory-only —
 // no DB connection involved (the length gate short-circuits before bcrypt /
 // repo, and a zero-value bcrypt comparison fails without touching the DB).
-package service
+package tests
 
 import (
 	"errors"
@@ -10,10 +10,11 @@ import (
 
 	"app-admin/internal/model"
 	"app-admin/internal/repo"
+	"app-admin/internal/service"
 )
 
 func TestLoginThrottleTenFailsPerIPPerMinute(t *testing.T) {
-	a := NewAuthService(0)
+	a := service.NewAuthService(0)
 	ip := "10.0.0.1"
 	for i := 0; i < 10; i++ {
 		a.Fail(ip)
@@ -35,7 +36,7 @@ func TestLoginThrottleTenFailsPerIPPerMinute(t *testing.T) {
 // The account budget is independent of the IP budget: rotating addresses does
 // not reset it, and exhausting it does not block other accounts or unused IPs.
 func TestAccountThrottleIsIndependentOfIP(t *testing.T) {
-	a := NewAuthServiceWithLimits(0, LoginLimits{IPMax: 100, AccountMax: 3, AccountWindowSeconds: 900})
+	a := service.NewAuthServiceWithLimits(0, service.LoginLimits{IPMax: 100, AccountMax: 3, AccountWindowSeconds: 900})
 
 	for i, ip := range []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"} {
 		if !a.AllowAccount("Admin") {
@@ -73,7 +74,7 @@ func TestAccountThrottleIsIndependentOfIP(t *testing.T) {
 // Zero / negative LoginLimits fall back to the documented defaults; explicit
 // values replace them.
 func TestLoginLimitsZeroValuesFallBackToDefaults(t *testing.T) {
-	a := NewAuthServiceWithLimits(0, LoginLimits{})
+	a := service.NewAuthServiceWithLimits(0, service.LoginLimits{})
 	for i := 0; i < 10; i++ {
 		a.Fail("192.0.2.1")
 	}
@@ -87,7 +88,7 @@ func TestLoginLimitsZeroValuesFallBackToDefaults(t *testing.T) {
 		t.Fatal("default account budget must block after 10 failures")
 	}
 
-	b := NewAuthServiceWithLimits(0, LoginLimits{IPMax: 2, AccountMax: 1, IPWindowSeconds: 30, AccountWindowSeconds: 60})
+	b := service.NewAuthServiceWithLimits(0, service.LoginLimits{IPMax: 2, AccountMax: 1, IPWindowSeconds: 30, AccountWindowSeconds: 60})
 	b.Fail("ip")
 	b.Fail("ip")
 	if b.Allow("ip") {
@@ -98,7 +99,7 @@ func TestLoginLimitsZeroValuesFallBackToDefaults(t *testing.T) {
 		t.Fatal("explicit AccountMax must replace the default")
 	}
 
-	c := NewAuthServiceWithLimits(0, LoginLimits{IPMax: -5, AccountMax: -1})
+	c := service.NewAuthServiceWithLimits(0, service.LoginLimits{IPMax: -5, AccountMax: -1})
 	for i := 0; i < 10; i++ {
 		c.Fail("ip")
 	}
@@ -108,7 +109,7 @@ func TestLoginLimitsZeroValuesFallBackToDefaults(t *testing.T) {
 }
 
 func TestChangePasswordGatesBeforeDB(t *testing.T) {
-	a := NewAuthService(0)
+	a := service.NewAuthService(0)
 	user := &model.AdminUser{Username: "admin", PasswordHash: "$2a$10$0123456789012345678901u"}
 
 	// The weak-password gate must fire BEFORE the old-password check.

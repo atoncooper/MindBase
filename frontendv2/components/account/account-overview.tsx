@@ -34,6 +34,7 @@ import type {
     QuotaSummary,
     SecurityOverview,
 } from "@/lib/api";
+import { TokenStatsSidebar } from "@/components/quota/token-stats-sidebar";
 import type { SectionKey } from "./account-config";
 import {
     AccountCard,
@@ -48,7 +49,6 @@ import {
     formatTokens,
     formatYuanMicro,
     membershipTier,
-    quotaPercent,
     tierDisplayName,
 } from "./account-utils";
 
@@ -78,28 +78,43 @@ export function AccountOverview({
     onNavigate,
     onRetrySecurity,
 }: AccountOverviewProps) {
+    // 「用量统计」抽屉：复用已拉的 /quota/summary，历史趋势由抽屉内自行请求。
+    const [tokenStatsOpen, setTokenStatsOpen] = useState(false);
+
     return (
-        <div className="space-y-4">
-            <div className="grid gap-4 xl:grid-cols-2">
-                <SecurityCard
-                    profile={profile}
-                    security={security}
-                    securityError={securityError}
-                    onNavigate={onNavigate}
-                    onRetry={onRetrySecurity}
-                />
-                <div className="flex flex-col gap-4">
-                    <MembershipCard
-                        membership={membership}
-                        tiers={tiers}
+        <>
+            <div className="space-y-4">
+                <div className="grid gap-4 xl:grid-cols-2">
+                    <SecurityCard
+                        profile={profile}
+                        security={security}
+                        securityError={securityError}
                         onNavigate={onNavigate}
+                        onRetry={onRetrySecurity}
                     />
-                    <QuotaCard quota={quota} onNavigate={onNavigate} />
+                    <div className="flex flex-col gap-4">
+                        <MembershipCard
+                            membership={membership}
+                            tiers={tiers}
+                            onNavigate={onNavigate}
+                        />
+                        <QuotaCard
+                            quota={quota}
+                            onNavigate={onNavigate}
+                            onOpenTokenStats={() => setTokenStatsOpen(true)}
+                        />
+                    </div>
                 </div>
+
+                <QuickActions onNavigate={onNavigate} />
             </div>
 
-            <QuickActions onNavigate={onNavigate} />
-        </div>
+            <TokenStatsSidebar
+                open={tokenStatsOpen}
+                onClose={() => setTokenStatsOpen(false)}
+                summary={quota}
+            />
+        </>
     );
 }
 
@@ -441,9 +456,11 @@ function MembershipCard({
 function QuotaCard({
     quota,
     onNavigate,
+    onOpenTokenStats,
 }: {
     quota: QuotaSummary | null;
     onNavigate: (key: SectionKey) => void;
+    onOpenTokenStats: () => void;
 }) {
     const day = quota?.windows?.find((w) => w.window === "day");
     const percent = day?.usedPercent ?? 0;
@@ -457,13 +474,22 @@ function QuotaCard({
                 icon={<Gauge className="h-5 w-5" />}
                 title="今日用量"
                 action={
-                    <GoogleButton
-                        variant="text"
-                        onClick={() => onNavigate("quota")}
-                        className="h-8 px-2.5 text-[12px]"
-                    >
-                        详情
-                    </GoogleButton>
+                    <div className="flex items-center gap-0.5">
+                        <GoogleButton
+                            variant="text"
+                            onClick={onOpenTokenStats}
+                            className="h-8 px-2.5 text-[12px]"
+                        >
+                            用量统计
+                        </GoogleButton>
+                        <GoogleButton
+                            variant="text"
+                            onClick={() => onNavigate("quota")}
+                            className="h-8 px-2.5 text-[12px]"
+                        >
+                            详情
+                        </GoogleButton>
+                    </div>
                 }
             />
             <div className="px-5 pb-5">

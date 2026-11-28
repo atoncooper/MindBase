@@ -27,7 +27,7 @@
 | 包层 | 命名卷 `sandbox-packages`，按 manifest 版本 `subPath=v-<buildId>` | `/opt/sandbox-packages` RO | 全局共享只读；`PYTHONPATH` 注入；consoles 脚本见 `/opt/sandbox-packages/../bin` 不保证 |
 | 产物 | MinIO bucket `sandbox-artifacts` | presigned URL（15min） | key：`sandbox/{uid}/{yyyy}/{mm}/{executionId}/{sha16}-{name}` |
 
-- 运行镜像：`mindbase-sandbox-python:3.12-hardened`（见 §7）；构建包层用 stock `python:3.12`（含 pip）。
+- 运行镜像：`mindbase-sandbox-python:3.12-hardened`（见 §7），内置 **numpy / pandas / matplotlib** 基线（构建期安装、运行期不可装）；构建包层用 stock `python:3.12`（含 pip）。
 - 沙箱内目录约定：`/workspace/code`（代码）、`/workspace/analysis/outputs`（产物默认 glob）、
   `/workspace/home`（HOME）；同时创建符号链接 `/code -> /workspace/code`、
   `/output -> /workspace/analysis/outputs`（对 agent/用户文档统一用 `/code`、`/output`）。
@@ -193,8 +193,12 @@ app-admin 经 `/api/sandbox/*` 透传）：
 ## 10. 已知限制与运维注意（2026-11-28 实施后）
 
 - **Windows Docker Desktop 临时端口**：OpenSandbox egress sidecar 需要分配宿主端口；Hyper-V 保留端口段
-  偶发导致 `bind: An attempt was made to access a socket...`，表现为首次 lease 创建失败（重试即可）。
-  生产 Linux 宿主无此问题；如频繁出现，缩小 `[docker] port_range_* ` 或调整宿主 excludedportrange。
+  偶发导致 `bind: An attempt was made to access a socket...`。`deploy/docker/opensandbox/config.toml` 已把
+  `port_range` 收到 40000–48000（避开常见 50000+ 保留段）；如宿主仍冲突，用
+  `netsh interface ipv4 show excludedportrange protocol=tcp` 选空闲段后覆盖配置。
+- **大依赖安装的 execd 长流**：builder 安装大包（如 pandas+matplotlib）时 pip 下载耗时较长，
+  本地/慢速 egress 下偶发 `execd stream ended without execution_complete`（任务失败并保留日志）。
+  常用科学栈已烘焙进硬化镜像；其余大包建议用快镜像源或拆分安装，构建任务可重试。
 - **旧 lease 不热更新**：镜像/包层版本进入 `specHash`，切换后新 lease 生效；旧 lease 到期或管理台释放后
   才换新环境。需要立即生效时在管理台回收对应 lease。
 - **包层回滚不删除旧 subPath**：`sandbox-packages` 卷中历史 `v-<buildId>` 目录会保留（可回滚），

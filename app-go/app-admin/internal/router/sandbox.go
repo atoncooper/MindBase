@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"app-admin/internal/sandbox"
+	"app-admin/internal/integration/sandbox"
 
 	"github.com/gin-gonic/gin"
 )

@@ -25,7 +25,7 @@ MindBase 的能力围绕三条主线：
   - `quiz`：按主题/大纲出题与批改；
   - `board`：经 MCP 操作思维导图与白板。
 - **流式 SSE**：`route` / `reasoning` / `chunk` / `step` / `sources` / `plan` / `artifact` / `interact` / `usage` / `done` / `error`，前端由 `frontendv2/lib/chat-stream.ts` 解析。
-- **富内容渲染**：前端原生渲染回答中的 `mermaid` 代码块（时序图 / 状态机 / 类图 / ER 图等）；可缩放拖拽的复杂交互图（架构图 / 链路图）走 `render_diagram`，统计数据对比 / 趋势 / 占比走 `render_chart`（柱状 / 折线 / 饼图），2-4 个方案选型走 `render_comparison`（优缺点 + 属性 + 推荐结论），函数图像走 `render_plot`；产物均可全屏、可查看模型原始数据，刷新后仍保留。
+- **富内容渲染**：前端原生渲染回答中的 `mermaid` 代码块（时序图 / 状态机 / 类图 / ER 图等）；可缩放拖拽的复杂交互图（架构图 / 链路图）走 `render_diagram`，统计数据对比 / 趋势 / 占比走 `render_chart`（柱状 / 折线 / 饼图），2-4 个方案选型走 `render_comparison`（优缺点 + 属性 + 推荐结论），二维函数图像走 `render_plot`，三维数学图形走 `render_three`；产物均可全屏、可查看模型原始数据，刷新后仍保留。
 - **生成文件卡片**：对话中生成/导出的文件（沙箱产物、Word 回存云盘等）以文件卡展示——文件类型品牌色图标、文件名、动作与说明、`+N/−N` 改动量、图片 HoverCard 预览，以及打开 / 下载 / 复制菜单；旧历史文件产物也统一成同一张卡片。
 - **附件抽屉**：上传的会话文件与待发送图片不再常驻输入框上方，收进输入栏「附件 N」按钮打开的右侧抽屉；抽屉内可分「本次消息图片 / 会话文件」查看、预览、下载、移除，附件多时也不挤压输入区。
 - **模型选择**：输入栏「模型 ▾」读取 `app-ts/config/model.json` 提供的 11 个 2026 年发布模型（含 OpenAI GPT-6.1、Claude Sonnet 5.5、Gemini 4、DeepSeek V4.1 等；默认 GLM-5.3 Flash），选择后按轮次随聊天请求发送并记住在本机；服务端保留 `config.llm.model` 作为基础默认，所有模型仍只经 AI 网关 `AI_GATEWAY__API_KEY`。详见 [chat-models.md](chat-models.md)。
@@ -37,6 +37,13 @@ MindBase 的能力围绕三条主线：
 - **科研上下文**：从科研工作台点「在对话中继续」会新建一个**绑定该项目的会话**（侧栏「开启新对话」右侧箭头也可选择绑定）；绑定随会话持久化，重开历史会话仍保留；后端校验归属后注入受控项目段落，聊天顶部显示「正在科研项目」横幅。
 
 **数据**：聊天会话/消息、总结、记忆在 MongoDB `mind_base_ts`；向量在 Milvus。
+
+### 数学与三维图形产物
+
+- **数学问题**：主 agent 按「题型 → 已知/目标 → 可复算步骤 → 定义域/边界检查 → LaTeX 结论」作答（提示词 `app-ts/prompts/render/math.md`，随主 agent 系统提示词注入）。可视化按维度选择：二维函数曲线 `render_plot`（参数可拖成滑块）、统计数据 `render_chart`、三维曲面 / 空间参数曲线 / 点云 / 箭头向量场 `render_three`。
+- **render_three**：模型输出**声明式 JSON**（`surface` / `parametric` / `curve` / `points` / `vectors`，最多 8 个图元），前端按 spec 构建 three.js 场景，用户可拖动旋转、滚轮缩放、全屏；曲面采样 ≤48×48、参数曲线采样 ≤600、点 ≤2000、向量 ≤64、spec ≤64KB。
+- **复杂二维数据可视化**：走沙箱 `run_code` + matplotlib（脚本必须 `matplotlib.use("Agg")`，PNG 保存到 `/workspace/analysis/outputs`）。硬化运行镜像已**内置 numpy / pandas / matplotlib 基线**，开箱即可出图；更多依赖由管理员在沙箱包层预置。运行期禁止 pip 等安装，缺包时工具会返回明确错误，agent 必须如实告知「未预置、无法出图」，不得编造图片或路径。
+- **安全模型（无执行代码）**：所有聊天产物都是声明式 spec —— 服务端 `app-ts/src/artifacts/interactive.ts` 用 zod 校验并做跨字段检查（表达式白名单、数量/字节上限），前端 `frontendv2/lib/artifacts/` 再做结构 guard；spec 中不包含任何 HTML/JS。表达式只能使用变量（2D：x；三维曲面：x,y；参数曲线：t）、常数与白名单数学函数，未知标识符直接拒绝。three.js 作为前端 npm 依赖**本地动态 import**（无 CDN、无网络请求、无任意代码执行）；用户明确索要 Three.js 源码时，代码只作为文本代码块展示（聊天页不运行），可同时调用 `render_three` 给在线预览。
 
 ---
 

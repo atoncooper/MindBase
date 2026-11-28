@@ -12,8 +12,11 @@
 #     records the missing-dependency event for the admin console);
 #   * site-packages is read-only (best effort);
 #   * curl/wget removed so a downloaded get-pip.py cannot be fetched.
-# Dependencies are provisioned ONLY by the admin one-click install, which mounts
-# the read-only package layer at /opt/sandbox-packages and injects PYTHONPATH.
+# Dependencies are provisioned ONLY by the admin one-click install (read-only
+# package layer at /opt/sandbox-packages + PYTHONPATH). A small BASELINE
+# scientific stack (numpy/pandas/matplotlib) is baked in at build time so common
+# 2D data-visualization prompts work without a layer round-trip; the admin layer
+# remains the way to add anything else.
 #
 # Build: deploy/sandbox/build.sh   (do NOT rebuild while sandboxes are running)
 # =============================================================================
@@ -29,6 +32,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_INDEX=1 \
     PIP_NO_INPUT=1
+
+# ── 0. baseline scientific stack (baked in; NOT installed at runtime) ────────
+# These are the packages the math/data prompts need most often. They are
+# installed BEFORE pip is removed, with host-network speed at image-build time.
+# Keep the list small: extra dependencies belong in the admin package layer.
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+RUN PIP_NO_INDEX=0 python3 -m pip install --no-cache-dir --only-binary=:all: \
+        --index-url "$PIP_INDEX_URL" numpy pandas matplotlib
 
 # ── 1. remove every installer from the interpreter ───────────────────────────
 RUN set -eux; \

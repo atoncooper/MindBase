@@ -10,8 +10,8 @@ import (
 	"errors"
 	"fmt"
 
-	"app-admin/internal/cloud"
 	"app-admin/internal/dto"
+	"app-admin/internal/integration/cloud"
 	"app-admin/internal/repo"
 )
 

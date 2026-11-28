@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"app-admin/internal/cloud"
+	"app-admin/internal/integration/cloud"
 	"app-admin/internal/service"
 
 	"github.com/gin-gonic/gin"

@@ -16,7 +16,8 @@
 - **绝不** `AutoMigrate`/ALTER 共享表与 `pay_*` 表；**绝不** 触碰 `is_revoked`（属主撤销语义独立，admin 只改审核列）。
 - **对象存储边界**：GORM 模型连 `bucket`/`object_key` 都不映射，app-admin 不持有任何 MinIO 凭证；列表/详情只出 name/size/mimeType/path 元数据（受控预览除外）。
 - **端口/暴露**：UI `3001`、API 调试口 `8016` 都只绑定 `127.0.0.1`；用户浏览器访问 UI，由同源 Nginx 代理 `/api`。后台不经主站 APISIX/nginx。
-- **包结构**：`router`（参数解析/鉴权/错误体）→ `service`（业务规则 + DTO 组装）→ `repo`（SQL）；响应 DTO 独立在 `internal/dto`（纯 JSON 契约、无依赖，service 与 router 共用），不放在 service 包里。
+- **包结构**：`router`（参数解析/鉴权/错误体）→ `service`（业务规则 + DTO 组装）→ `repo`（SQL）；响应 DTO 独立在 `internal/dto`（纯 JSON 契约、无依赖，service 与 router 共用），不放在 service 包里。第三方客户端统一在 `internal/integration/{cloud,sandbox}`（app-cloud 受控预览 / app-sandbox 管理面代理），router / service 只依赖其导出的 `Client`，无跨层反向依赖。
+- **测试组织**：`internal/**` 不再放 `_test.go`；全部测试集中在 `tests/`（`package tests`）黑盒验证。
 
 ## 页面（frontend-admin）
 
@@ -346,9 +347,10 @@ cd app-go/app-admin && go test ./...   # 纯 httptest/内存（含 sqlite），�
 cd frontend-admin && pnpm build        # tsc --noEmit + vite build
 ```
 
-测试面分两层：
+测试面为**单一黑盒包 `tests/`**（`package tests`，项目惯例对齐 app-cloud / app-kg；`internal/**` 下不再有 `_test.go`），全部只经导出的公开面验证：`config.Load/Validate`、`db` 句柄与迁移守护、`repo` 函数、`service` 构造器、`payops.Client`、`router.New(cfg, router.Deps)` + httptest，以及 `internal/integration/{cloud,sandbox}` 两个客户端的线上契约。测试用两个内存 SQLite（主库 admin_* / 支付库 pay_*）替代真实 MySQL。
 
-- **内联守护测试**（`internal/**`）：配置覆盖优先级、迁移守护（只建三张自有表，禁建 pay_*）、登录/限流/会话、角色闸门、分页参数校验、审核 reason 必填、审计写入、CORS/安全头、内容预览审计与非分享范围 404 语义、支付查询过滤与 DTO（uid string / 金额分）、grant 语义三例（新建/活跃顺延/过期起算）+ 日额度熔断、退款复核代理与未配置 404、控制台账户规则（不能删自己/最后一个 admin）。
-- **黑盒测试包 `tests/`**（独立 `package tests`，项目惯例对齐 app-cloud / app-kg）：经 httptest 打真实 Gin 路由 + 两个内存 SQLite（主库 admin_* / 支付库 pay_*），覆盖 SKU 目录 CRUD —— authz（viewer 403 / admin 放行 / 匿名 401）、字段校验、编码唯一冲突 409、编码不可改、删除/下架安全（无订单物理删除 / 有订单自动 DISABLED / 最后一个在售商品 409）、列表形状（id/tier/status/排序）、`admin_audit` before-after 与 `pay-audit.jsonl` 事件、支付模块未配置时的 503 gate。
+- **路由 / 服务 / 配置 / DB 守护**：配置覆盖优先级与校验、迁移守护（只建三张自有表，禁建 `pay_*`，含 device_hash 就地升级）、登录/限流/会话、设备与 IP 绑定、可信代理、CORS/安全头、角色闸门、分页参数校验、审核 reason 必填与审计、内容预览审计与非分享范围 404 语义、控制台账户规则（不能删自己/最后一个 admin）、沙箱代理读写审计与上游错误映射、支付查询/过滤与 DTO（uid string / 金额分）、grant 语义三例（新建/活跃顺延/过期起算）+ 日额度熔断、退款复核代理与未配置 404、SKU 目录 CRUD（authz / 校验 / 唯一冲突 409 / 删除下架安全 / 最后在售 409）。
+- **客户端契约**（`tests/cloud_client_test.go`、`tests/sandbox_client_test.go`）：httptest 假上游锁定预览 URL 与 Bearer 头、管理面 `/internal/admin` 前缀与 `X-Admin-Token`、查询/请求体逐字透传、4xx `{detail}` 回显、5xx/传输/JSON 解码失败折叠为统一错误（sandbox 401/403 折为不可用，避免误踢登录）。
+- **真实 MySQL 只读守护**（`tests/shares_query_live_test.go`）：仅在 `APPADMIN_TEST_DSN` 指向 dev/共享库时运行，否则 skip。
 
 > 后端架构与红线见根 `AGENTS.md` §2.21（本地开发规范，不入 git）；原 `app-pay-admin` 设计文档（`plan/1.0.9-PayAdmin`）与 `docs/app-pay-admin.md` 已随服务退役删除。

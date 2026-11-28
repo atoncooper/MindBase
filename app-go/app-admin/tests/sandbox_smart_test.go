@@ -1,88 +1,22 @@
-// Smart-sandbox admin proxy tests: dependency management (/packages*) and
-// storage (/storage*) endpoints added by the smart-sandbox plan
-// (docs/smart-sandbox.md §4/§5).
-//
-// The fake upstream is scripted per METHOD+path so one engine can serve the
-// package/storage read views, the job POST responses and an upstream rejection
-// at the same time. Everything stays httptest + in-memory: no MySQL, no real
-// app-sandbox. The viewer/admin split, the {detail} mapping and the audit ledger
-// are asserted here because they are app-admin's own contract — the JSON view
-// shapes are passed through untouched and are the control plane's contract.
-package router
+package tests
+
+// Smart-sandbox admin proxy tests (migrated from the former inline
+// internal/router/sandbox_smart_test.go): dependency management (/packages*)
+// and storage (/storage*) endpoints added by the smart-sandbox plan
+// (docs/smart-sandbox.md §4/§5). The fake upstream is scripted per
+// METHOD+path so one engine can serve the package/storage read views, the job
+// POST responses and an upstream rejection at the same time.
 
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"strings"
-	"sync"
 	"testing"
 
-	"app-admin/internal/sandbox"
+	"app-admin/internal/integration/sandbox"
 	"app-admin/internal/service"
 )
-
-// ── scripted fake app-sandbox ────────────────────────────────────────
-
-type scriptedReply struct {
-	status int
-	body   string
-}
-
-type scriptedCall struct {
-	Method   string
-	Path     string
-	RawQuery string
-	Body     string
-	Token    string
-}
-
-type scriptedUpstream struct {
-	mu       sync.Mutex
-	replies  map[string]scriptedReply
-	calls    []scriptedCall
-	server   *httptest.Server
-	fallback scriptedReply
-}
-
-func newScriptedUpstream(t *testing.T, fallback scriptedReply, replies map[string]scriptedReply) *scriptedUpstream {
-	t.Helper()
-	u := &scriptedUpstream{replies: replies, fallback: fallback}
-	u.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		key := r.Method + " " + r.URL.Path
-		u.mu.Lock()
-		u.calls = append(u.calls, scriptedCall{
-			Method: r.Method, Path: r.URL.Path, RawQuery: r.URL.RawQuery,
-			Body: string(raw), Token: r.Header.Get("X-Admin-Token"),
-		})
-		reply, ok := u.replies[key]
-		if !ok {
-			reply = u.fallback
-		}
-		u.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(reply.status)
-		_, _ = w.Write([]byte(reply.body))
-	}))
-	t.Cleanup(u.server.Close)
-	return u
-}
-
-func (u *scriptedUpstream) recorded() []scriptedCall {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return append([]scriptedCall(nil), u.calls...)
-}
-
-func wiredScripted(t *testing.T, up *scriptedUpstream) (*service.SandboxService, *[]auditRow) {
-	t.Helper()
-	rows, audit := newAuditRecorder()
-	return service.NewSandboxServiceWithAudit(sandbox.NewClient(up.server.URL, "s3cret-token"), audit), rows
-}
 
 // ── authz: viewer reads, admin writes ────────────────────────────────
 
@@ -91,7 +25,7 @@ func wiredScripted(t *testing.T, up *scriptedUpstream) (*service.SandboxService,
 func TestSmartSandboxViewerCanReadButNotWrite(t *testing.T) {
 	up := newScriptedUpstream(t, scriptedReply{status: http.StatusOK, body: `{"items":[]}`}, nil)
 	svc, rows := wiredScripted(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	reads := []string{
 		"/api/sandbox/packages",
@@ -141,7 +75,7 @@ func TestSmartSandboxAdminPackageWritesProxyAndAudit(t *testing.T) {
 		"POST /internal/admin/packages/install":  {status: http.StatusOK, body: `{"job_id":"job-8"}`},
 	})
 	svc, rows := wiredScripted(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	// resolve: specs + pinned python reach the resolver, job id is audited.
 	rec := doRequest(e, http.MethodPost, "/api/sandbox/packages/resolve", "admin",
@@ -209,7 +143,7 @@ func TestSmartSandboxAdminPackageWritesProxyAndAudit(t *testing.T) {
 	}
 	resolveRow, installRow, rollbackRow := (*rows)[0], (*rows)[1], (*rows)[2]
 	if resolveRow.Action != "sandbox.package.resolve" || resolveRow.TargetType != "sandbox_package_build" ||
-		resolveRow.TargetID != "job-7" || resolveRow.Admin != "ops-admin" {
+		resolveRow.TargetID != "job-7" || resolveRow.Admin != "admin" {
 		t.Fatalf("unexpected resolve audit row: %+v", resolveRow)
 	}
 	if !strings.Contains(resolveRow.Detail, "requests==2.32.3") {
@@ -230,7 +164,7 @@ func TestSmartSandboxAdminStorageWritesProxyAndAudit(t *testing.T) {
 		"POST /internal/admin/storage/workspaces/42/purge": {status: http.StatusNoContent, body: ""},
 	})
 	svc, rows := wiredScripted(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	rec := doRequest(e, http.MethodPost, "/api/sandbox/storage/workspaces/42/purge", "admin", `{"reason":"quota reclaim"}`)
 	if rec.Code != http.StatusOK || rec.Body.String() != `{"ok":true}` {
@@ -305,7 +239,7 @@ func TestSmartSandboxAuditFailureFailsWrite(t *testing.T) {
 		sandbox.NewClient(up.server.URL, "s3cret-token"),
 		func(string, string, string, string, string) error { return errors.New("audit table down") },
 	)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	rec := doRequest(e, http.MethodPost, "/api/sandbox/packages/install", "admin", `{"specs":["requests"]}`)
 	if rec.Code != http.StatusInternalServerError || rec.Body.String() != `{"detail":"internal error"}` {
@@ -318,7 +252,7 @@ func TestSmartSandboxAuditFailureFailsWrite(t *testing.T) {
 func TestSmartSandboxPackageSpecValidation(t *testing.T) {
 	up := newScriptedUpstream(t, scriptedReply{status: http.StatusOK, body: `{"job_id":"j1"}`}, nil)
 	svc, rows := wiredScripted(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	bad := []struct {
 		name, path, body string
@@ -375,7 +309,7 @@ func TestSmartSandboxReadsPassThroughBodyAndQuery(t *testing.T) {
 	payload := `{"items":[{"name":"numpy","count":7}],"total":1}`
 	up := newScriptedUpstream(t, scriptedReply{status: http.StatusOK, body: payload}, nil)
 	svc, _ := wiredScripted(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	cases := []struct {
 		path    string
@@ -464,7 +398,7 @@ func TestSmartSandboxUpstream4xxPassthrough(t *testing.T) {
 		up := newScriptedUpstream(t, scriptedReply{status: tc.status,
 			body: `{"detail":"` + tc.detail + `"}`}, nil)
 		svc, rows := wiredScripted(t, up)
-		e := sandboxTestEngine(svc)
+		e := sandboxTestEngine(t, svc)
 
 		rec := doRequest(e, tc.method, tc.path, tc.role, tc.body)
 		if rec.Code != tc.status || rec.Body.String() != `{"detail":"`+tc.detail+`"}` {
@@ -480,7 +414,7 @@ func TestSmartSandboxUpstream4xxPassthrough(t *testing.T) {
 func TestSmartSandboxUpstreamFailureReturns502(t *testing.T) {
 	up := newScriptedUpstream(t, scriptedReply{status: http.StatusServiceUnavailable, body: `{"detail":"db down"}`}, nil)
 	svc, _ := wiredScripted(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 	for _, path := range []string{"/api/sandbox/packages", "/api/sandbox/storage/overview"} {
 		rec := doRequest(e, http.MethodGet, path, "viewer", "")
 		if rec.Code != http.StatusBadGateway || rec.Body.String() != `{"detail":"sandbox 服务不可用"}` {
@@ -491,7 +425,7 @@ func TestSmartSandboxUpstreamFailureReturns502(t *testing.T) {
 	// Malformed 2xx payload must never reach the SPA.
 	bad := newScriptedUpstream(t, scriptedReply{status: http.StatusOK, body: "<html>gateway</html>"}, nil)
 	badSvc, _ := wiredScripted(t, bad)
-	badEngine := sandboxTestEngine(badSvc)
+	badEngine := sandboxTestEngine(t, badSvc)
 	if rec := doRequest(badEngine, http.MethodGet, "/api/sandbox/packages", "viewer", ""); rec.Code != http.StatusBadGateway {
 		t.Fatalf("malformed upstream JSON must map to 502, got %d %s", rec.Code, rec.Body.String())
 	}
@@ -504,7 +438,7 @@ func TestSmartSandboxUnimplementedUpstreamIsEchoed404(t *testing.T) {
 	up := newScriptedUpstream(t, scriptedReply{status: http.StatusNotFound,
 		body: `{"detail":"404 page not found"}`}, nil)
 	svc, _ := wiredScripted(t, up)
-	e := sandboxTestEngine(svc)
+	e := sandboxTestEngine(t, svc)
 
 	for _, path := range []string{"/api/sandbox/packages", "/api/sandbox/storage/overview"} {
 		rec := doRequest(e, http.MethodGet, path, "viewer", "")
@@ -512,13 +446,4 @@ func TestSmartSandboxUnimplementedUpstreamIsEchoed404(t *testing.T) {
 			t.Fatalf("%s: unimplemented upstream must surface as 404, got %d %s", path, rec.Code, rec.Body.String())
 		}
 	}
-}
-
-// queryValue returns a single query param from a RawQuery string.
-func queryValue(rawQuery, key string) string {
-	values, err := url.ParseQuery(rawQuery)
-	if err != nil {
-		return ""
-	}
-	return values.Get(key)
 }
