@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,11 +38,22 @@ const (
 	// devicePrefixLen is how many hex chars of the device fingerprint are used
 	// for audit comparison/details; the full hash stays server-side.
 	devicePrefixLen = 12
+
+	// Account lockout policy: N consecutive wrong passwords lock the account
+	// for 15 minutes (an admin can clear it via /api/console/users/:id/unlock).
+	maxFailedLogins     = 5
+	accountLockDuration = 15 * time.Minute
 )
 
 var (
 	ErrThrottled          = errors.New("too many failed attempts")
 	ErrInvalidCredentials = errors.New("invalid credentials")
+	// Lifecycle rejections (the router returns the Chinese contract messages):
+	// disabled account, not-yet-activated (invited) account, and an account
+	// under a temporary lockout.
+	ErrLoginAccountDisabled = errors.New("account disabled")
+	ErrLoginAccountInvited  = errors.New("account not activated")
+	ErrLoginAccountLocked   = errors.New("account locked")
 )
 
 // dummyPasswordHash equalises the credential-check timing for unknown accounts:
@@ -213,18 +225,51 @@ func (a *AuthService) Login(username, password, ip, userAgent, deviceHash string
 	if err != nil {
 		return nil, "", err
 	}
-	valid := false
 	if user == nil {
 		// Burn a bcrypt comparison even for unknown usernames (timing equaliser).
 		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
-	} else {
-		valid = bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) == nil
-	}
-	if !valid {
 		a.Fail(ip)
 		a.FailAccount(name)
 		recordAuditBestEffort(truncateRunes(name, 64), "login_failed",
 			"ip="+truncateStr(ip, 60)+" device="+devicePrefix(deviceHash)+" reason=invalid_credentials")
+		return nil, "", ErrInvalidCredentials
+	}
+	// Lifecycle / lock gates run before the password comparison so the caller
+	// gets a precise reason (disabled / unactivated / locked) instead of a
+	// generic credential error.
+	status := user.Status
+	if status == "" {
+		status = model.AdminStatusActive // rows predating the lifecycle columns
+	}
+	baseDetail := "ip=" + truncateStr(ip, 60) + " device=" + devicePrefix(deviceHash)
+	switch status {
+	case model.AdminStatusDisabled:
+		recordAuditBestEffort(user.Username, "login_blocked", baseDetail+" reason=disabled")
+		return nil, "", ErrLoginAccountDisabled
+	case model.AdminStatusInvited:
+		recordAuditBestEffort(user.Username, "login_blocked", baseDetail+" reason=invited")
+		return nil, "", ErrLoginAccountInvited
+	}
+	if user.LockedUntil != nil && user.LockedUntil.After(time.Now()) {
+		recordAuditBestEffort(user.Username, "login_blocked", baseDetail+" reason=locked")
+		return nil, "", ErrLoginAccountLocked
+	}
+	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) != nil {
+		a.Fail(ip)
+		a.FailAccount(name)
+		detail := baseDetail + " reason=invalid_credentials"
+		if failures, ferr := repo.RecordLoginFailure(user.ID); ferr == nil {
+			detail += " failed=" + strconv.Itoa(failures)
+			if failures >= maxFailedLogins {
+				until := time.Now().Add(accountLockDuration)
+				if lockErr := repo.LockAccount(user.ID, until); lockErr == nil {
+					detail += " locked=15m"
+					recordAuditBestEffort(user.Username, "account_lock",
+						"failed="+strconv.Itoa(failures)+" locked_until="+until.Format(time.RFC3339))
+				}
+			}
+		}
+		recordAuditBestEffort(user.Username, "login_failed", detail)
 		return nil, "", ErrInvalidCredentials
 	}
 	a.Reset(ip)
@@ -242,7 +287,7 @@ func (a *AuthService) Login(username, password, ip, userAgent, deviceHash string
 	if err := repo.CreateSession(token, user.ID, ip, userAgent, deviceHash, now.Add(a.ttl)); err != nil {
 		return nil, "", err
 	}
-	if err := repo.TouchLogin(user.ID); err != nil {
+	if err := repo.TouchLogin(user.ID, ip); err != nil {
 		return nil, "", err
 	}
 	// First-sighting warnings compare against the PREVIOUS login history, so

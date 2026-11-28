@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"app-admin/internal/config"
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/router"
 	"app-admin/internal/service"
 
@@ -38,9 +38,9 @@ func hit(e *gin.Engine, path string) (int, string) {
 func TestHealthFailsClosedWithoutDB(t *testing.T) {
 	// Pin "no connection at all": other tests may have left SQLite handles in
 	// the globals (they restore them, but this guard must be order-independent).
-	prevMain, prevPay := db.DB, db.PayDB
-	db.DB, db.PayDB = nil, nil
-	t.Cleanup(func() { db.DB, db.PayDB = prevMain, prevPay })
+	prevMain, prevPay := mysql.DB, mysql.PayDB
+	mysql.DB, mysql.PayDB = nil, nil
+	t.Cleanup(func() { mysql.DB, mysql.PayDB = prevMain, prevPay })
 
 	e := newTestRouter()
 	code, body := hit(e, "/health")
@@ -162,14 +162,18 @@ func TestOriginGateValidatesPreflight(t *testing.T) {
 		t.Fatalf("valid preflight should be accepted, got %d body=%s", rec.Code, rec.Body.String())
 	}
 	// DELETE is allowed for console account management; PUT for the SKU catalog
-	// edits (PUT /api/pay/products/:id). PATCH stays unsupported.
+	// edits (PUT /api/pay/products/:id); PATCH for the account profile edit
+	// (PATCH /api/console/users/:id).
 	if rec := request("DELETE", "content-type"); rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE preflight must be accepted for account management, got %d", rec.Code)
 	}
 	if rec := request("PUT", "content-type"); rec.Code != http.StatusNoContent {
 		t.Fatalf("PUT preflight must be accepted for SKU catalog edits, got %d", rec.Code)
 	}
-	if rec := request("PATCH", "content-type"); rec.Code != http.StatusForbidden {
+	if rec := request("PATCH", "content-type"); rec.Code != http.StatusNoContent {
+		t.Fatalf("PATCH preflight must be accepted for account profile edits, got %d", rec.Code)
+	}
+	if rec := request("TRACE", "content-type"); rec.Code != http.StatusForbidden {
 		t.Fatalf("unsupported preflight method must be rejected, got %d", rec.Code)
 	}
 	if rec := request("POST", "x-evil-header"); rec.Code != http.StatusForbidden {

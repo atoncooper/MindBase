@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 )
 
@@ -47,7 +47,7 @@ func TestConsoleUsersLifecycle(t *testing.T) {
 
 	// Create a viewer (role defaults to viewer when omitted).
 	w = env.do(t, http.MethodPost, "/api/console/users",
-		`{"username":"ops-viewer","password":"viewer-pass-123"}`)
+		`{"username":"ops-viewer","mode":"password","password":"Viewer-Pass-123"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("create viewer: got %d, body %s", w.Code, w.Body.String())
 	}
@@ -64,7 +64,7 @@ func TestConsoleUsersLifecycle(t *testing.T) {
 		t.Fatalf("default role must be viewer: %s", w.Body.String())
 	}
 	var row model.AdminUser
-	if err := db.DB.First(&row, created.ID).Error; err != nil {
+	if err := mysql.DB.First(&row, created.ID).Error; err != nil {
 		t.Fatalf("load created account: %v", err)
 	}
 	if !row.MustChangePassword {
@@ -73,18 +73,18 @@ func TestConsoleUsersLifecycle(t *testing.T) {
 
 	// Duplicate username -> 409.
 	if w := env.do(t, http.MethodPost, "/api/console/users",
-		`{"username":"ops-viewer","password":"viewer-pass-123"}`); w.Code != http.StatusConflict ||
-		w.Body.String() != `{"detail":"username already exists"}` {
+		`{"username":"ops-viewer","mode":"password","password":"Viewer-Pass-123"}`); w.Code != http.StatusConflict ||
+		w.Body.String() != `{"detail":"用户名已存在"}` {
 		t.Fatalf("duplicate username: got %d %s", w.Code, w.Body.String())
 	}
 
 	// Validation errors -> 400.
 	for _, body := range []string{
-		`{"username":"x","password":"viewer-pass-123"}`,                               // username too short
-		`{"username":"` + strings.Repeat("x", 65) + `","password":"viewer-pass-123"}`, // too long
-		`{"username":"ok-user","password":"short"}`,                                   // password too short
-		`{"username":"ok-user","password":"` + strings.Repeat("x", 129) + `"}`,        // too long
-		`{"username":"ok-user","password":"viewer-pass-123","role":"superuser"}`,
+		`{"username":"x","mode":"password","password":"Viewer-Pass-123"}`,                               // username too short
+		`{"username":"` + strings.Repeat("x", 65) + `","mode":"password","password":"Viewer-Pass-123"}`, // too long
+		`{"username":"ok-user","mode":"password","password":"short"}`,                                   // password too short
+		`{"username":"ok-user","mode":"password","password":"` + strings.Repeat("x", 129) + `"}`,        // too long
+		`{"username":"ok-user","mode":"password","password":"Viewer-Pass-123","role":"superuser"}`,
 		`{}`,
 	} {
 		if w := env.do(t, http.MethodPost, "/api/console/users", body); w.Code != http.StatusBadRequest {
@@ -93,15 +93,15 @@ func TestConsoleUsersLifecycle(t *testing.T) {
 	}
 
 	// The viewer can log in; resetting the password invalidates that session.
-	viewer := loginAs(t, env.engine, "ops-viewer", "viewer-pass-123")
+	viewer := loginAs(t, env.engine, "ops-viewer", "Viewer-Pass-123")
 	w = env.do(t, http.MethodPost, fmt.Sprintf("/api/console/users/%d/password", created.ID),
-		`{"password":"new-pass-456"}`)
+		`{"password":"New-Pass-456"}`)
 	if w.Code != http.StatusOK || w.Body.String() != `{"ok":true}` {
 		t.Fatalf("reset password: got %d %s", w.Code, w.Body.String())
 	}
 	// Reset forces a password change and drops every session of the account.
 	var reset model.AdminUser
-	if err := db.DB.First(&reset, created.ID).Error; err != nil {
+	if err := mysql.DB.First(&reset, created.ID).Error; err != nil {
 		t.Fatalf("load reset account: %v", err)
 	}
 	if !reset.MustChangePassword {
@@ -111,10 +111,10 @@ func TestConsoleUsersLifecycle(t *testing.T) {
 		t.Fatalf("old session must be invalidated by a password reset, got %d", w.Code)
 	}
 	// The new password works.
-	loginAs(t, env.engine, "ops-viewer", "new-pass-456")
+	loginAs(t, env.engine, "ops-viewer", "New-Pass-456")
 	// Unknown account -> 404.
 	if w := env.do(t, http.MethodPost, "/api/console/users/99999/password",
-		`{"password":"new-pass-456"}`); w.Code != http.StatusNotFound {
+		`{"password":"New-Pass-456"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("reset unknown account: got %d, want 404", w.Code)
 	}
 	if w := env.do(t, http.MethodPost, fmt.Sprintf("/api/console/users/%d/password", created.ID),
@@ -124,7 +124,7 @@ func TestConsoleUsersLifecycle(t *testing.T) {
 
 	// Self-deletion is refused.
 	if w := env.do(t, http.MethodDelete, fmt.Sprintf("/api/console/users/%d", adminID), ""); w.Code != http.StatusBadRequest ||
-		!strings.Contains(w.Body.String(), "cannot delete your own account") {
+		!strings.Contains(w.Body.String(), "不能删除自己的账户") {
 		t.Fatalf("delete self: got %d %s", w.Code, w.Body.String())
 	}
 
@@ -134,13 +134,13 @@ func TestConsoleUsersLifecycle(t *testing.T) {
 		t.Fatalf("delete viewer: got %d %s", w.Code, w.Body.String())
 	}
 	var n int64
-	if err := db.DB.Model(&model.AdminUser{}).Where("id = ?", created.ID).Count(&n).Error; err != nil {
+	if err := mysql.DB.Model(&model.AdminUser{}).Where("id = ?", created.ID).Count(&n).Error; err != nil {
 		t.Fatalf("count deleted account: %v", err)
 	}
 	if n != 0 {
 		t.Fatal("deleted console account must be gone")
 	}
-	if err := db.DB.Model(&model.AdminSession{}).Where("admin_user_id = ?", created.ID).Count(&n).Error; err != nil {
+	if err := mysql.DB.Model(&model.AdminSession{}).Where("admin_user_id = ?", created.ID).Count(&n).Error; err != nil {
 		t.Fatalf("count sessions: %v", err)
 	}
 	if n != 0 {
@@ -152,7 +152,7 @@ func TestConsoleUsersLifecycle(t *testing.T) {
 
 	// The ledger captured every mutation.
 	var audits []model.AdminAudit
-	if err := db.DB.Where("action IN ?", []string{"account_create", "account_password_reset", "account_delete"}).
+	if err := mysql.DB.Where("action IN ?", []string{"account_create", "account_password_reset", "account_delete"}).
 		Find(&audits).Error; err != nil {
 		t.Fatalf("query account audits: %v", err)
 	}
@@ -178,17 +178,19 @@ func TestConsoleUsersLifecycle(t *testing.T) {
 func TestConsoleUsersAdminOnly(t *testing.T) {
 	env := newPayTestEnv(t, payTestOptions{payDisabled: true})
 	if w := env.do(t, http.MethodPost, "/api/console/users",
-		`{"username":"plain-viewer","password":"viewer-pass-123","role":"viewer"}`); w.Code != http.StatusOK {
+		`{"username":"plain-viewer","mode":"password","password":"Viewer-Pass-123","role":"viewer"}`); w.Code != http.StatusOK {
 		t.Fatalf("seed viewer: got %d", w.Code)
 	}
-	viewer := loginAs(t, env.engine, "plain-viewer", "viewer-pass-123")
+	viewer := loginAs(t, env.engine, "plain-viewer", "Viewer-Pass-123")
 
 	for _, route := range []struct {
 		method, path, body string
 	}{
 		{http.MethodGet, "/api/console/users", ""},
-		{http.MethodPost, "/api/console/users", `{"username":"x2","password":"x2-pass-123"}`},
-		{http.MethodPost, "/api/console/users/1/password", `{"password":"x2-pass-123"}`},
+		{http.MethodPost, "/api/console/users", `{"username":"x2","mode":"password","password":"X2-Pass-123"}`},
+		{http.MethodPost, "/api/console/users/1/password", `{"password":"X2-Pass-123"}`},
+		{http.MethodPatch, "/api/console/users/1", `{"displayName":"x"}`},
+		{http.MethodPost, "/api/console/users/1/status", `{"status":"disabled"}`},
 		{http.MethodDelete, "/api/console/users/1", ""},
 	} {
 		if w := apiDo(env.engine, route.method, route.path, route.body, viewer); w.Code != http.StatusForbidden {

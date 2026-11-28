@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"app-admin/internal/config"
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 	"app-admin/internal/repo"
 	"app-admin/internal/router"
@@ -87,7 +87,7 @@ func getMe(e http.Handler, peer string, headers map[string]string, token string)
 func auditCount(t *testing.T, action string) int64 {
 	t.Helper()
 	var n int64
-	if err := db.DB.Model(&model.AdminAudit{}).Where("action = ?", action).Count(&n).Error; err != nil {
+	if err := mysql.DB.Model(&model.AdminAudit{}).Where("action = ?", action).Count(&n).Error; err != nil {
 		t.Fatalf("count %s audits: %v", action, err)
 	}
 	return n
@@ -96,7 +96,7 @@ func auditCount(t *testing.T, action string) int64 {
 func auditRows(t *testing.T, action string) []model.AdminAudit {
 	t.Helper()
 	var rows []model.AdminAudit
-	if err := db.DB.Where("action = ?", action).Find(&rows).Error; err != nil {
+	if err := mysql.DB.Where("action = ?", action).Find(&rows).Error; err != nil {
 		t.Fatalf("load %s audits: %v", action, err)
 	}
 	return rows

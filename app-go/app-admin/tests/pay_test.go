@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"app-admin/internal/config"
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 	"app-admin/internal/repo"
 	"app-admin/internal/router"
@@ -30,7 +30,7 @@ import (
 func TestHealthPayStatusMatrix(t *testing.T) {
 	// Main database unavailable -> 503 database unavailable (existing contract).
 	setupTestDBs(t)
-	db.DB = nil
+	mysql.DB = nil
 	if w := apiDo(router.New(&config.Config{}, router.Deps{}), http.MethodGet, "/health", "", nil); w.Code != http.StatusServiceUnavailable ||
 		w.Body.String() != `{"detail":"database unavailable"}` {
 		t.Fatalf("main db down: got %d %s", w.Code, w.Body.String())
@@ -38,7 +38,7 @@ func TestHealthPayStatusMatrix(t *testing.T) {
 
 	// pay_rdbms.url configured but the pay connection is not available -> 503.
 	setupTestDBs(t)
-	db.PayDB = nil
+	mysql.PayDB = nil
 	cfg := &config.Config{}
 	cfg.PayRDBMS.URL = "mysql+aiomysql://u:p@pay-mysql:3306/app_pay"
 	w := apiDo(router.New(cfg, router.Deps{}), http.MethodGet, "/health", "", nil)
@@ -66,7 +66,7 @@ func TestHealthPayStatusMatrix(t *testing.T) {
 
 	// Pay intentionally unconfigured -> 200 pay:"disabled" (not an outage).
 	setupTestDBs(t)
-	db.PayDB = nil // no second connection configured
+	mysql.PayDB = nil // no second connection configured
 	cfg = &config.Config{}
 	w = apiDo(router.New(cfg, router.Deps{}), http.MethodGet, "/health", "", nil)
 	decodeJSON(t, w.Body.String(), &health)
@@ -110,7 +110,7 @@ func TestPayOrdersListAndFilters(t *testing.T) {
 	seedPayOrder(t, "PO-C", 1002, "CREATED", "ALIPAY", 15800, now.Add(-1*time.Hour))
 	// Channel trade number on PO-C for the tradeNo filter / detail fallback.
 	trade := "TRADE-C"
-	if err := db.PayDB.Model(&model.PayOrder{}).Where("order_no = ?", "PO-C").
+	if err := mysql.PayDB.Model(&model.PayOrder{}).Where("order_no = ?", "PO-C").
 		Update("channel_trade_no", trade).Error; err != nil {
 		t.Fatalf("seed trade no: %v", err)
 	}
@@ -223,7 +223,7 @@ func TestPayOrderDetailAndCallbacks(t *testing.T) {
 	seedPayCallback(t, "PO-D", "VALID", "ACCEPTED")
 	seedPayCallback(t, "PO-D", "INVALID", "IGNORED")
 	trade := "TRADE-D"
-	if err := db.PayDB.Model(&model.PayOrder{}).Where("order_no = ?", "PO-D").
+	if err := mysql.PayDB.Model(&model.PayOrder{}).Where("order_no = ?", "PO-D").
 		Update("channel_trade_no", trade).Error; err != nil {
 		t.Fatalf("seed trade no: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestPayMembershipsEventsProducts(t *testing.T) {
 	now := time.Now()
 	lastOrder := "PO-X"
 	seedPayMembership(t, 3001, "VIP", now.Add(10*24*time.Hour), &lastOrder)
-	if err := db.PayDB.Create(&model.PayMembershipEvent{
+	if err := mysql.PayDB.Create(&model.PayMembershipEvent{
 		UID: 3001, Type: "ACTIVATE", Days: 30,
 		ExpireBefore: now, ExpireAfter: now.Add(10 * 24 * time.Hour), CreatedAt: now,
 	}).Error; err != nil {
@@ -305,7 +305,7 @@ func TestPayMembershipsEventsProducts(t *testing.T) {
 		{Code: "VIP_YEARLY", Title: "VIP 年卡", DurationDays: 365, PriceCents: 15800, Status: "ACTIVE", Sort: 2, CreatedAt: now, UpdatedAt: now},
 		{Code: "VIP_MONTHLY", Title: "VIP 月卡", DurationDays: 30, PriceCents: 1800, Status: "ACTIVE", Sort: 0, CreatedAt: now, UpdatedAt: now},
 	} {
-		if err := db.PayDB.Create(&p).Error; err != nil {
+		if err := mysql.PayDB.Create(&p).Error; err != nil {
 			t.Fatalf("seed product %d: %v", i, err)
 		}
 	}
@@ -473,7 +473,7 @@ func TestPayGrantCreatesMembershipAndAudits(t *testing.T) {
 
 	// admin_audit row (main DB).
 	var audits []model.AdminAudit
-	if err := db.DB.Where("action = ?", "pay_grant").Find(&audits).Error; err != nil {
+	if err := mysql.DB.Where("action = ?", "pay_grant").Find(&audits).Error; err != nil {
 		t.Fatalf("query admin_audit: %v", err)
 	}
 	if len(audits) != 1 || audits[0].AdminName != "admin" || audits[0].TargetType == nil ||
@@ -588,10 +588,10 @@ func TestPayGrantValidation(t *testing.T) {
 func TestPayGrantViewerForbidden(t *testing.T) {
 	env := newPayTestEnv(t, payTestOptions{})
 	if w := env.do(t, http.MethodPost, "/api/console/users",
-		`{"username":"pay-viewer","password":"viewer-pass-123","role":"viewer"}`); w.Code != http.StatusOK {
+		`{"username":"pay-viewer","mode":"password","password":"Viewer-Pass-123","role":"viewer"}`); w.Code != http.StatusOK {
 		t.Fatalf("seed viewer: got %d, body %s", w.Code, w.Body.String())
 	}
-	viewer := loginAs(t, env.engine, "pay-viewer", "viewer-pass-123")
+	viewer := loginAs(t, env.engine, "pay-viewer", "Viewer-Pass-123")
 
 	// Viewer CAN read the pay domain...
 	if w := apiDo(env.engine, http.MethodGet, "/api/pay/orders", "", viewer); w.Code != http.StatusOK {
@@ -688,7 +688,7 @@ func (u *refundUpstream) recorded() []recordedCall {
 
 func seedRefundApproval(t *testing.T, orderNo, status string) {
 	t.Helper()
-	if err := db.PayDB.Create(&model.PayRefundApproval{
+	if err := mysql.PayDB.Create(&model.PayRefundApproval{
 		OrderNo: orderNo, Maker: "ops-a", MakerReason: "客诉补偿",
 		Status: status, CreatedAt: time.Now(),
 	}).Error; err != nil {
@@ -806,7 +806,7 @@ func TestRefundReviewListAndDecisions(t *testing.T) {
 	var actions []string
 	{
 		var audits []model.AdminAudit
-		if err := db.DB.Where("target_type = ?", "pay_refund").Find(&audits).Error; err != nil {
+		if err := mysql.DB.Where("target_type = ?", "pay_refund").Find(&audits).Error; err != nil {
 			t.Fatalf("query refund audits: %v", err)
 		}
 		for _, a := range audits {
@@ -838,7 +838,7 @@ func TestRefundReviewUpstreamFailureMaps502(t *testing.T) {
 	}
 	// A failed decision must not write an audit row.
 	var n int64
-	if err := db.DB.Model(&model.AdminAudit{}).Where("target_type = ?", "pay_refund").Count(&n).Error; err != nil {
+	if err := mysql.DB.Model(&model.AdminAudit{}).Where("target_type = ?", "pay_refund").Count(&n).Error; err != nil {
 		t.Fatalf("count refund audits: %v", err)
 	}
 	if n != 0 {
@@ -850,10 +850,10 @@ func TestRefundReviewRejectsViewer(t *testing.T) {
 	up := newRefundUpstream(t, http.StatusOK, `{"ok":true}`)
 	env := newPayTestEnv(t, payTestOptions{opsBaseURL: up.server.URL, opsKey: "ops-key", refundEnabled: true})
 	if w := env.do(t, http.MethodPost, "/api/console/users",
-		`{"username":"refund-viewer","password":"viewer-pass-123","role":"viewer"}`); w.Code != http.StatusOK {
+		`{"username":"refund-viewer","mode":"password","password":"Viewer-Pass-123","role":"viewer"}`); w.Code != http.StatusOK {
 		t.Fatalf("seed viewer: got %d", w.Code)
 	}
-	viewer := loginAs(t, env.engine, "refund-viewer", "viewer-pass-123")
+	viewer := loginAs(t, env.engine, "refund-viewer", "Viewer-Pass-123")
 	if w := apiDo(env.engine, http.MethodGet, "/api/pay/refunds", "", viewer); w.Code != http.StatusForbidden {
 		t.Fatalf("viewer refund list: got %d, want 403", w.Code)
 	}

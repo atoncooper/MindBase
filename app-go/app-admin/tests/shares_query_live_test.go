@@ -13,7 +13,7 @@ import (
 	"os"
 	"testing"
 
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/repo"
 )
 
@@ -22,10 +22,10 @@ func TestLiveShareQueries(t *testing.T) {
 	if dsn == "" {
 		t.Skip("APPADMIN_TEST_DSN not set; skipping live MySQL integration test")
 	}
-	if err := db.Init(dsn, 4, 2, 60, false); err != nil {
-		t.Fatalf("db.Init: %v", err)
+	if err := mysql.Init(dsn, 4, 2, 60, false); err != nil {
+		t.Fatalf("mysql.Init: %v", err)
 	}
-	defer func() { _ = db.Close() }()
+	defer func() { _ = mysql.Close() }()
 
 	rows, total, err := repo.ListShares(repo.ShareFilters{Limit: 20, Offset: 0})
 	if err != nil {

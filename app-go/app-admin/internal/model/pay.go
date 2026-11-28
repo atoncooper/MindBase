@@ -1,10 +1,10 @@
 // Package model: pay-domain row mappings for the SECOND GORM connection
 // (app_pay on the app-pay-mysql instance) plus the console account tables.
 //
-// RED LINES (pinned by internal/db's guard test):
+// RED LINES (pinned by internal/infra/mysql's guard test):
 //   - pay_* tables are owned by app-pay (Java, Flyway migrations). They are
 //     plain row mappings here: NEVER AutoMigrate / ALTER them, never add them
-//     to db.Migrate. The only writes app-admin performs are the controlled
+//     to mysql.Migrate. The only writes app-admin performs are the controlled
 //     membership grant (pay_membership + pay_membership_event) documented in
 //     service.PayGrantService and the SKU catalog CRUD (pay_product) documented
 //     in service.PayProductService; everything else is read-only.

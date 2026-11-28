@@ -8,6 +8,11 @@
 
 ### Added
 
+- **app-admin 企业级管理员与展品 CMS（2026-11-28）**：
+  - 中间件下沉 `internal/infra/`：MySQL 客户端从 `internal/db` 迁移到 `internal/infra/mysql`（Redis/RabbitMQ 后续同样归入 infra；禁止 infra 反向依赖 service/router）。
+  - 管理员创建从“建账号”升级为企业标准流程：邀请激活（一次性 72h token）/直接初始密码、姓名/邮箱/部门/职位/备注、状态（active/invited/disabled）、密码策略（≥10 位且 3/4 字符类）、首登改密、登录失败 5 次锁定 15 分钟并支持解锁、重置密码/吊销所有会话、禁用/启用、编辑资料/角色、最后管理员与自我操作保护、全量 `account_*` 审计；新增公开激活页 `/activate?token=`。
+  - 首页「展品」介绍由管理台编辑并落库（`admin_showcase_item`，含眉标题/标题/描述/要点/视觉组件/CTA/排序/上下架），新增展品管理页（增删改、上下移排序、启用开关）；`GET /api/showcase/public` + APISIX `/showcase` 公开只读接口；前端首页从 API 加载、失败/为空回退静态文案。
+
 - **Token 统计侧边栏与用量历史（2026-11-28）**：`GET /quota/usage/history?days=14`（usage ledger 按日/模型/用途聚合，匿名与账本缺失降级为空）；聊天/账户页新增「用量统计」右侧抽屉，含 14 天输入/输出折线、模型环形图、用途条形图、窗口额度与 Coding Plan token 卡片（手写 SVG，无新图表依赖）。
 
 - **数学提示词 + Three.js 3D 图形产物（2026-11-28）**：新增 `render_three` 声明式 3D 规格（曲面 z=f(x,y)、参数曲线、空间曲线/点/向量场；服务端与前端双重校验，无任意 JS 执行），前端用 three.js + OrbitControls 渲染可旋转缩放的数学 3D 图形；新增数学专用与 Three.js 专用提示词（含 matplotlib 2D 绘图指引：沙箱预装包 + Agg + `/workspace/analysis/outputs` 输出 PNG）；聊天轨迹条优化（最多 12 个标记、隐藏滚动条、滚轮浏览、悬浮显示消息预览）。

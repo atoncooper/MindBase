@@ -5,10 +5,12 @@ import { refreshMe } from "./auth";
 import AdminLayout from "./components/AdminLayout";
 import RequireAuth from "./components/RequireAuth";
 import Accounts from "./pages/Accounts";
+import Activation from "./pages/Activation";
 import Audit from "./pages/Audit";
 import Login from "./pages/Login";
 import Sandbox from "./pages/Sandbox";
 import Shares from "./pages/Shares";
+import Showcase from "./pages/Showcase";
 import Users from "./pages/Users";
 import Grants from "./pages/pay/Grants";
 import PayEvents from "./pages/pay/Events";
@@ -36,6 +38,8 @@ export default function App() {
       <AuthGate />
       <Routes>
         <Route path="/login" element={<Login />} />
+        {/* 公开激活页：邀请链接落地页，不经过 AuthGuard */}
+        <Route path="/activate" element={<Activation />} />
         <Route
           path="/"
           element={
@@ -57,6 +61,8 @@ export default function App() {
           <Route path="pay/products" element={<PayProducts />} />
           <Route path="pay/grants" element={<Grants />} />
           <Route path="pay/refunds" element={<Refunds />} />
+          {/* 首页展品管理 */}
+          <Route path="showcase" element={<Showcase />} />
           {/* 统一控制台账户管理 */}
           <Route path="accounts" element={<Accounts />} />
           <Route path="audit" element={<Audit />} />

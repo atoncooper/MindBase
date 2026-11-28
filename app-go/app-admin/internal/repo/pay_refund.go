@@ -4,7 +4,7 @@
 package repo
 
 import (
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 )
 
@@ -19,7 +19,7 @@ type RefundApprovalFilter struct {
 // ListRefundApprovals returns one page of approvals, newest id first
 // （单量 = 运营人工处理量级，id 倒序足够；status 走索引过滤）。
 func ListRefundApprovals(f RefundApprovalFilter) ([]model.PayRefundApproval, int64, error) {
-	q := db.PayDB.Model(&model.PayRefundApproval{})
+	q := mysql.PayDB.Model(&model.PayRefundApproval{})
 	if f.Status != "" {
 		q = q.Where("status = ?", f.Status)
 	}

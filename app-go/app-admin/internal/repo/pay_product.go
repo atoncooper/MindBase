@@ -1,4 +1,4 @@
-// Package repo: pay_product access over the SECOND connection (db.PayDB,
+// Package repo: pay_product access over the SECOND connection (mysql.PayDB,
 // app_pay schema owned by app-pay).
 //
 // pay_product is the AUTHORITATIVE SKU catalog: app-pay seeds it once via a
@@ -12,7 +12,7 @@ import (
 	"errors"
 	"strings"
 
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 
 	"gorm.io/gorm"
@@ -21,7 +21,7 @@ import (
 // ListProducts returns the SKU catalog ordered for display (sort ASC, then id).
 func ListProducts() ([]model.PayProduct, error) {
 	var ps []model.PayProduct
-	err := db.PayDB.Order("sort ASC, id ASC").Find(&ps).Error
+	err := mysql.PayDB.Order("sort ASC, id ASC").Find(&ps).Error
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +31,7 @@ func ListProducts() ([]model.PayProduct, error) {
 // GetProductByID resolves one SKU by surrogate id (nil if absent).
 func GetProductByID(id int64) (*model.PayProduct, error) {
 	var p model.PayProduct
-	err := db.PayDB.Where("id = ?", id).First(&p).Error
+	err := mysql.PayDB.Where("id = ?", id).First(&p).Error
 	if isNotFound(err) {
 		return nil, nil
 	}
@@ -44,7 +44,7 @@ func GetProductByID(id int64) (*model.PayProduct, error) {
 // GetProductByCode resolves one SKU by its unique code (nil if absent).
 func GetProductByCode(code string) (*model.PayProduct, error) {
 	var p model.PayProduct
-	err := db.PayDB.Where("code = ?", code).First(&p).Error
+	err := mysql.PayDB.Where("code = ?", code).First(&p).Error
 	if isNotFound(err) {
 		return nil, nil
 	}
@@ -57,14 +57,14 @@ func GetProductByCode(code string) (*model.PayProduct, error) {
 // CreateProduct inserts one SKU row. The unique code constraint is the final
 // guard against a concurrent duplicate; IsDuplicateKey normalizes that error.
 func CreateProduct(p *model.PayProduct) error {
-	return db.PayDB.Create(p).Error
+	return mysql.PayDB.Create(p).Error
 }
 
 // UpdateProduct rewrites the editable columns of one SKU row. Code and
 // created_at are intentionally not part of the SET list (code is immutable).
 // A map is used so zero values (sort=0) are not skipped.
 func UpdateProduct(p *model.PayProduct) error {
-	return db.PayDB.Model(&model.PayProduct{}).Where("id = ?", p.ID).Updates(map[string]any{
+	return mysql.PayDB.Model(&model.PayProduct{}).Where("id = ?", p.ID).Updates(map[string]any{
 		"title":         p.Title,
 		"duration_days": p.DurationDays,
 		"price_cents":   p.PriceCents,
@@ -79,7 +79,7 @@ func UpdateProduct(p *model.PayProduct) error {
 // first: pay_order keeps sku_code as history, so a referenced row is disabled
 // instead of deleted).
 func DeleteProduct(id int64) (int64, error) {
-	res := db.PayDB.Delete(&model.PayProduct{}, id)
+	res := mysql.PayDB.Delete(&model.PayProduct{}, id)
 	return res.RowsAffected, res.Error
 }
 
@@ -87,14 +87,14 @@ func DeleteProduct(id int64) (int64, error) {
 // delete-safety probe; no dedicated index — admin-scale counts stay bounded).
 func CountOrdersBySkuCode(skuCode string) (int64, error) {
 	var n int64
-	err := db.PayDB.Model(&model.PayOrder{}).Where("sku_code = ?", skuCode).Count(&n).Error
+	err := mysql.PayDB.Model(&model.PayOrder{}).Where("sku_code = ?", skuCode).Count(&n).Error
 	return n, err
 }
 
 // CountProductsByStatus counts SKU rows in one status (last-active guard).
 func CountProductsByStatus(status string) (int64, error) {
 	var n int64
-	err := db.PayDB.Model(&model.PayProduct{}).Where("status = ?", status).Count(&n).Error
+	err := mysql.PayDB.Model(&model.PayProduct{}).Where("status = ?", status).Count(&n).Error
 	return n, err
 }
 

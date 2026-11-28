@@ -43,7 +43,7 @@ func sandboxTestEngine(t *testing.T, svc *service.SandboxService) *sandboxEnv {
 	if err := repo.EnsureSeedAdmin("admin", "app-admin"); err != nil {
 		t.Fatalf("seed admin: %v", err)
 	}
-	if _, err := repo.CreateAdminUser("viewer", "viewer-pass-123", repo.RoleViewer); err != nil {
+	if _, err := repo.CreateAdminUser("viewer", "Viewer-Pass-123", repo.RoleViewer); err != nil {
 		t.Fatalf("seed viewer: %v", err)
 	}
 	e := router.New(&config.Config{}, router.Deps{
@@ -54,7 +54,7 @@ func sandboxTestEngine(t *testing.T, svc *service.SandboxService) *sandboxEnv {
 	return &sandboxEnv{
 		engine: e,
 		admin:  loginAs(t, e, "admin", "app-admin"),
-		viewer: loginAs(t, e, "viewer", "viewer-pass-123"),
+		viewer: loginAs(t, e, "viewer", "Viewer-Pass-123"),
 	}
 }
 

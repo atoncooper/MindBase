@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 )
 
 // Cap for recursive folder traversal / enumerations (contract red line).
@@ -138,14 +138,14 @@ func ListShares(f ShareFilters) ([]ShareRow, int64, error) {
 	where, args := shareWhere(&f)
 
 	var total int64
-	if err := db.DB.Raw("SELECT COUNT(*) "+shareBaseSQL+where, args...).Scan(&total).Error; err != nil {
+	if err := mysql.DB.Raw("SELECT COUNT(*) "+shareBaseSQL+where, args...).Scan(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
 	rowsSQL := shareColumnsSQL + shareBaseSQL + where +
 		" ORDER BY s.id DESC LIMIT ? OFFSET ?"
 	args2 := append(append([]any{}, args...), f.Limit, f.Offset)
-	rows, err := db.DB.Raw(rowsSQL, args2...).Rows()
+	rows, err := mysql.DB.Raw(rowsSQL, args2...).Rows()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -154,7 +154,7 @@ func ListShares(f ShareFilters) ([]ShareRow, int64, error) {
 	var items []ShareRow
 	for rows.Next() {
 		var it ShareRow
-		if err := db.DB.ScanRows(rows, &it); err != nil {
+		if err := mysql.DB.ScanRows(rows, &it); err != nil {
 			return nil, 0, err
 		}
 		items = append(items, it)
@@ -165,7 +165,7 @@ func ListShares(f ShareFilters) ([]ShareRow, int64, error) {
 // GetShare fetches a single share row (nil when the id does not exist).
 func GetShare(id int64) (*ShareRow, error) {
 	var it ShareRow
-	err := db.DB.Raw(
+	err := mysql.DB.Raw(
 		shareColumnsSQL+shareBaseSQL+" WHERE s.id = ?", id).Scan(&it).Error
 	if err != nil {
 		return nil, err
@@ -208,14 +208,14 @@ func FolderAggregates(rootIDs []int64) (map[int64]struct{ Count, Size int64 }, e
 		"SELECT t.root_id, COUNT(*) AS cnt, COALESCE(SUM(cf.file_size), 0) AS size " +
 		"FROM cloud_files cf JOIN tree t ON cf.folder_id = t.id " +
 		"WHERE cf.deleted_at IS NULL GROUP BY t.root_id"
-	rows, err := db.DB.Raw(sql, pruned).Rows()
+	rows, err := mysql.DB.Raw(sql, pruned).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var r folderAggregateRow
-		if err := db.DB.ScanRows(rows, &r); err != nil {
+		if err := mysql.DB.ScanRows(rows, &r); err != nil {
 			return nil, err
 		}
 		out[r.RootID] = struct{ Count, Size int64 }{Count: min64(r.Cnt, FolderFileCap), Size: r.Size}
@@ -240,7 +240,7 @@ func FolderFiles(rootID int64) ([]FileMeta, bool, error) {
 		"FROM cloud_files cf JOIN tree t ON cf.folder_id = t.id " +
 		"WHERE cf.deleted_at IS NULL " +
 		"ORDER BY t.depth, cf.folder_id, cf.id LIMIT ?"
-	rows, err := db.DB.Raw(sql, rootID, FolderFileCap+1).Rows()
+	rows, err := mysql.DB.Raw(sql, rootID, FolderFileCap+1).Rows()
 	if err != nil {
 		return nil, false, err
 	}
@@ -249,7 +249,7 @@ func FolderFiles(rootID int64) ([]FileMeta, bool, error) {
 	var items []FileMeta
 	for rows.Next() {
 		var fm FileMeta
-		if err := db.DB.ScanRows(rows, &fm); err != nil {
+		if err := mysql.DB.ScanRows(rows, &fm); err != nil {
 			return nil, false, err
 		}
 		items = append(items, fm)
@@ -271,7 +271,7 @@ func FolderFiles(rootID int64) ([]FileMeta, bool, error) {
 // FileShareFile fetches the metadata of the single file behind a file share.
 func FileShareFile(fileID int64) (*FileMeta, error) {
 	var fm FileMeta
-	err := db.DB.Raw(
+	err := mysql.DB.Raw(
 		"SELECT id, original_name AS name, file_size AS size, mime_type AS mime_type, '' AS path "+
 			"FROM cloud_files WHERE id = ? AND deleted_at IS NULL",
 		fileID).Scan(&fm).Error

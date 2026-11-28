@@ -1,4 +1,5 @@
-// Package db initializes app-admin's TWO GORM MySQL connections:
+// Package mysql is app-admin's MySQL middleware package: it initializes the
+// TWO GORM MySQL connections and owns the schema of the admin plane's tables.
 //
 //   - DB    — the SHARED bilirag database (app-user / app-cloud schema);
 //   - PayDB — the app_pay database on app-pay-mysql (Java-owned schema), used
@@ -6,26 +7,37 @@
 //     pay_rdbms.url is unset or unreachable, main() leaves PayDB nil and every
 //     /api/pay/** route answers 503 while the rest of the console keeps working.
 //
-// Migration policy: create the three admin_* OWN tables if they do not exist;
-// never touch anything else. cloud_shares / cloud_files / cloud_folders /
-// users / rbac_* tables are owned by app-cloud / app-user (live data), and the
-// pay_* tables are owned by app-pay (Flyway) — this service must NEVER
-// AutoMigrate or ALTER either of them (guard test pins schemaDDL).
+// Infra layout (docs/app-admin.md): middleware clients live under
+// internal/infra/<middleware> — mysql today; a future redis / rabbitmq client
+// would join this directory as internal/infra/redis / internal/infra/rabbitmq.
+// Infra depends only on leaf packages (model / logger) and must NEVER import
+// the service or router packages (dependency direction is
+// router -> service -> repo -> infra, never the reverse).
+//
+// Migration policy: create the five admin_* OWN tables if they do not exist;
+// then run an ADDITIVE AutoMigrate on the three extended models (admin_user,
+// admin_invite, admin_showcase_item) so columns introduced after the initial
+// release are added in place; then seed the default showcase rows when the
+// table is empty. NEVER touch anything else: cloud_shares / cloud_files /
+// cloud_folders / users / rbac_* tables are owned by app-cloud / app-user (live
+// data), and the pay_* tables are owned by app-pay (Flyway) — this service must
+// NEVER AutoMigrate or ALTER either of them (the guard test pins schemaDDL).
 // The only write onto shared tables is the four moderation columns on
-// cloud_shares via UPDATE; the only pay-domain writes are the
-// controlled membership grant (pay_membership + pay_membership_event).
-package db
+// cloud_shares via UPDATE; the only pay-domain writes are the controlled
+// membership grant (pay_membership + pay_membership_event).
+package mysql
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"app-admin/internal/logger"
+	"app-admin/internal/model"
 
-	"gorm.io/driver/mysql"
+	gormmysql "gorm.io/driver/mysql"
 	"gorm.io/gorm"
-	"os"
 )
 
 var (
@@ -73,7 +85,7 @@ func PayInit(dsn string, maxOpen, maxIdle, maxLife int, debug bool) error {
 // open is the shared GORM MySQL opener used by both connections.
 func open(dsn string, maxOpen, maxIdle, maxLife int, debug bool) (*gorm.DB, error) {
 	gormDSN := toGormDSN(dsn)
-	d, err := gorm.Open(mysql.Open(gormDSN), &gorm.Config{Logger: logger.NewGORMLogger(debug)})
+	d, err := gorm.Open(gormmysql.Open(gormDSN), &gorm.Config{Logger: logger.NewGORMLogger(debug)})
 	if err != nil {
 		return nil, fmt.Errorf("open mysql: %w", err)
 	}
@@ -134,17 +146,28 @@ func pingDB(d *gorm.DB) error {
 	return nil
 }
 
-// Migrate creates ONLY the admin-owned tables, CREATE TABLE IF NOT EXISTS,
-// then adds the columns introduced after the initial release to those same
-// tables. NEVER add an AutoMigrate here: GORM would silently ALTER the shared
-// schema. The pay_* tables are deliberately absent too — they belong to app-pay.
+// Migrate creates ONLY the admin-owned tables (CREATE TABLE IF NOT EXISTS),
+// runs an ADDITIVE AutoMigrate on the admin-owned models so post-release
+// columns are added to pre-existing tables, upgrades admin_session in place,
+// and seeds the default showcase rows when that table is empty. NEVER add a
+// shared / pay_* model here: GORM would silently ALTER a live schema that this
+// service does not own.
 func Migrate() error {
 	for _, ddl := range schemaDDL() {
 		if err := DB.Exec(ddl).Error; err != nil {
 			return fmt.Errorf("exec ddl: %w", err)
 		}
 	}
-	return ensureSessionColumns()
+	// Additive only: GORM compares the live columns/indexes against these model
+	// tags and adds what is missing. Shared bilirag tables and the app_pay
+	// schema are deliberately absent.
+	if err := DB.AutoMigrate(&model.AdminUser{}, &model.AdminInvite{}, &model.ShowcaseItem{}); err != nil {
+		return fmt.Errorf("auto migrate admin tables: %w", err)
+	}
+	if err := ensureSessionColumns(); err != nil {
+		return err
+	}
+	return seedShowcaseIfEmpty()
 }
 
 // ensureSessionColumns brings a pre-existing admin_session table up to date.
@@ -197,7 +220,7 @@ func sessionColumnExists(column string) (bool, error) {
 func schemaDDL() []string {
 	return []string{
 		`create table if not exists admin_user (
-			id                   int auto_increment primary key,
+			id                   bigint auto_increment primary key,
 			username             varchar(64)  not null,
 			password_hash        varchar(100) not null,
 			role                 varchar(20)  not null default 'viewer',
@@ -205,7 +228,20 @@ func schemaDDL() []string {
 			last_login_at        datetime     null,
 			created_at           datetime     null,
 			updated_at           datetime     null,
-			constraint uq_admin_user_username unique (username)
+			display_name         varchar(64)  not null default '',
+			email                varchar(255) null,
+			phone                varchar(32)  not null default '',
+			department           varchar(64)  not null default '',
+			title                varchar(64)  not null default '',
+			status               varchar(16)  not null default 'active',
+			password_updated_at  datetime     null,
+			failed_logins        int          not null default 0,
+			locked_until         datetime     null,
+			created_by           varchar(64)  not null default '',
+			last_login_ip        varchar(64)  not null default '',
+			remark               varchar(255) not null default '',
+			constraint uq_admin_user_username unique (username),
+			constraint uq_admin_user_email unique (email)
 		)`,
 		`create table if not exists admin_session (
 			session_token varchar(128) not null primary key,
@@ -229,7 +265,72 @@ func schemaDDL() []string {
 			index ix_admin_audit_time (created_at),
 			index ix_admin_audit_admin (admin_name, id)
 		)`,
+		`create table if not exists admin_invite (
+			id            bigint auto_increment primary key,
+			admin_user_id bigint       not null,
+			token_hash    char(64)     not null,
+			email         varchar(255) not null default '',
+			role          varchar(20)  not null default 'viewer',
+			expires_at    datetime     not null,
+			used_at       datetime     null,
+			created_by    varchar(64)  not null default '',
+			created_at    datetime     null,
+			constraint uq_admin_invite_token unique (token_hash),
+			index ix_admin_invite_user (admin_user_id)
+		)`,
+		"create table if not exists admin_showcase_item (" +
+			"id            bigint auto_increment primary key," +
+			"`key`         varchar(64)  not null," +
+			"eyebrow       varchar(64)  not null default ''," +
+			"title         varchar(255) not null," +
+			"description   varchar(1000) not null default ''," +
+			"bullets_json  text         null," +
+			"visual_key    varchar(32)  not null default 'chat'," +
+			"cta_label     varchar(64)  not null default ''," +
+			"cta_href      varchar(255) not null default ''," +
+			"tone          varchar(8)   not null default 'light'," +
+			"flip          tinyint(1)   not null default 0," +
+			"sort_order    int          not null default 0," +
+			"enabled       tinyint(1)   not null default 1," +
+			"created_at    datetime     null," +
+			"updated_at    datetime     null," +
+			"constraint uq_admin_showcase_key unique (`key`)," +
+			"index ix_admin_showcase_sort (sort_order)" +
+			")",
 	}
+}
+
+// seedShowcaseIfEmpty inserts the six default landing sections when the table
+// has no rows. Idempotent: an existing catalog (even a partially edited one) is
+// never overwritten.
+func seedShowcaseIfEmpty() error {
+	var n int64
+	if err := DB.Model(&model.ShowcaseItem{}).Count(&n).Error; err != nil {
+		return fmt.Errorf("count showcase items: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	return SeedShowcaseDefaults()
+}
+
+// SeedShowcaseDefaults inserts the six default landing sections when — and only
+// when — the table is empty. Exported so the black-box tests can exercise the
+// idempotent seed against SQLite without running MySQL DDL.
+func SeedShowcaseDefaults() error {
+	var n int64
+	if err := DB.Model(&model.ShowcaseItem{}).Count(&n).Error; err != nil {
+		return fmt.Errorf("count showcase items: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	now := time.Now()
+	items := model.DefaultShowcaseItems(now)
+	if len(items) == 0 {
+		return nil
+	}
+	return DB.Create(&items).Error
 }
 
 // toGormDSN converts mysql+aiomysql://user:pass@host:port/db

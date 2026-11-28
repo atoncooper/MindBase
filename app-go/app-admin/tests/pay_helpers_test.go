@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"app-admin/internal/config"
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 	"app-admin/internal/payops"
 	"app-admin/internal/repo"
@@ -99,7 +99,7 @@ func seedPayOrder(t *testing.T, orderNo string, uid int64, status, channel strin
 		CreatedAt:    createdAt,
 		UpdatedAt:    createdAt,
 	}
-	if err := db.PayDB.Create(o).Error; err != nil {
+	if err := mysql.PayDB.Create(o).Error; err != nil {
 		t.Fatalf("seed order: %v", err)
 	}
 	return o
@@ -116,7 +116,7 @@ func seedPayCallback(t *testing.T, orderNo, sig, handle string) {
 		HandleResult:    handle,
 		CreatedAt:       time.Now(),
 	}
-	if err := db.PayDB.Create(cb).Error; err != nil {
+	if err := mysql.PayDB.Create(cb).Error; err != nil {
 		t.Fatalf("seed callback: %v", err)
 	}
 }
@@ -124,7 +124,7 @@ func seedPayCallback(t *testing.T, orderNo, sig, handle string) {
 func seedPayMembership(t *testing.T, uid int64, tier string, expire time.Time, lastOrder *string) {
 	t.Helper()
 	now := time.Now()
-	if err := db.PayDB.Create(&model.PayMembership{
+	if err := mysql.PayDB.Create(&model.PayMembership{
 		UID: uid, Tier: tier, ExpireAt: expire, LastOrderNo: lastOrder,
 		CreatedAt: now, UpdatedAt: now,
 	}).Error; err != nil {

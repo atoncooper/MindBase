@@ -6,10 +6,12 @@ package tests
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
-	"app-admin/internal/db"
+	"app-admin/internal/dto"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 	"app-admin/internal/repo"
 	"app-admin/internal/service"
@@ -20,7 +22,7 @@ import (
 
 func setupConsoleTestDB(t *testing.T) {
 	t.Helper()
-	prev := db.DB
+	prev := mysql.DB
 	gdb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -30,11 +32,12 @@ func setupConsoleTestDB(t *testing.T) {
 		t.Fatalf("sqlite handle: %v", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := gdb.AutoMigrate(&model.AdminUser{}, &model.AdminSession{}, &model.AdminAudit{}); err != nil {
+	if err := gdb.AutoMigrate(&model.AdminUser{}, &model.AdminSession{}, &model.AdminAudit{},
+		&model.AdminInvite{}, &model.ShowcaseItem{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	db.DB = gdb
-	t.Cleanup(func() { db.DB = prev })
+	mysql.DB = gdb
+	t.Cleanup(func() { mysql.DB = prev })
 }
 
 func seedConsoleUser(t *testing.T, username, password, role string) *model.AdminUser {
@@ -83,8 +86,11 @@ func TestConsoleCreateAndResetRules(t *testing.T) {
 	svc := service.NewConsoleUserService()
 	seedConsoleUser(t, "admin", "admin-pass-123", repo.RoleAdmin)
 
-	// Default role is viewer; must_change_password is forced.
-	created, err := svc.Create("root-admin", "ops-user", "ops-pass-123", "")
+	// Default role is viewer; must_change_password is forced. mode=password
+	// keeps the account active (invite mode is covered by the HTTP suite).
+	created, err := svc.Create("root-admin", dto.ConsoleUserCreateRequest{
+		Username: "ops-user", Mode: "password", Password: "Ops-Pass-123",
+	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -97,25 +103,31 @@ func TestConsoleCreateAndResetRules(t *testing.T) {
 	}
 
 	// Duplicate username -> repo.ErrUserExists.
-	if _, err := svc.Create("root-admin", "ops-user", "ops-pass-123", ""); !errors.Is(err, repo.ErrUserExists) {
+	if _, err := svc.Create("root-admin", dto.ConsoleUserCreateRequest{
+		Username: "ops-user", Mode: "password", Password: "Ops-Pass-123",
+	}); !errors.Is(err, repo.ErrUserExists) {
 		t.Fatalf("duplicate create: got %v, want ErrUserExists", err)
 	}
 
-	// Validation windows (contract: username 2..64, password 8..128).
+	// Validation windows (contract: username 2..64; password policy 10..72
+	// bytes / >=3 classes / different from the username).
 	cases := []struct {
-		name, username, password, role string
-		want                           error
+		name string
+		req  dto.ConsoleUserCreateRequest
+		want error
 	}{
-		{"short username", "x", "ops-pass-123", "", service.ErrConsoleInvalidUsername},
-		{"blank username", "   ", "ops-pass-123", "", service.ErrConsoleInvalidUsername},
-		{"short password", "ok-name", "short", "", service.ErrConsoleInvalidPassword},
-		{"long password", "ok-name", "0123456789" + "0123456789" + "0123456789" + "0123456789" +
-			"0123456789" + "0123456789" + "0123456789" + "0123456789" + "0123456789" +
-			"0123456789" + "0123456789" + "0123456789" + "0123456789", "", service.ErrConsoleInvalidPassword},
-		{"bad role", "ok-name", "ops-pass-123", "superuser", service.ErrConsoleInvalidRole},
+		{"short username", dto.ConsoleUserCreateRequest{Username: "x", Mode: "password", Password: "Ops-Pass-123"}, service.ErrConsoleInvalidUsername},
+		{"blank username", dto.ConsoleUserCreateRequest{Username: "   ", Mode: "password", Password: "Ops-Pass-123"}, service.ErrConsoleInvalidUsername},
+		{"short password", dto.ConsoleUserCreateRequest{Username: "ok-name", Mode: "password", Password: "short"}, service.ErrPasswordLength},
+		{"long password", dto.ConsoleUserCreateRequest{Username: "ok-name", Mode: "password", Password: strings.Repeat("Aa1!", 20)}, service.ErrPasswordLength},
+		{"weak classes", dto.ConsoleUserCreateRequest{Username: "ok-name", Mode: "password", Password: "alllowercase"}, service.ErrPasswordClasses},
+		{"same as username", dto.ConsoleUserCreateRequest{Username: "same-name-user", Mode: "password", Password: "Same-Name-User"}, service.ErrPasswordSameAsUser},
+		{"bad role", dto.ConsoleUserCreateRequest{Username: "ok-name", Mode: "password", Password: "Ops-Pass-123", Role: "superuser"}, service.ErrConsoleInvalidRole},
+		{"bad mode", dto.ConsoleUserCreateRequest{Username: "ok-name", Mode: "sms", Password: "Ops-Pass-123"}, service.ErrConsoleInvalidMode},
+		{"missing password", dto.ConsoleUserCreateRequest{Username: "ok-name", Mode: "password"}, service.ErrConsolePasswordRequired},
 	}
 	for _, tc := range cases {
-		if _, err := svc.Create("root-admin", tc.username, tc.password, tc.role); !errors.Is(err, tc.want) {
+		if _, err := svc.Create("root-admin", tc.req); !errors.Is(err, tc.want) {
 			t.Fatalf("%s: got %v, want %v", tc.name, err, tc.want)
 		}
 	}
@@ -124,7 +136,7 @@ func TestConsoleCreateAndResetRules(t *testing.T) {
 	if err := repo.CreateSession("tok-1", created.ID, "127.0.0.1", "ua", "", time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
-	if err := svc.ResetPassword("root-admin", created.ID, "brand-new-pass"); err != nil {
+	if err := svc.ResetPassword("root-admin", created.ID, "Brand-New-Pass-9"); err != nil {
 		t.Fatalf("reset password: %v", err)
 	}
 	row, _ = repo.GetUserByID(created.ID)
@@ -135,11 +147,14 @@ func TestConsoleCreateAndResetRules(t *testing.T) {
 		t.Fatal("reset must invalidate existing sessions")
 	}
 	// Unknown account -> ErrUserNotFound.
-	if err := svc.ResetPassword("root-admin", 424242, "brand-new-pass"); !errors.Is(err, repo.ErrUserNotFound) {
+	if err := svc.ResetPassword("root-admin", 424242, "Brand-New-Pass-9"); !errors.Is(err, repo.ErrUserNotFound) {
 		t.Fatalf("reset unknown: got %v, want ErrUserNotFound", err)
 	}
 	// Weak reset password rejected before touching the row.
-	if err := svc.ResetPassword("root-admin", created.ID, "short"); !errors.Is(err, service.ErrConsoleInvalidPassword) {
-		t.Fatalf("weak reset: got %v, want service.ErrConsoleInvalidPassword", err)
+	if err := svc.ResetPassword("root-admin", created.ID, "short"); !errors.Is(err, service.ErrPasswordLength) {
+		t.Fatalf("weak reset: got %v, want service.ErrPasswordLength", err)
+	}
+	if err := svc.ResetPassword("root-admin", created.ID, "alllowercase"); !errors.Is(err, service.ErrPasswordClasses) {
+		t.Fatalf("class-less reset: got %v, want service.ErrPasswordClasses", err)
 	}
 }
