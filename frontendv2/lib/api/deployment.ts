@@ -17,6 +17,22 @@
 import { API_PREFIX } from "./prefix";
 
 const ROUTE_URL = "/api/share-base";
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+/**
+ * Local dev page (e.g. http://localhost:3000) must talk to the local nginx edge,
+ * not to SHARE_DOMAIN/public IP. Otherwise a local page can end up sending API
+ * calls to the public deployment (and fail on CORS/certificates). Returns the
+ * local gateway origin for non-default ports; null means "same-origin already".
+ */
+export function localGatewayOrigin(): string | null {
+  if (typeof window === "undefined") return null;
+  const host = window.location.hostname;
+  if (!LOCAL_HOSTS.has(host)) return null;
+  const port = window.location.port;
+  if (port === "" || port === "80" || port === "443") return null;
+  return (window.location.protocol === "https:" ? "https://" : "http://") + host;
+}
 const CACHE_KEY = "mb.deployment.base.v1";
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 2500;
@@ -111,6 +127,8 @@ export async function resolveShareBase(): Promise<string> {
  */
 export async function resolveApiBase(fallback: string): Promise<string> {
     if (typeof window === "undefined") return fallback;
+    const local = localGatewayOrigin();
+    if (local) return local;
     let candidates: string[] = [];
     try {
         candidates = (await fetchRoute()).candidates;

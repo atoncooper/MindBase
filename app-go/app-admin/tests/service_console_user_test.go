@@ -33,7 +33,7 @@ func setupConsoleTestDB(t *testing.T) {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	if err := gdb.AutoMigrate(&model.AdminUser{}, &model.AdminSession{}, &model.AdminAudit{},
-		&model.AdminInvite{}, &model.ShowcaseItem{}); err != nil {
+		&model.AdminInvite{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	mysql.DB = gdb

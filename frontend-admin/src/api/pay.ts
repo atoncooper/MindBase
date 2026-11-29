@@ -72,6 +72,12 @@ export interface PayProductItem {
   id: number;
   code: string;
   title: string;
+  /** 商品介绍（DB 权威，用户端会员页套餐卡渲染；≤500 字）。 */
+  description: string;
+  /** 亮点/卖点（后端存 JSON 文本，接口返回已解析数组；≤6 条）。 */
+  highlights: string[];
+  /** 可选角标（如「最划算」），显示在套餐标题旁。 */
+  badge: string;
   durationDays: number;
   priceCents: number;
   tier: ProductTier;
@@ -85,6 +91,12 @@ export interface PayProductItem {
 export interface PayProductWrite {
   code: string;
   title: string;
+  /** 商品介绍（≤500 字；PUT 传空字符串即清空） */
+  description: string;
+  /** 亮点/卖点（≤6 条、每条 1..120 字；PUT 传 [] 即清空） */
+  highlights: string[];
+  /** 可选角标（≤32 字；PUT 传空字符串即清空） */
+  badge: string;
   durationDays: number;
   priceCents: number;
   tier: ProductTier;

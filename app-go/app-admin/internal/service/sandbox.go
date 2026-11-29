@@ -35,6 +35,8 @@ const (
 	AuditSandboxPackageRollback = "sandbox.package.rollback"
 	AuditSandboxWorkspacePurge  = "sandbox.storage.workspace.purge"
 	AuditSandboxArtifactPurge   = "sandbox.storage.artifact.purge"
+	// Ops terminal: one shell command executed inside a live lease.
+	AuditSandboxConsoleExec = "sandbox.console.exec"
 )
 
 // Ledger target_type values for sandbox writes.
@@ -117,6 +119,36 @@ func (s *SandboxService) ReleaseLease(ctx context.Context, adminName, id, reason
 	}
 	if err := s.record(adminName, AuditSandboxLeaseRelease, sandboxTargetLease, id,
 		fmt.Sprintf("lease_id=%s result=ok reason=%s", id, reasonOrNone(reason))); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// ── ops terminal (运维终端) ─────────────────────────────────────────
+
+// ConsoleTargets returns the control plane's connectable live leases (active
+// state + persisted runtime sandbox id). Pure pass-through: the control plane
+// owns the filter and limit semantics.
+func (s *SandboxService) ConsoleTargets(ctx context.Context) (json.RawMessage, error) {
+	return s.client.ConsoleTargets(ctx)
+}
+
+// ConsoleExec runs one shell command inside a live sandbox and audits the
+// operator action after the control plane confirms it. stdout/stderr stay out of
+// the ledger; only the (truncated) command, the target lease and the timeout are
+// recorded — the upstream sandbox_audit carries the exit code too.
+func (s *SandboxService) ConsoleExec(ctx context.Context, adminName, leaseID, command, cwd string, timeoutSeconds int) (json.RawMessage, error) {
+	body, err := s.client.ConsoleExec(ctx, leaseID, command, cwd, timeoutSeconds)
+	if err != nil {
+		return nil, err
+	}
+	timeoutText := "default"
+	if timeoutSeconds > 0 {
+		timeoutText = strconv.Itoa(timeoutSeconds) + "s"
+	}
+	if err := s.record(adminName, AuditSandboxConsoleExec, sandboxTargetLease, leaseID,
+		fmt.Sprintf("lease_id=%s timeout=%s cmd=%s", leaseID, timeoutText,
+			truncateRunes(strings.TrimSpace(command), 300))); err != nil {
 		return nil, err
 	}
 	return body, nil

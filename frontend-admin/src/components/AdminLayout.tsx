@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Dropdown, Layout, Menu, Tag } from "antd";
 import type { MenuProps } from "antd";
 import {
-  AppstoreOutlined,
   AuditOutlined,
   CloudServerOutlined,
   DownOutlined,
@@ -36,7 +35,6 @@ function selectedKeyFor(pathname: string): string {
     "/shares",
     "/users",
     "/sandbox",
-    "/showcase",
     "/pay/orders",
     "/pay/memberships",
     "/pay/events",
@@ -108,7 +106,6 @@ export default function AdminLayout() {
     { key: "/shares", icon: <ShareAltOutlined />, label: "分享审核" },
     { key: "/users", icon: <TeamOutlined />, label: "用户" },
     { key: "/sandbox", icon: <CloudServerOutlined />, label: "沙箱" },
-    { key: "/showcase", icon: <AppstoreOutlined />, label: "展品管理" },
     {
       key: PAY_MENU_KEY,
       icon: <PayCircleOutlined />,

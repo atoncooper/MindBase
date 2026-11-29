@@ -127,7 +127,7 @@ cd app-go/app-admin && go test ./...   # gofmt / vet / build 同 CI（.github/wo
 main.go / default.yaml / Dockerfile   # 入口 + 嵌入配置 + 多阶段构建（distroless）
 internal/config     YAML + APPADMIN__ env + godotenv + Validate + Normalize*（可选平面半配置清理）
 internal/dto        纯 JSON 响应 DTO（契约形状，无依赖；service 组装 / router 序列化）
-internal/infra/mysql 中间件层：主库 GORM MySQL + 可选 PayDB 第二连接（PayInit/PayPing/PayAvailable）+ 仅自有五表 Migrate（含 additive AutoMigrate + 展品 seed）；不得 import service/router
+internal/infra/mysql 中间件层：主库 GORM MySQL + 可选 PayDB 第二连接（PayInit/PayPing/PayAvailable）+ 仅自有四表 Migrate（含 additive AutoMigrate）；不得 import service/router
 internal/logger     slog + Gin 访问日志/恢复 + lumberjack 文件 sink
 internal/model      自有表 + 共享表只读映射（绝不迁移）+ pay_* 只读映射
 internal/repo       查询（users/shares/audit/会话/支付域）+ 受控写（审核列 / 账户）

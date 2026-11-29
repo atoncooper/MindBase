@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	settingsdto "app-user/internal/dto/settings"
 	settingsmodel "app-user/internal/model/settings"
@@ -80,7 +81,7 @@ func (s *CodingPlanService) modelsForRow(
 		return nil, fmt.Errorf("%w: %v", ErrCodingPlanDecryptFailed, err)
 	}
 	base := s.effectiveBaseURL(row.Provider, row.Protocol, row.BaseURL)
-	_, models, detail, modelsErr := s.probeModels(
+	modelsStatus, models, detail, modelsErr := s.probeModels(
 		ctx,
 		row.Provider,
 		row.Protocol,
@@ -89,7 +90,13 @@ func (s *CodingPlanService) modelsForRow(
 		fmt.Sprintf("coding-plan-models-%d", row.ID),
 	)
 	if modelsErr != nil {
-		return nil, fmt.Errorf("%w: %s", ErrCodingPlanModelsFailed, detail)
+		reason := strings.TrimSpace(detail)
+		if reason == "" {
+			reason = modelsErr.Error()
+		}
+		slog.Warn("[CODING_PLAN] models probe failed",
+			"plan_id", row.ID, "provider", row.Provider, "status", modelsStatus, "err", modelsErr, "detail", detail)
+		return nil, fmt.Errorf("%w: %s", ErrCodingPlanModelsFailed, reason)
 	}
 	s.storeModels(ctx, row.ID, models)
 	return models, nil

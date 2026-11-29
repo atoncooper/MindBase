@@ -13,6 +13,9 @@ func registerAdmin(e *gin.Engine, d Deps) {
 	g.POST("/executions/:id/cancel", func(c *gin.Context) { adminCancelExecution(c, d) })
 	g.GET("/leases", func(c *gin.Context) { adminLeases(c, d) })
 	g.DELETE("/leases/:id", func(c *gin.Context) { adminReleaseLease(c, d) })
+	// Admin ops terminal: connectable live leases + one shell command per call.
+	g.GET("/console/targets", func(c *gin.Context) { adminConsoleTargets(c, d) })
+	g.POST("/console/exec", func(c *gin.Context) { adminConsoleExec(c, d) })
 	g.GET("/quota", func(c *gin.Context) { adminQuota(c, d) })
 	g.GET("/audit", func(c *gin.Context) { adminAudit(c, d) })
 	g.GET("/config", func(c *gin.Context) { adminConfig(c, d) })

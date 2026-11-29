@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"app-sandbox/internal/config"
+	"app-sandbox/internal/model"
 	"app-sandbox/internal/repo"
 	"app-sandbox/internal/runtime"
 )
@@ -129,5 +130,35 @@ func TestLeaseManagerReleaseCancelsInFlightExecutions(t *testing.T) {
 	terminal := env.waitTerminal(t, 9, exec.ID)
 	if terminal.Status != "canceled" {
 		t.Fatalf("execution status = %s, want canceled", terminal.Status)
+	}
+}
+
+func TestLeaseManagerEvictsOldestIdleWhenQuotaFull(t *testing.T) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+		cfg.Lease.MaxPerUID = 1
+		cfg.Lease.KeepIdle = true
+		cfg.Quota.Enabled = false
+	})
+	ctx := context.Background()
+	first, err := env.leases.Acquire(ctx, LeaseRequest{UID: 71, ProjectID: "p1", Purpose: "chat"})
+	if err != nil {
+		t.Fatalf("first acquire: %v", err)
+	}
+	second, err := env.leases.Acquire(ctx, LeaseRequest{UID: 71, ProjectID: "p2", Purpose: "chat"})
+	if err != nil {
+		t.Fatalf("second acquire should evict idle and succeed: %v", err)
+	}
+	if first.ID == second.ID {
+		t.Fatal("second acquire must create a new lease for a different project")
+	}
+	old, err := env.store.GetLease(ctx, first.ID)
+	if err != nil {
+		t.Fatalf("get evicted lease: %v", err)
+	}
+	if old.State != model.LeaseStateTerminated {
+		t.Fatalf("evicted lease state = %s, want terminated", old.State)
+	}
+	if creates, _, _ := env.rt.Calls(); creates != 2 {
+		t.Fatalf("runtime creates = %d, want 2", creates)
 	}
 }

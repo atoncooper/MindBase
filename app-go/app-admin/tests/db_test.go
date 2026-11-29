@@ -1,7 +1,7 @@
 // Guard test (migrated from the former inline internal/db package, now
 // internal/infra/mysql): Migrate must
-// ONLY create the five admin-owned tables (admin_user / admin_session /
-// admin_audit / admin_invite / admin_showcase_item). The shared bilirag
+// ONLY create the four admin-owned tables (admin_user / admin_session /
+// admin_audit / admin_invite). The shared bilirag
 // tables (cloud_*, users, rbac_*) belong to app-cloud / app-user — if this test
 // ever fails, a shared-table DDL leaked into the admin plane and a live schema
 // is at risk of drift (red line).
@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"app-admin/internal/infra/mysql"
-	"app-admin/internal/model"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -20,15 +19,14 @@ import (
 
 func TestSchemaDDLOnlyContainsOwnTables(t *testing.T) {
 	ddl := mysql.SchemaDDL()
-	if len(ddl) != 5 {
-		t.Fatalf("Migrate must create exactly the 5 admin tables, got %d statements", len(ddl))
+	if len(ddl) != 4 {
+		t.Fatalf("Migrate must create exactly the 4 admin tables, got %d statements", len(ddl))
 	}
 	allowed := map[string]bool{
-		"admin_user":          false,
-		"admin_session":       false,
-		"admin_audit":         false,
-		"admin_invite":        false,
-		"admin_showcase_item": false,
+		"admin_user":    false,
+		"admin_session": false,
+		"admin_audit":   false,
+		"admin_invite":  false,
 	}
 	for _, s := range ddl {
 		low := strings.ToLower(s)
@@ -70,7 +68,7 @@ func TestSchemaDDLOnlyContainsOwnTables(t *testing.T) {
 	}
 	// admin_user must declare the enterprise lifecycle columns; admin_invite the
 	// digest/expiry columns the activation flow depends on.
-	userDDL, inviteDDL, showcaseDDL := "", "", ""
+	userDDL, inviteDDL := "", ""
 	for _, s := range ddl {
 		low := strings.ToLower(s)
 		switch {
@@ -78,8 +76,6 @@ func TestSchemaDDLOnlyContainsOwnTables(t *testing.T) {
 			userDDL = low
 		case strings.Contains(low, "exists admin_invite "):
 			inviteDDL = low
-		case strings.Contains(low, "exists admin_showcase_item "):
-			showcaseDDL = low
 		}
 	}
 	for _, column := range []string{
@@ -94,11 +90,6 @@ func TestSchemaDDLOnlyContainsOwnTables(t *testing.T) {
 	for _, column := range []string{"token_hash", "char(64)", "expires_at", "used_at", "admin_user_id"} {
 		if !strings.Contains(inviteDDL, column) {
 			t.Fatalf("admin_invite DDL must declare %s: %s", column, inviteDDL)
-		}
-	}
-	for _, column := range []string{"eyebrow", "bullets_json", "visual_key", "cta_label", "sort_order", "enabled"} {
-		if !strings.Contains(showcaseDDL, column) {
-			t.Fatalf("admin_showcase_item DDL must declare %s: %s", column, showcaseDDL)
 		}
 	}
 	for _, forbidden := range []string{
@@ -215,65 +206,5 @@ func TestPayConnectionAvailability(t *testing.T) {
 	}
 	if err := mysql.PayClose(); err != nil {
 		t.Fatalf("PayClose on an uninitialized connection must be a no-op: %v", err)
-	}
-}
-
-// The landing showcase is seeded on migration: six default sections matching the
-// current landing copy, and the seed is idempotent (never overwrites edits).
-func TestSeedShowcaseDefaults(t *testing.T) {
-	prev := mysql.DB
-	gdb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	sqlDB, err := gdb.DB()
-	if err != nil {
-		t.Fatalf("sqlite handle: %v", err)
-	}
-	sqlDB.SetMaxOpenConns(1)
-	if err := gdb.AutoMigrate(&model.ShowcaseItem{}); err != nil {
-		t.Fatalf("migrate showcase: %v", err)
-	}
-	mysql.DB = gdb
-	t.Cleanup(func() { mysql.DB = prev })
-
-	if err := mysql.SeedShowcaseDefaults(); err != nil {
-		t.Fatalf("seed showcase defaults: %v", err)
-	}
-	// Second call must be a no-op.
-	if err := mysql.SeedShowcaseDefaults(); err != nil {
-		t.Fatalf("seed idempotency: %v", err)
-	}
-
-	var items []model.ShowcaseItem
-	if err := gdb.Order("sort_order ASC, id ASC").Find(&items).Error; err != nil {
-		t.Fatalf("load seeded showcase: %v", err)
-	}
-	if len(items) != 6 {
-		t.Fatalf("expected 6 seeded showcase sections, got %d", len(items))
-	}
-	wantKeys := []string{"chat", "pipeline", "organize", "review", "cloud", "graph"}
-	wantVisual := []string{"chat", "pipeline", "mindmap", "quiz", "cloud", "graph"}
-	wantHref := []string{"/chat", "/favorites", "/notes", "/quiz", "/cloud-drive", "/graph"}
-	for i, item := range items {
-		if item.Key != wantKeys[i] || item.VisualKey != wantVisual[i] || item.CTAHref != wantHref[i] {
-			t.Fatalf("seeded item %d mismatch: %+v", i, item)
-		}
-		if !item.Enabled {
-			t.Fatalf("seeded item %s must be enabled", item.Key)
-		}
-		if item.SortOrder != i+1 {
-			t.Fatalf("seeded item %s sortOrder = %d, want %d", item.Key, item.SortOrder, i+1)
-		}
-		wantTone, wantFlip := "light", false
-		if i%2 == 1 {
-			wantTone, wantFlip = "gray", true
-		}
-		if item.Tone != wantTone || item.Flip != wantFlip {
-			t.Fatalf("seeded item %s tone/flip = %s/%v, want %s/%v", item.Key, item.Tone, item.Flip, wantTone, wantFlip)
-		}
-		if item.BulletsJSON == "" || item.Title == "" {
-			t.Fatalf("seeded item %s missing copy: %+v", item.Key, item)
-		}
 	}
 }

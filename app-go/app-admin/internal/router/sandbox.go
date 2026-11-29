@@ -59,6 +59,11 @@ func (r *Router) registerSandboxRoutes(api *gin.RouterGroup) {
 	read.GET("/storage/artifacts", r.apiSandboxStorageArtifacts)
 
 	write := api.Group("/sandbox", requireAdmin())
+	// Ops terminal (运维终端): both the target list and command execution are
+	// admin-only — a viewer must get 403 before any upstream call, because
+	// running shell commands is the most sensitive sandbox operation.
+	write.GET("/console/targets", r.apiSandboxConsoleTargets)
+	write.POST("/console/exec", r.apiSandboxConsoleExec)
 	write.POST("/executions/:id/cancel", r.apiSandboxCancelExecution)
 	write.POST("/leases/:id/release", r.apiSandboxReleaseLease)
 	write.POST("/packages/resolve", r.apiSandboxResolvePackages)
@@ -150,6 +155,66 @@ func (r *Router) apiSandboxAudit(c *gin.Context) {
 func (r *Router) apiSandboxConfig(c *gin.Context) {
 	body, err := r.sandbox.RuntimeConfig(c.Request.Context())
 	respondSandbox(c, body, err, "sandbox runtime config")
+}
+
+// ── ops terminal (运维终端) ─────────────────────────────────────────
+
+// apiSandboxConsoleTargets — GET /api/sandbox/console/targets (admin): active
+// leases that have a runtime sandbox id (the connectable list).
+func (r *Router) apiSandboxConsoleTargets(c *gin.Context) {
+	body, err := r.sandbox.ConsoleTargets(c.Request.Context())
+	respondSandbox(c, body, err, "sandbox console targets")
+}
+
+// sandboxConsoleExecRequest is the ops-terminal command body. Commands may
+// contain any shell metacharacters/newlines (that is the point) — only the
+// length window is validated here; app-sandbox stays the authority.
+type sandboxConsoleExecRequest struct {
+	LeaseID string `json:"lease_id"`
+	Command string `json:"command"`
+	// Cwd is the terminal's virtual prompt directory (absolute; upstream
+	// defaults to /workspace when empty).
+	Cwd            string `json:"cwd"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+}
+
+// apiSandboxConsoleExec — POST /api/sandbox/console/exec (admin): run one shell
+// command in a live sandbox and audit the operator action. Upstream 4xx
+// {detail} is echoed verbatim (404 unknown lease / 409 not connectable / 400
+// validation); a runtime failure is already mapped to 502 by the upstream.
+func (r *Router) apiSandboxConsoleExec(c *gin.Context) {
+	var req sandboxConsoleExecRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "请求体必须是 JSON（lease_id / command 必填）")
+		return
+	}
+	leaseID := strings.TrimSpace(req.LeaseID)
+	if leaseID == "" || len(leaseID) > 64 {
+		detail(c, http.StatusBadRequest, "lease_id 必填且不超过 64 字符")
+		return
+	}
+	command := strings.TrimSpace(req.Command)
+	if command == "" {
+		detail(c, http.StatusBadRequest, "command 不能为空")
+		return
+	}
+	if len(command) > 8192 {
+		detail(c, http.StatusBadRequest, "command 不能超过 8192 字节")
+		return
+	}
+	cwd := strings.TrimSpace(req.Cwd)
+	if cwd != "" && (!strings.HasPrefix(cwd, "/") || len(cwd) > 512 || strings.ContainsAny(cwd, "\r\n\x00")) {
+		detail(c, http.StatusBadRequest, "cwd 必须是以 / 开头的绝对路径（≤512 字符）")
+		return
+	}
+	// 0 = upstream default (15s); the explicit window is 1..30s.
+	if req.TimeoutSeconds < 0 || req.TimeoutSeconds > 30 {
+		detail(c, http.StatusBadRequest, "timeout_seconds 必须是 1..30 的整数")
+		return
+	}
+	admin, _ := identityOf(c)
+	body, err := r.sandbox.ConsoleExec(c.Request.Context(), admin.Username, leaseID, command, cwd, req.TimeoutSeconds)
+	respondSandbox(c, body, err, "sandbox console exec")
 }
 
 // ── package layer (依赖管理) ─────────────────────────────────────────

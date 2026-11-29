@@ -12,6 +12,7 @@ import type { SearchScope } from "../../context/types.js";
 import type { AgentInvokeInput } from "../types.js";
 import { config } from "../../config/index.js";
 import { today } from "../../utils/datetime.js";
+import { isMathIntent, isThreeDIntent } from "./math-intent.js";
 
 /** Scope description for the prompt's "current state" section. */
 function buildScopeLine(scope: SearchScope): string {
@@ -129,11 +130,13 @@ export function createMainAgent(
         KG_SEARCH_SECTION: includeKgTool ? KG_SEARCH_SECTION : "",
         SKILLS_SECTION: skillsSection,
       });
-      // Math / 3D visualization playbooks live in prompts/render/*.md and are
-      // appended here so they are active for every main-agent turn (the roster
-      // prompt above stays short and tool-focused).
-      const renderGuides = `${prompts.render("render/math", {})}\n\n${prompts.render("render/threejs", {})}`;
-      const withRenderGuides = `${base}\n\n${renderGuides}`;
+      // Dedicated playbooks are injected only when the turn needs them: the math
+      // prompt is comprehensive and would dilute non-math chats; the 3D prompt is
+      // only relevant for spatial/three.js questions. Roster prompt stays short.
+      const mathGuide = isMathIntent(input.query) ? prompts.render("render/math", {}) : "";
+      const threeDGuide = isThreeDIntent(input.query) ? prompts.render("render/threejs", {}) : "";
+      const renderGuides = [mathGuide, threeDGuide].filter(Boolean).join("\n\n");
+      const withRenderGuides = renderGuides ? `${base}\n\n${renderGuides}` : base;
       const mcpSection =
         mcpCatalog && input.uid !== undefined
           ? await mcpCatalog(input.uid).catch(() => "")

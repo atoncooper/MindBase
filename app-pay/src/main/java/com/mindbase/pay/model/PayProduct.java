@@ -23,6 +23,15 @@ public class PayProduct {
 
     private String title;
 
+    /** Membership product introduction copy (authoritative: edited in app-admin, rendered on /membership). */
+    private String description = "";
+
+    /** Selling points as a JSON array of strings (e.g. ["每月 10× Credits", "优先排队"]); invalid JSON degrades to an empty list on read. */
+    private String highlights = "[]";
+
+    /** Optional short marketing badge shown next to the title (e.g. 最划算); empty = none. */
+    private String badge = "";
+
     private int durationDays;
 
     private long priceCents;

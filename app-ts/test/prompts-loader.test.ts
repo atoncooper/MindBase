@@ -68,8 +68,12 @@ describe("PromptRegistry", () => {
     // render guides are static templates (no placeholders) and cover their key rules
     expect(r.render("render/math", {})).toContain("matplotlib");
     expect(r.render("render/math", {})).toContain("/workspace/analysis/outputs");
+    expect(r.render("render/math", {})).toContain("[[artifact:");
     expect(r.render("render/threejs", {})).toContain("render_three");
     expect(r.render("render/threejs", {})).toContain("代码");
+    expect(r.render("render/threejs", {})).toContain("[[artifact:");
+    expect(r.render("render/threejs", {})).toContain("axisLabels");
+    expect(r.render("render/threejs", {})).toContain("caption");
     // agents/main placeholders match what the agent factory provides
     const rendered = r.render("agents/main", {
       TODAY: "2026-10-03",

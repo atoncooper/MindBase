@@ -219,6 +219,10 @@ func respondError(c *gin.Context, err error) {
 		c.JSON(http.StatusServiceUnavailable, dto.QueueErrorResponse{Detail: "沙箱执行队列已满，请稍后重试", Kind: "sandbox_queue"})
 	case errors.Is(err, service.ErrQueueTimeout):
 		c.JSON(http.StatusTooManyRequests, dto.QueueErrorResponse{Detail: "沙箱执行排队超时，请稍后重试", Kind: "sandbox_queue"})
+	case errors.Is(err, service.ErrConflict):
+		apiErr(c, http.StatusConflict, "资源当前状态不允许该操作")
+	case errors.Is(err, service.ErrRuntimeUnavailable):
+		apiErr(c, http.StatusBadGateway, "沙箱运行时不可用")
 	case errors.Is(err, service.ErrWorkspaceBusy):
 		apiErr(c, http.StatusConflict, "工作区正在被租约或执行占用，无法清理")
 	case errors.Is(err, service.ErrStorageDisabled):

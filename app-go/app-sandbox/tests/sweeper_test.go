@@ -183,3 +183,43 @@ func TestSweeperFailsOrphanWhenNotDryRun(t *testing.T) {
 		t.Fatalf("orphan lease state = %s, want failed", got.State)
 	}
 }
+
+func TestSweeperKeepsIdleSandboxAlive(t *testing.T) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+		cfg.Lease.KeepIdle = true
+	})
+	ctx := context.Background()
+	now := time.Now()
+	sandbox, err := env.rt.Create(ctx, runtime.CreateSpec{})
+	if err != nil {
+		t.Fatalf("create sandbox: %v", err)
+	}
+	lease := &model.SandboxLease{
+		ID: uuid.NewString(), UID: 33, Purpose: "chat", Runtime: "fake", RuntimeID: sandbox.ID,
+		SpecHash: "spec", State: model.LeaseStateIdle,
+		CreatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(-time.Minute), LastUsedAt: now.Add(-time.Hour),
+	}
+	if err := env.store.CreateLease(ctx, lease); err != nil {
+		t.Fatalf("create lease: %v", err)
+	}
+	report, err := env.sweeper.SweepOnce(ctx)
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if report.ExpiredLeases != 0 {
+		t.Fatalf("expired leases = %d, want 0 with idle keep-alive", report.ExpiredLeases)
+	}
+	got, err := env.store.GetLease(ctx, lease.ID)
+	if err != nil {
+		t.Fatalf("get lease: %v", err)
+	}
+	if got.State != model.LeaseStateIdle {
+		t.Fatalf("lease state = %s, want idle (kept alive)", got.State)
+	}
+	if !got.ExpiresAt.After(now) {
+		t.Fatalf("lease expires_at = %v, want extended into the future", got.ExpiresAt)
+	}
+	if _, _, deletes := env.rt.Calls(); deletes != 0 {
+		t.Fatalf("runtime deletes = %d, want 0 (idle sandbox preserved)", deletes)
+	}
+}

@@ -13,7 +13,7 @@ import {
   Table,
   Tag,
 } from "antd";
-import { PlusOutlined, ReloadOutlined } from "@ant-design/icons";
+import { MinusCircleOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import { ApiError } from "../../api/client";
 import { payApi } from "../../api/pay";
@@ -54,6 +54,9 @@ const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_]{0,49}$/;
 interface ProductFormValues {
   code: string;
   title: string;
+  description: string;
+  highlights: string[];
+  badge: string;
   durationDays: number;
   /** 表单按元录入，提交前换算为整数分 */
   priceYuan: number;
@@ -62,11 +65,19 @@ interface ProductFormValues {
   sort: number;
 }
 
-/** 后端写模型：priceCents 整数分、code 更新时不可改。 */
+/** 按 Unicode 码点计长（与后端 Go 的 rune 校验语义一致）。 */
+function runeLength(value: string): number {
+  return Array.from(value).length;
+}
+
+/** 后端写模型：priceCents 整数分、code 更新时不可改；介绍字段为全量替换（空值即清空）。 */
 function toWrite(values: ProductFormValues, status: ProductStatus): PayProductWrite {
   return {
     code: values.code.trim(),
     title: values.title.trim(),
+    description: (values.description ?? "").trim(),
+    highlights: (values.highlights ?? []).map((h) => h.trim()),
+    badge: (values.badge ?? "").trim(),
     durationDays: values.durationDays,
     priceCents: Math.round(values.priceYuan * 100),
     tier: values.tier,
@@ -80,6 +91,9 @@ function toFormValues(item: PayProductItem): ProductFormValues {
   return {
     code: item.code,
     title: item.title,
+    description: item.description ?? "",
+    highlights: item.highlights ?? [],
+    badge: item.badge ?? "",
     durationDays: item.durationDays,
     priceYuan: item.priceCents / 100,
     tier: item.tier,
@@ -132,6 +146,9 @@ export default function PayProducts() {
     form.setFieldsValue({
       code: "",
       title: "",
+      description: "",
+      highlights: [],
+      badge: "",
       durationDays: 30,
       priceYuan: 18,
       tier: "VIP",
@@ -226,7 +243,37 @@ export default function PayProducts() {
       width: 180,
       render: (v: string) => <code>{v}</code>,
     },
-    { title: "名称", dataIndex: "title", width: 220 },
+    { title: "名称", dataIndex: "title", width: 200 },
+    {
+      title: "介绍",
+      key: "intro",
+      width: 280,
+      render: (_, record) => (
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 6 }}>
+          {record.badge ? (
+            <Tag color="gold" style={{ marginInlineEnd: 0, flex: "none" }}>
+              {record.badge}
+            </Tag>
+          ) : null}
+          <span
+            title={record.description || undefined}
+            style={
+              record.description
+                ? {
+                    color: "#5a5a5f",
+                    overflow: "hidden",
+                    display: "-webkit-box",
+                    WebkitLineClamp: 2,
+                    WebkitBoxOrient: "vertical",
+                  }
+                : { color: "#bbb" }
+            }
+          >
+            {record.description || "—"}
+          </span>
+        </div>
+      ),
+    },
     {
       title: "档位",
       dataIndex: "tier",
@@ -309,10 +356,10 @@ export default function PayProducts() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="商品目录为权威表：此处的增删改直接写入 app_pay.pay_product，app-pay 下单在 5 秒缓存 TTL 内生效。"
+        message="商品目录为权威表：此处的增删改直接写入 app_pay.pay_product，app-pay 下单与会员页在 5 秒缓存 TTL 内生效。"
         description={
           isAdmin
-            ? "删除时若有历史订单引用该编码，则保留记录并自动下架；目录中必须至少保留一个在售商品。"
+            ? "商品介绍 / 亮点 / 角标是用户端会员页套餐卡的展示内容（DB 权威，与首页等其它页面文案无关）。删除时若有历史订单引用该编码，则保留记录并自动下架；目录中必须至少保留一个在售商品。"
             : "当前为只读角色（viewer），可查看目录；增删改需管理员（admin）。"
         }
       />
@@ -342,7 +389,7 @@ export default function PayProducts() {
         columns={columns}
         dataSource={items}
         loading={loading}
-        scroll={{ x: 1200 }}
+        scroll={{ x: 1500 }}
         locale={{ emptyText: "暂无商品" }}
         pagination={false}
       />
@@ -356,13 +403,16 @@ export default function PayProducts() {
         okText={editing ? "保存" : "创建"}
         cancelText="取消"
         destroyOnClose
-        width={560}
+        width={640}
       >
         <Form<ProductFormValues>
           form={form}
           layout="vertical"
           onFinish={(values) => void onFinish(values)}
           initialValues={{
+            description: "",
+            highlights: [],
+            badge: "",
             durationDays: 30,
             priceYuan: 18,
             tier: "VIP",
@@ -410,6 +460,100 @@ export default function PayProducts() {
             ]}
           >
             <Input placeholder="如 VIP 月卡" maxLength={100} />
+          </Form.Item>
+          <Form.Item
+            label="商品介绍"
+            name="description"
+            tooltip="展示在用户端会员页套餐卡上的介绍文案（DB 权威，≤500 字）"
+            rules={[
+              {
+                validator: (_: unknown, value: string | undefined) => {
+                  if (runeLength(value ?? "") > 500) {
+                    return Promise.reject(new Error("商品介绍不能超过 500 字"));
+                  }
+                  return Promise.resolve();
+                },
+              },
+            ]}
+          >
+            <Input.TextArea
+              rows={3}
+              maxLength={500}
+              showCount
+              placeholder="如：解锁全部会员专属能力，AI 额度与权益立即生效（选填）"
+            />
+          </Form.Item>
+          <Form.Item
+            label="角标"
+            name="badge"
+            tooltip="可选；显示在套餐标题旁的短角标，如「最划算」"
+            rules={[
+              {
+                validator: (_: unknown, value: string | undefined) => {
+                  if (runeLength((value ?? "").trim()) > 32) {
+                    return Promise.reject(new Error("角标不能超过 32 字"));
+                  }
+                  return Promise.resolve();
+                },
+              },
+            ]}
+          >
+            <Input placeholder="如：最划算（选填，≤32 字）" maxLength={32} allowClear />
+          </Form.Item>
+          <Form.Item
+            label="亮点 / 卖点"
+            tooltip="最多 6 条、每条 1..120 字；用户端套餐卡价格下方最多展示 3 条"
+          >
+            <Form.List name="highlights">
+              {(fields, { add, remove }) => (
+                <>
+                  {fields.map(({ key, name, ...restField }) => (
+                    <Space
+                      key={key}
+                      align="baseline"
+                      style={{ display: "flex", marginBottom: 8 }}
+                    >
+                      <Form.Item
+                        {...restField}
+                        name={name}
+                        style={{ flex: 1, marginBottom: 0 }}
+                        rules={[
+                          { required: true, message: "亮点内容必填" },
+                          {
+                            validator: (_: unknown, value: string | undefined) => {
+                              const v = (value ?? "").trim();
+                              if (!v) return Promise.reject(new Error("亮点内容必填"));
+                              if (runeLength(v) > 120) {
+                                return Promise.reject(new Error("单条亮点不能超过 120 字"));
+                              }
+                              return Promise.resolve();
+                            },
+                          },
+                        ]}
+                      >
+                        <Input maxLength={120} placeholder="如：每月 10× Credits 抵扣" />
+                      </Form.Item>
+                      <Button
+                        type="text"
+                        danger
+                        icon={<MinusCircleOutlined />}
+                        aria-label="删除亮点"
+                        onClick={() => remove(name)}
+                      />
+                    </Space>
+                  ))}
+                  <Button
+                    type="dashed"
+                    block
+                    icon={<PlusOutlined />}
+                    disabled={fields.length >= 6}
+                    onClick={() => add("")}
+                  >
+                    {fields.length >= 6 ? "最多 6 条亮点" : "添加亮点"}
+                  </Button>
+                </>
+              )}
+            </Form.List>
           </Form.Item>
           <Space size={16} style={{ display: "flex" }}>
             <Form.Item

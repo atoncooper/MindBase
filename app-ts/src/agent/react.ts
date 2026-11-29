@@ -246,6 +246,7 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
         ...toModelHistory(history),
         { role: "user", content: userContent } as ModelMessage,
       ];
+      const stepLimit = opts.maxSteps ?? maxStepsFor(opts.name);
       const result = streamText({
         model,
         system,
@@ -271,7 +272,7 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
         ...(input.signal ? { abortSignal: input.signal } : {}),
         ...aiTelemetry(`agent.${opts.name}`),
         // structured interaction ends the turn normally (round-based ask_user)
-        stopWhen: [stepCountIs(opts.maxSteps ?? maxStepsFor(opts.name)), stopOnToolCall("ask_user")],
+        stopWhen: [stepCountIs(stepLimit), stopOnToolCall("ask_user")],
         onError: ({ error }) => {
           // a cancellation is expected: don't log it as a stream failure
           if (input.signal?.aborted) return;
@@ -503,7 +504,13 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
     } else if (!aborted && !fullText.trim() && collector.interactions.length === 0 && collector.artifacts.length === 0) {
       // loop ended without an answer (max steps reached / model produced nothing) —
       // an empty assistant bubble is worse than an explicit failure
-      yield { type: "error", message: "模型未返回有效内容（可能已达最大工具步数），请重试或换个问法" };
+      yield {
+        type: "error",
+        message:
+          "模型未返回有效内容（本轮最多 " +
+          (opts.maxSteps ?? maxStepsFor(opts.name)) +
+          " 个工具步数，可能已用尽）；请拆分问题、缩小检索范围后重试。若工具报缺依赖/命令失败，按提示修正后重试。",
+      };
     }
     // Include delegated sub-agent usage: the outer streamText usage only covers the
     // main agent, while billing/quota must account for the whole turn.

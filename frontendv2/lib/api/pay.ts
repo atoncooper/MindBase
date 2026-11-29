@@ -34,6 +34,12 @@ export interface PayProduct {
     durationDays: number;
     priceCents: number;      // long 分 - never a float
     status: string;
+    /** 商品介绍（DB 权威：pay_product.description，管理台编辑；可为空/缺省） */
+    description?: string;
+    /** 亮点/卖点（后端已把 pay_product.highlights 的 JSON 文本解析为字符串数组） */
+    highlights?: string[];
+    /** 可选角标（如「最划算」），显示在套餐标题旁 */
+    badge?: string;
 }
 
 export interface PayParams {

@@ -359,9 +359,11 @@ tools:
   breakerCooldownMs: 30000
 
 agent:
-  maxSteps: 10
-  # 按 agent 覆盖 ReAct 步数（未列出的用 maxSteps）；对齐桌面端：note 5 / code 4 /
-  # quiz 12 / board 6。学术能力已并入 main agent，不再有 academic 子 agent。
+  # 主 agent 的最大工具步数：长任务/多轮检索允许跑到 500 步，避免复杂问题
+  # 在 10 步就被截断；token/时长由 turnTimeoutMs、工具重复调用限制与额度共同兜底。
+  maxSteps: 500
+  # 按 agent 覆盖 ReAct 步数（未列出的用 maxSteps）；子 agent 保持专用的小上限：
+  # note 5 / code 4 / quiz 12 / board 6。学术能力已并入 main agent，不再有 academic 子 agent。
   maxStepsByAgent:
     note: 5
     code: 4

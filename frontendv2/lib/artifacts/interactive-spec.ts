@@ -200,6 +200,10 @@ export interface ThreeSpec {
   camera?: ThreeCameraSpec;
   axes?: boolean;
   grid?: boolean;
+  /** 坐标轴含义（渲染在轴末端与图下）。 */
+  axisLabels?: { x?: string; y?: string; z?: string };
+  /** 图注：坐标范围、图元含义与结论。 */
+  caption?: string;
   meshes: ThreeMeshSpec[];
 }
 
@@ -412,6 +416,14 @@ export function isThreeSpec(value: unknown): value is ThreeSpec {
   if (!optionalString(spec.subtitle)) return false;
   if (spec.axes !== undefined && typeof spec.axes !== "boolean") return false;
   if (spec.grid !== undefined && typeof spec.grid !== "boolean") return false;
+  if (spec.caption !== undefined && (typeof spec.caption !== "string" || spec.caption.length > 200)) return false;
+  if (spec.axisLabels !== undefined) {
+    if (!record(spec.axisLabels)) return false;
+    for (const key of ["x", "y", "z"] as const) {
+      const value = spec.axisLabels[key];
+      if (value !== undefined && (typeof value !== "string" || value.length > 40)) return false;
+    }
+  }
   if (spec.camera !== undefined) {
     if (!record(spec.camera) || !isVec3(spec.camera.position)) return false;
     if (spec.camera.target !== undefined && !isVec3(spec.camera.target)) return false;

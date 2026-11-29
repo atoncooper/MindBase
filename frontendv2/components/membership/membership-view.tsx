@@ -509,6 +509,10 @@ function PlanCards({
                     const sameTier = rank === currentRank;
                     const higherTier = rank > currentRank;
                     const payableCents = quote ? quote.amountCents : p.priceCents;
+                    // DB 角标优先（管理台可配「最划算」等）；未配置时保留按价格自动计算的最划算角标。
+                    const badge = (p.badge ?? "").trim() || (best ? "最划算" : "");
+                    const highlights = (p.highlights ?? []).filter((h) => h.trim() !== "").slice(0, 3);
+                    const description = (p.description ?? "").trim();
                     return (
                         <button
                             key={p.code}
@@ -526,12 +530,12 @@ function PlanCards({
                                 CARD_SHADOW
                             )}
                         >
-                            {best && (
+                            {badge && (
                                 <span className="absolute -top-2.5 left-4 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] font-medium text-amber-300">
-                                    最划算
+                                    {badge}
                                 </span>
                             )}
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2">
                                 <p className={cn("text-[13px]", blocked ? "text-tertiary" : "text-secondary")}>{p.title}</p>
                                 {blocked || quote ? (
                                     <span className={cn("rounded-full px-1.5 py-0.5 text-[10px]",
@@ -548,6 +552,11 @@ function PlanCards({
                                     </span>
                                 ) : null}
                             </div>
+                            {description && (
+                                <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-tertiary">
+                                    {description}
+                                </p>
+                            )}
                             <p className="mt-1.5 text-[24px] font-semibold tracking-tight text-foreground">
                                 <span className="text-[14px] font-normal text-secondary">¥</span>
                                 {formatYuan(payableCents)}
@@ -559,6 +568,16 @@ function PlanCards({
                                         : `补差价升级 · 剩余时长直接升档（原价 ¥${formatYuan(p.priceCents)}）`
                                     : `${p.durationDays} 天 · 折合 ¥${formatYuan(monthly(p))}/月`}
                             </p>
+                            {highlights.length > 0 && (
+                                <ul className="mt-2 space-y-1">
+                                    {highlights.map((h) => (
+                                        <li key={h} className="flex items-start gap-1.5 text-[11px] leading-snug text-secondary">
+                                            <span className="mt-[5px] h-1 w-1 shrink-0 rounded-full bg-amber-400" />
+                                            <span className="line-clamp-1">{h}</span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
                             {on && (
                                 <span className="absolute bottom-4 right-4 grid h-5 w-5 place-items-center rounded-full bg-amber-400 text-zinc-900">
                                     <Check className="h-3 w-3" strokeWidth={3} />
@@ -680,6 +699,11 @@ function PayDialog({
                         <span className="text-secondary">商品</span>
                         <span className="font-medium text-foreground">{product.title}</span>
                     </div>
+                    {product.description ? (
+                        <p className="mt-2 line-clamp-2 text-[11px] leading-relaxed text-tertiary">
+                            {product.description}
+                        </p>
+                    ) : null}
                     <div className="mt-2 flex items-center justify-between">
                         <span className="text-secondary">金额</span>
                         <span className="text-[18px] font-semibold text-foreground">

@@ -62,10 +62,14 @@ func CreateProduct(p *model.PayProduct) error {
 
 // UpdateProduct rewrites the editable columns of one SKU row. Code and
 // created_at are intentionally not part of the SET list (code is immutable).
-// A map is used so zero values (sort=0) are not skipped.
+// A map is used so zero values (sort=0, empty description badge, "[]"
+// highlights) are written instead of skipped — clearing intro fields must work.
 func UpdateProduct(p *model.PayProduct) error {
 	return mysql.PayDB.Model(&model.PayProduct{}).Where("id = ?", p.ID).Updates(map[string]any{
 		"title":         p.Title,
+		"description":   p.Description,
+		"highlights":    p.Highlights,
+		"badge":         p.Badge,
 		"duration_days": p.DurationDays,
 		"price_cents":   p.PriceCents,
 		"tier":          p.Tier,

@@ -77,6 +77,16 @@ name varchar(128) PK, version varchar(64), size_bytes bigint, source varchar(32)
 installed_at datetime(3), build_id varchar(36)
 ```
 
+## 3.5 空闲沙箱保留（idle keep-alive）
+
+- `lease.idleKeepAlive=true`（默认开启）时，ready/idle 沙箱**不会因为没人使用而按 TTL 回收**：
+  sweeper 在到期前自动续租 DB lease 与 runtime sandbox TTL，用户下次提问可直接复用热沙箱。
+- 续租使用 `LeaseRepo.Extend`，即使服务短暂停机导致已过期，重启后也会把 idle 沙箱复活；
+  busy/creating/failed 仍走正常生命周期。
+- 空闲保留会占用用户并发额度；当用户需要**不同 spec**（不同项目/用途/包层）且额度已满时，
+  Acquire 会淘汰最久未使用的 idle 沙箱（`idle_evict`），避免用户被自己的旧空闲沙箱锁死。
+- 关闭：`SANDBOX__LEASE__IDLE_KEEP_ALIVE=false`。
+
 ## 4. app-sandbox 管理 API（`/internal/admin` 组，token 鉴权，全部审计）
 
 已有 `/internal/admin/overview|executions|leases|quota|audit|config` 之外新增（实际实现路径均带 `/internal` 前缀，
@@ -98,8 +108,26 @@ app-admin 经 `/api/sandbox/*` 透传）：
 | POST | /internal/admin/storage/workspaces/{uid}/purge | admin | 清空该 uid 工作区文件 |
 | GET | /internal/admin/storage/artifacts?uid=&limit= | viewer+ | 产物统计/明细 |
 | POST | /internal/admin/storage/artifacts/purge | admin | body {uid?, before?}；按条件清理 |
+| GET | /internal/admin/console/targets?limit= | admin | 运维终端可连接沙箱：仅活跃租约（ready/idle/busy）且 runtime_id 非空，newest first；limit 1..100 默认 50 → `{items:[{lease_id,uid,project_id,purpose,state,runtime_id,created_at,expires_at,last_used_at}]}` |
+| POST | /internal/admin/console/exec | admin | body `{lease_id, command, timeout_seconds?}` → `{lease_id,runtime_id,command,stdout,stderr,exit_code,timed_out,duration_ms,truncated}`；command 1..8192 bytes，timeout 1..30s（默认 15），stdout/stderr 各截断 64 KiB |
 
-统一响应 snake_case；错误 `{detail}` 中文；写操作落 `sandbox_audit`（action `package.*`/`storage.*`，actor=admin）。
+统一响应 snake_case；错误 `{detail}` 中文；写操作落 `sandbox_audit`（action `package.*`/`storage.*`/`console.exec`，actor=admin）。
+
+**运维终端（ADMIN ONLY，2026-11-29）**：管理台可连接一个活跃租约，在其运行时沙箱内执行
+shell 命令（`runtime.Exec(language="bash")`）。**无 PTY**：浏览器一次请求发一条命令，
+由控制层返回捕获的 stdout/stderr/exit_code/timed_out/duration_ms/truncated，前端渲染为终端
+历史。安全与边界：
+
+- 目标只来自**活跃租约**（ready/idle/busy，且 runtime_id 非空）；creating 尚无运行时、
+  releasing/terminated/failed 正在回收，均不可连接。
+- command 去空白后 1..8192 bytes；timeout 缺省 15s、硬上限 30s；输出每条流上限 **64 KiB**
+  （`truncated=true` 表示被截断，不落完整输出到审计）。
+- 每次执行（含超时/运行时失败）best-effort 落 `sandbox_audit`：action=`console.exec`、
+  target=lease、actor=`admin`、detail=`runtime=<id> exit=<code> cmd=<命令前 300 字符>`；
+  审计写失败只记日志，不改变命令结果。
+- 租约不存在 → 404；戳到非活跃状态 / 无 runtime_id → 409；runtime 执行失败 → 502。
+- 仅在租约有效期内可用（沙箱随 TTL 回收）；命令以管理员身份在用户沙箱内运行，属高敏操作，
+  故 app-admin 侧两个端点都要求 admin 角色（viewer 403 且不打上游）。
 
 ## 5. app-admin / frontend-admin
 

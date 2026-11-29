@@ -37,6 +37,7 @@ const ACTION_META: Record<string, { label: string; color: string }> = {
   // 沙箱控制层写操作（app-admin 代理 + 双审计）
   "sandbox.execution.cancel": { label: "取消执行", color: "orange" },
   "sandbox.lease.release": { label: "回收租约", color: "orange" },
+  "sandbox.console.exec": { label: "运维终端执行命令", color: "purple" },
   "sandbox.package.resolve": { label: "解析依赖", color: "cyan" },
   "sandbox.package.install": { label: "安装依赖", color: "geekblue" },
   "sandbox.package.rollback": { label: "回滚包层", color: "volcano" },
@@ -70,6 +71,7 @@ const ACTION_OPTIONS = [
   { value: "account_delete", label: "删除账户" },
   { value: "sandbox.execution.cancel", label: "取消执行" },
   { value: "sandbox.lease.release", label: "回收租约" },
+  { value: "sandbox.console.exec", label: "运维终端执行命令" },
   { value: "sandbox.package.resolve", label: "解析依赖" },
   { value: "sandbox.package.install", label: "安装依赖" },
   { value: "sandbox.package.rollback", label: "回滚包层" },
@@ -301,6 +303,11 @@ function prettyDetail(item: AuditItem): string {
     case "pay_product_disable":
     case "pay_product_delete":
       return productAuditDetail(item.action, raw);
+    case "sandbox.console.exec": {
+      // detail = "lease_id=.. timeout=.. cmd=.."
+      const cmd = raw.match(/cmd=([\s\S]*)$/)?.[1]?.trim();
+      return cmd ? `命令：${cmd}` : raw || "-";
+    }
     case "sandbox.package.install":
     case "sandbox.package.resolve":
     case "sandbox.package.rollback":

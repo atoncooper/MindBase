@@ -355,6 +355,18 @@ function ArtifactCard({ artifact }: { artifact: ChatArtifact }) {
   );
 }
 
+/** Stable id of an interactive artifact emitted by the render_* tools. */
+function artifactDataId(artifact: ChatArtifact): string | null {
+  if (!isTypedArtifact(artifact)) return null;
+  const data = artifact.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const id = (data as { id?: unknown }).id;
+  return typeof id === "string" && id.length > 0 ? id : null;
+}
+
+/** Inline figure marker written by the model: [[artifact:three_ab12cd34]]. */
+const INLINE_ARTIFACT_RE = /\[\[artifact:([A-Za-z0-9_-]+)\]\]/g;
+
 function UserEditButton({ onEdit }: { onEdit: () => void }) {
   return (
     <button
@@ -412,6 +424,64 @@ function ChatMessage({
     () => (Array.isArray(reasoningSteps) ? reasoningSteps : []),
     [reasoningSteps]
   );
+  // Inline figures: render_* tools return an artifact id and ask the model to
+  // quote [[artifact:<id>]] where the figure belongs. Map id -> artifact and
+  // split the markdown around those markers so the card appears in place.
+  const inlineArtifactMap = useMemo(() => {
+    const map = new Map<string, ChatArtifact>();
+    for (const artifact of safeArtifacts) {
+      const id = artifactDataId(artifact);
+      if (id) map.set(id, artifact);
+    }
+    return map;
+  }, [safeArtifacts]);
+  const inlineReferencedIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!content) return ids;
+    for (const match of content.matchAll(INLINE_ARTIFACT_RE)) ids.add(match[1]);
+    return ids;
+  }, [content]);
+  const contentParts = useMemo(() => {
+    if (!content) return null;
+    const parts: React.ReactNode[] = [];
+    const missingLabel = status === "pending" ? "〔图表生成中…〕" : "〔图表未生成〕";
+    let last = 0;
+    let index = 0;
+    for (const match of content.matchAll(INLINE_ARTIFACT_RE)) {
+      const start = match.index ?? 0;
+      if (start > last) {
+        parts.push(<Markdown key={"md-" + index++}>{content.slice(last, start)}</Markdown>);
+      }
+      const id = match[1];
+      const artifact = inlineArtifactMap.get(id);
+      if (artifact) {
+        parts.push(
+          <div key={"artifact-" + id + "-" + index++} className="my-3">
+            <ArtifactCard artifact={artifact} />
+          </div>
+        );
+      } else {
+        parts.push(
+          <div key={"pending-" + id + "-" + index++} className="my-2 text-[12px] text-tertiary">
+            {missingLabel}
+          </div>
+        );
+      }
+      last = start + match[0].length;
+    }
+    if (parts.length === 0) return <Markdown>{content}</Markdown>;
+    if (last < content.length) {
+      parts.push(<Markdown key={"md-tail-" + index++}>{content.slice(last)}</Markdown>);
+    }
+    return <>{parts}</>;
+  }, [content, inlineArtifactMap, status]);
+  const unreferencedArtifacts = useMemo(
+    () => visibleArtifacts.filter((artifact) => {
+      const id = artifactDataId(artifact);
+      return !id || !inlineReferencedIds.has(id);
+    }),
+    [visibleArtifacts, inlineReferencedIds]
+  );
   const lastStep = useMemo(
     () => safeReasoningSteps[safeReasoningSteps.length - 1],
     [safeReasoningSteps]
@@ -434,7 +504,9 @@ function ChatMessage({
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(content);
+      // Drop inline figure markers from the copied text (the rendered figure is
+      // not copyable, and raw [[artifact:...]] tokens are noise).
+      await navigator.clipboard.writeText(content.replace(INLINE_ARTIFACT_RE, ""));
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -548,7 +620,7 @@ function ChatMessage({
             // upstream (~80ms) so re-parsing stays cheap, and the switch from
             // streaming to the final render no longer jumps/reflows the text.
             <div className="md-body text-[15.5px] leading-7 text-[#0d0d0d] sm:text-[16px]">
-              <Markdown>{content}</Markdown>
+              {contentParts}
               {/* Blinking caret at the tail of the streamed answer; removed as
                   soon as the turn settles (completed / failed). */}
               {isPending && (
@@ -605,19 +677,6 @@ function ChatMessage({
           )}
         </div>
 
-        {/* Per-turn token badge: always visible (not hover-gated) so every
-            assistant turn shows what it consumed; tooltip carries the split. */}
-        {tokenTotal !== undefined && tokenTotal > 0 && (
-          <div className="mt-1.5">
-            <span
-              className="inline-flex items-center rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[11px] tabular-nums text-tertiary"
-              title={tokenTooltip}
-            >
-              本次 {formatTokenCount(tokenTotal)} tokens
-            </span>
-          </div>
-        )}
-
         {/* Structured interaction (ask_user): confirm card / option chips / form */}
         {interaction && onInteractionAnswer && (
           <InteractionCard
@@ -668,17 +727,31 @@ function ChatMessage({
         {/* Artifacts - only render when at least one card is actually visible;
             internal academic_* payloads (hidden by ArtifactCard) must not leave an
             empty "生成产物" block behind. */}
-        {visibleArtifacts.length > 0 && (
+        {unreferencedArtifacts.length > 0 && (
           <div className="mt-3">
             <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-full bg-[#EEF2FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#4F46E5]">
               <Sparkles className="h-3 w-3" aria-hidden="true" />
-              生成产物 · {visibleArtifacts.length}
+              其他生成产物 · {unreferencedArtifacts.length}
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
-              {visibleArtifacts.map((art, i) => (
+              {unreferencedArtifacts.map((art, i) => (
                 <ArtifactCard key={i} artifact={art} />
               ))}
             </div>
+          </div>
+        )}
+
+        {/* Per-turn token consumption: rendered after the answer body, sources
+            and artifacts, i.e. once AI generation has finished. No chart /
+            aggregate components in the chat UI. */}
+        {status === "completed" && tokenTotal !== undefined && tokenTotal > 0 && (
+          <div className="mt-2">
+            <span
+              className="inline-flex items-center rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[11px] tabular-nums text-tertiary"
+              title={tokenTooltip}
+            >
+              本次消耗 {formatTokenCount(tokenTotal)} tokens
+            </span>
           </div>
         )}
 

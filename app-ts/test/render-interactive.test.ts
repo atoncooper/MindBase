@@ -351,6 +351,8 @@ const threeArgs: ThreeArgs = {
   subtitle: "拖拽旋转、滚轮缩放",
   axes: true,
   grid: true,
+  axisLabels: { x: "x / m", y: "y / m", z: "z = sin(x)cos(y)" },
+  caption: "图 1：z = sin(x)·cos(y) 在 [-π,π]² 上的曲面，颜色表示高度。",
   meshes: [surfaceMesh],
 };
 
@@ -364,6 +366,8 @@ describe("3D (three) artifact specs", () => {
     expect(data.version).toBe(1);
     expect(String(data.id)).toMatch(/^three_[0-9a-f]{8}$/);
     expect((data.meshes as unknown[]).length).toBe(1);
+    expect(data.axisLabels).toEqual({ x: "x / m", y: "y / m", z: "z = sin(x)cos(y)" });
+    expect(String(data.caption)).toContain("图 1");
   });
 
   it("accepts parametric / curve / points / vectors meshes", () => {
@@ -455,6 +459,10 @@ describe("render_three tool", () => {
     if (typeof ok !== "string") {
       expect(ok.content).toContain("已生成可交互三维图形");
       expect(ok.artifacts?.[0]?.kind).toBe("three");
+      const id = String((ok.artifacts?.[0]?.data as Record<string, unknown>).id);
+      expect(ok.content).toContain("[[artifact:" + id + "]]");
+      expect(ok.content).toContain("caption");
+      expect(ok.content).toContain("axisLabels");
     }
 
     const bad = await tool.execute({ ...threeArgs, meshes: [{ ...surfaceMesh, expr: "wat(x,y)" }] } as never, {} as never);

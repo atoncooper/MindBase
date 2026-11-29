@@ -144,6 +144,7 @@ type upstreamCall struct {
 	Method    string
 	Path      string
 	RawQuery  string
+	Body      string
 	Token     string
 	RequestID string
 }
@@ -162,11 +163,13 @@ func newSandboxUpstream(t *testing.T, status int, body string) *sandboxUpstream 
 	t.Helper()
 	u := &sandboxUpstream{status: status, body: body}
 	u.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
 		u.mu.Lock()
 		u.calls = append(u.calls, upstreamCall{
 			Method:    r.Method,
 			Path:      r.URL.Path,
 			RawQuery:  r.URL.RawQuery,
+			Body:      string(raw),
 			Token:     r.Header.Get("X-Admin-Token"),
 			RequestID: r.Header.Get("X-Request-Id"),
 		})

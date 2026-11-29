@@ -12,6 +12,10 @@
 //   - title non-empty <= 100 runes; durationDays 1..3650; priceCents > 0;
 //     tier in VIP|SVIP|PROMAX (app-pay's canonical set); status ACTIVE|DISABLED;
 //     sort >= 0;
+//   - product introduction (DB-authoritative, rendered on the membership page):
+//     description <= 500 runes, badge <= 32 runes, highlights <= 6 items of
+//     1..120 runes each; persisted as a JSON array text and parsed defensively
+//     on read;
 //   - the catalog can never drop to zero ACTIVE SKUs (order creation needs one);
 //   - DELETE hard-deletes only unreferenced rows, otherwise it marks the row
 //     DISABLED so pay_order history stays resolvable.
@@ -25,6 +29,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -41,11 +46,15 @@ const (
 	productStatusActive   = "ACTIVE"
 	productStatusDisabled = "DISABLED"
 
-	productCodeMaxLen      = 50
-	productTitleMaxRunes   = 100
-	productDurationMinDays = 1
-	productDurationMaxDays = 3650
-	productSortMax         = 1_000_000
+	productCodeMaxLen        = 50
+	productTitleMaxRunes     = 100
+	productDurationMinDays   = 1
+	productDurationMaxDays   = 3650
+	productSortMax           = 1_000_000
+	productDescriptionMaxLen = 500
+	productBadgeMaxRunes     = 32
+	productHighlightsMax     = 6
+	productHighlightMaxRunes = 120
 )
 
 // productCodePattern is the uppercase slug contract (matches the seeded codes
@@ -99,10 +108,17 @@ func (s *PayProductService) Create(operator string, req dto.PayProductWriteReque
 	if existing != nil {
 		return nil, productConflict("商品编码已存在：" + norm.Code)
 	}
+	highlightsJSON, err := marshalHighlights(norm.Highlights)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	p := &model.PayProduct{
 		Code:         norm.Code,
 		Title:        norm.Title,
+		Description:  norm.Description,
+		Highlights:   highlightsJSON,
+		Badge:        norm.Badge,
 		DurationDays: norm.DurationDays,
 		PriceCents:   norm.PriceCents,
 		Tier:         norm.Tier,
@@ -145,8 +161,15 @@ func (s *PayProductService) Update(operator string, id int64, req dto.PayProduct
 			return nil, err
 		}
 	}
+	highlightsJSON, err := marshalHighlights(norm.Highlights)
+	if err != nil {
+		return nil, err
+	}
 	before := *existing
 	existing.Title = norm.Title
+	existing.Description = norm.Description
+	existing.Highlights = highlightsJSON
+	existing.Badge = norm.Badge
 	existing.DurationDays = norm.DurationDays
 	existing.PriceCents = norm.PriceCents
 	existing.Tier = norm.Tier
@@ -231,8 +254,15 @@ func normalizeProductWrite(req dto.PayProductWriteRequest, currentStatus string)
 	out := req
 	out.Code = strings.TrimSpace(req.Code)
 	out.Title = strings.TrimSpace(req.Title)
+	out.Description = strings.TrimSpace(req.Description)
+	out.Badge = strings.TrimSpace(req.Badge)
 	out.Tier = strings.ToUpper(strings.TrimSpace(req.Tier))
 	out.Status = strings.ToUpper(strings.TrimSpace(req.Status))
+	highlights, hlErr := normalizeHighlights(req.Highlights)
+	if hlErr != nil {
+		return out, hlErr
+	}
+	out.Highlights = highlights
 
 	if out.Code == "" {
 		return out, productBadRequest("商品编码不能为空")
@@ -245,6 +275,12 @@ func normalizeProductWrite(req dto.PayProductWriteRequest, currentStatus string)
 	}
 	if utf8.RuneCountInString(out.Title) > productTitleMaxRunes {
 		return out, productBadRequest("商品名称不能超过 100 字")
+	}
+	if utf8.RuneCountInString(out.Description) > productDescriptionMaxLen {
+		return out, productBadRequest("商品介绍不能超过 500 字")
+	}
+	if utf8.RuneCountInString(out.Badge) > productBadgeMaxRunes {
+		return out, productBadRequest("角标不能超过 32 字")
 	}
 	if out.DurationDays < productDurationMinDays || out.DurationDays > productDurationMaxDays {
 		return out, productBadRequest("有效天数必须在 1..3650 之间")
@@ -276,12 +312,63 @@ func normalizeProductWrite(req dto.PayProductWriteRequest, currentStatus string)
 	return out, nil
 }
 
+// normalizeHighlights trims each selling point and enforces 1..6 items of
+// 1..120 runes. It always returns a non-nil slice so the JSON text is "[]" when
+// empty (never "null").
+func normalizeHighlights(raw []string) ([]string, error) {
+	if len(raw) > productHighlightsMax {
+		return nil, productBadRequest("亮点最多 6 条")
+	}
+	out := make([]string, 0, len(raw))
+	for _, h := range raw {
+		v := strings.TrimSpace(h)
+		if v == "" {
+			return nil, productBadRequest("亮点内容不能为空")
+		}
+		if utf8.RuneCountInString(v) > productHighlightMaxRunes {
+			return nil, productBadRequest("单条亮点不能超过 120 字")
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// marshalHighlights serializes the normalized selling points for the DB text
+// column. An empty list becomes "[]" (the column default), never "null".
+func marshalHighlights(highlights []string) (string, error) {
+	if highlights == nil {
+		highlights = []string{}
+	}
+	raw, err := json.Marshal(highlights)
+	if err != nil {
+		return "[]", fmt.Errorf("marshal product highlights: %w", err)
+	}
+	return string(raw), nil
+}
+
+// parseProductHighlights converts the stored JSON text back into a wire array.
+// Defensive: a legacy/hand-edited/invalid value degrades to an empty list so the
+// console list/detail never fails on one bad row.
+func parseProductHighlights(raw string) []string {
+	out := []string{}
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return []string{}
+	}
+	return out
+}
+
 // payProductItem maps a row onto the wire DTO (catalog reads share it).
 func payProductItem(p *model.PayProduct) dto.PayProductItem {
 	return dto.PayProductItem{
 		ID:           p.ID,
 		Code:         p.Code,
 		Title:        p.Title,
+		Description:  p.Description,
+		Highlights:   parseProductHighlights(p.Highlights),
+		Badge:        p.Badge,
 		DurationDays: p.DurationDays,
 		PriceCents:   p.PriceCents,
 		Tier:         p.Tier,
@@ -305,7 +392,9 @@ func (s *PayProductService) recordAudit(operator, action string, before, after *
 	} else if before != nil {
 		code = before.Code
 	}
-	detail := "before=" + productSnapshot(before) + " after=" + productSnapshot(after)
+	// admin_audit.detail is varchar(500): keep the before/after summary inside
+	// budget (intro copy can be long) without splitting a UTF-8 sequence.
+	detail := truncateUTF8Bytes("before="+productSnapshot(before)+" after="+productSnapshot(after), 500)
 	if err := repo.RecordAudit(operator, action, "pay_product", code, detail); err != nil {
 		slog.Error("[PAY_PRODUCT] admin_audit write failed after catalog write",
 			"operator", operator, "action", action, "code", code, "err", err)
@@ -321,6 +410,9 @@ func (s *PayProductService) logEvent(event, operator string, p *model.PayProduct
 		"operator", operator,
 		"code", p.Code,
 		"title", p.Title,
+		"description", p.Description,
+		"highlights", p.Highlights,
+		"badge", p.Badge,
 		"duration_days", p.DurationDays,
 		"price_cents", p.PriceCents,
 		"tier", p.Tier,
@@ -333,11 +425,28 @@ func (s *PayProductService) logEvent(event, operator string, p *model.PayProduct
 }
 
 // productSnapshot renders one row for the audit detail ("-" = no row, e.g. a
-// create's before or a delete's after).
+// create's before or a delete's after). Intro copy is truncated per field so
+// both the before and after side stay visible inside admin_audit.detail.
 func productSnapshot(p *model.PayProduct) string {
 	if p == nil {
 		return "-"
 	}
-	return fmt.Sprintf("{code=%s,title=%s,durationDays=%d,priceCents=%d,tier=%s,status=%s,sort=%d}",
-		p.Code, p.Title, p.DurationDays, p.PriceCents, p.Tier, p.Status, p.Sort)
+	return fmt.Sprintf("{code=%s,title=%s,description=%s,highlights=%s,badge=%s,"+
+		"durationDays=%d,priceCents=%d,tier=%s,status=%s,sort=%d}",
+		p.Code, truncateRunes(p.Title, 40), truncateRunes(p.Description, 60),
+		truncateRunes(p.Highlights, 100), truncateRunes(p.Badge, 32),
+		p.DurationDays, p.PriceCents, p.Tier, p.Status, p.Sort)
+}
+
+// truncateUTF8Bytes caps s to at most n bytes without splitting a multi-byte
+// character (admin_audit.detail is varchar(500)).
+func truncateUTF8Bytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	b := []byte(s)[:n]
+	for len(b) > 0 && !utf8.Valid(b) {
+		b = b[:len(b)-1]
+	}
+	return string(b)
 }

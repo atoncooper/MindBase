@@ -44,6 +44,10 @@ const (
 	// requestTimeout bounds one admin call. The list/detail endpoints are plain
 	// MySQL reads, so 15s means "sandbox is wedged", not "slow query".
 	requestTimeout = 15 * time.Second
+	// consoleRequestTimeout bounds one ops-terminal command: the upstream
+	// timeout can be 30s, so the proxy must outlive it instead of reporting a
+	// spurious 502 while the command still runs.
+	consoleRequestTimeout = 45 * time.Second
 	// maxResponseBytes caps one proxied payload: views are lists and previews,
 	// never blobs.
 	maxResponseBytes = 8 << 20
@@ -73,9 +77,10 @@ func (e *UpstreamError) Error() string { return e.Detail }
 
 // Client talks to app-sandbox's /internal/admin/* surface.
 type Client struct {
-	baseURL string
-	token   string
-	http    *http.Client
+	baseURL  string
+	token    string
+	http     *http.Client
+	httpLong *http.Client
 }
 
 // NewClient trims both values and normalizes the base URL (no trailing slash).
@@ -84,9 +89,10 @@ type Client struct {
 // only.
 func NewClient(baseURL, token string) *Client {
 	return &Client{
-		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		token:   strings.TrimSpace(token),
-		http:    &http.Client{Timeout: requestTimeout},
+		baseURL:  strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		token:    strings.TrimSpace(token),
+		http:     &http.Client{Timeout: requestTimeout},
+		httpLong: &http.Client{Timeout: consoleRequestTimeout},
 	}
 }
 
@@ -144,6 +150,34 @@ func (c *Client) AuditLog(ctx context.Context, query url.Values) (json.RawMessag
 // (runtime type, image, resources, lease TTL, admission/quota switches).
 func (c *Client) RuntimeConfig(ctx context.Context) (json.RawMessage, error) {
 	return c.do(ctx, http.MethodGet, "/config", nil)
+}
+
+// ── ops terminal (运维终端) ──────────────────────────────────────────
+//
+// The console can connect to a live lease and run one shell command per request
+// (no PTY). app-sandbox owns the validation window (command 1..8192 bytes,
+// timeout 1..30s default 15, output capped to 64 KiB/stream) and the audit row;
+// the proxy forwards the command verbatim and passes the result through.
+
+// ConsoleTargets — GET /internal/admin/console/targets: active leases with a
+// runtime sandbox id (the connectable list).
+func (c *Client) ConsoleTargets(ctx context.Context) (json.RawMessage, error) {
+	return c.do(ctx, http.MethodGet, "/console/targets", nil)
+}
+
+// ConsoleExec — POST /internal/admin/console/exec: run one shell command inside
+// the lease's live sandbox. timeoutSeconds 0 means "upstream default".
+func (c *Client) ConsoleExec(ctx context.Context, leaseID, command, cwd string, timeoutSeconds int) (json.RawMessage, error) {
+	if c == nil {
+		return nil, ErrNotConfigured
+	}
+	payload := struct {
+		LeaseID        string `json:"lease_id"`
+		Command        string `json:"command"`
+		Cwd            string `json:"cwd,omitempty"`
+		TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+	}{LeaseID: strings.TrimSpace(leaseID), Command: command, Cwd: strings.TrimSpace(cwd), TimeoutSeconds: timeoutSeconds}
+	return c.sendWith(ctx, c.httpLong, consoleRequestTimeout, http.MethodPost, "/console/exec", nil, payload)
 }
 
 // ── package layer (依赖管理) ──────────────────────────────────────────
@@ -269,8 +303,26 @@ func (c *Client) do(ctx context.Context, method, rel string, query url.Values) (
 // caller's responsibility — the router only forwards present params); payload,
 // when non-nil, is JSON-encoded as the request body.
 func (c *Client) send(ctx context.Context, method, rel string, query url.Values, payload any) (json.RawMessage, error) {
+	if c == nil {
+		return nil, ErrNotConfigured
+	}
+	return c.sendWith(ctx, c.http, requestTimeout, method, rel, query, payload)
+}
+
+// sendWith is send with an explicit transport (the ops terminal needs a longer
+// budget than the 15s read/list calls).
+func (c *Client) sendWith(ctx context.Context, client *http.Client, timeout time.Duration, method, rel string, query url.Values, payload any) (json.RawMessage, error) {
 	if !c.Enabled() {
 		return nil, ErrNotConfigured
+	}
+	if client == nil {
+		client = c.http
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	if timeout <= 0 {
+		timeout = requestTimeout
 	}
 	target := c.baseURL + adminPrefix + rel
 	if len(query) > 0 {
@@ -287,7 +339,7 @@ func (c *Client) send(ctx context.Context, method, rel string, query url.Values,
 	// Bound the call below the client timeout as well, so a caller-side
 	// cancellation (browser closed, admin navigated away) releases the upstream
 	// request immediately instead of holding a sandbox DB connection.
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, method, target, reqBody)
@@ -303,7 +355,7 @@ func (c *Client) send(ctx context.Context, method, rel string, query url.Values,
 	// operator action stays traceable across both services.
 	req.Header.Set("X-Request-Id", fmt.Sprintf("admin-sandbox-%d", time.Now().UnixNano()))
 
-	resp, err := c.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}

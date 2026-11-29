@@ -1,8 +1,8 @@
 // app-admin entrypoint: load config, init the shared bilirag MySQL, run the
 // owned-table Migrate (admin_user / admin_session / admin_audit / admin_invite
-// / admin_showcase_item ONLY — the guard test in internal/infra/mysql pins
-// this), seed the default console admin
-// account, optionally open the SECOND app_pay connection (payment console),
+// ONLY — the guard test in internal/infra/mysql pins this), seed the default
+// console admin account, optionally open the SECOND app_pay connection
+// (payment console),
 // serve /health + /api/* on 8016, graceful shutdown.
 //
 // Unified admin console: share moderation + payment operations
@@ -113,9 +113,9 @@ func main() {
 
 	// MySQL (GORM): the shared bilirag database. cloud_shares / users / rbac_*
 	// rows are read or the four moderation columns are UPDATEd — mysql.Migrate
-	// must only ever create the FIVE admin_* own tables (admin_user /
-	// admin_session / admin_audit / admin_invite / admin_showcase_item), then
-	// additive-AutoMigrate them and seed the showcase defaults.
+	// must only ever create the FOUR admin_* own tables (admin_user /
+	// admin_session / admin_audit / admin_invite), then additive-AutoMigrate
+	// them.
 	if err := mysql.Init(cfg.RDBMS.URL, cfg.RDBMS.MaxOpenConns, cfg.RDBMS.MaxIdleConns, cfg.RDBMS.ConnMaxLifetime, cfg.App.Debug); err != nil {
 		slog.Error("init mysql failed", "err", err)
 		os.Exit(1)
@@ -211,10 +211,8 @@ func main() {
 	audits := service.NewAuditService()
 	sandboxSvc := service.NewSandboxService(sandboxAdmin)
 	// Console account management (admin_user) is independent of the payment
-	// database and therefore always wired; the showcase CMS rides on the same
-	// connection.
+	// database and therefore always wired.
 	consoleUsers := service.NewConsoleUserService()
-	showcases := service.NewShowcaseService()
 
 	handler := router.New(cfg, router.Deps{
 		Auth:        auth,
@@ -226,7 +224,6 @@ func main() {
 		Grants:      payGrants,
 		PayProducts: payProducts,
 		Console:     consoleUsers,
-		Showcase:    showcases,
 		Ops:         payOps,
 		PayAudit:    payAudit,
 	})

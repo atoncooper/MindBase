@@ -46,6 +46,7 @@ import {
 } from "../api/sandbox";
 import { useAuth } from "../auth";
 import { formatSize, formatTime } from "../components/format";
+import ConsoleTab from "./sandbox/ConsoleTab";
 import PackagesTab from "./sandbox/PackagesTab";
 import StorageTab from "./sandbox/StorageTab";
 
@@ -1257,6 +1258,7 @@ export default function Sandbox() {
           { key: "overview", label: "概览", children: <OverviewTab /> },
           { key: "executions", label: "执行", children: <ExecutionsTab isAdmin={isAdmin} /> },
           { key: "leases", label: "租约", children: <LeasesTab isAdmin={isAdmin} /> },
+          { key: "console", label: "运维终端", children: <ConsoleTab isAdmin={isAdmin} /> },
           { key: "packages", label: "依赖管理", children: <PackagesTab isAdmin={isAdmin} /> },
           { key: "storage", label: "存储管理", children: <StorageTab isAdmin={isAdmin} /> },
           { key: "quota", label: "配额", children: <QuotaTab /> },

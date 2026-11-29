@@ -164,6 +164,11 @@ type ExecutionConfig struct {
 type LeaseConfig struct {
 	TTLSeconds int `yaml:"ttlSeconds"`
 	MaxPerUID  int `yaml:"maxPerUid"`
+	// KeepIdle keeps ready/idle sandboxes alive even when unused: the sweeper
+	// periodically renews their lease and runtime TTL instead of reclaiming them.
+	// Busy/creating/failed leases still follow normal lifecycle. When quota is
+	// full, Acquire evicts the oldest idle lease to make room for a new spec.
+	KeepIdle bool `yaml:"idleKeepAlive"`
 }
 
 type AdmissionConfig struct {
@@ -439,6 +444,7 @@ func applyEnvOverrides(cfg *Config) {
 
 	setInt("SANDBOX__LEASE__TTL_SECONDS", &cfg.Lease.TTLSeconds)
 	setInt("SANDBOX__LEASE__MAX_PER_UID", &cfg.Lease.MaxPerUID)
+	setBool("SANDBOX__LEASE__IDLE_KEEP_ALIVE", &cfg.Lease.KeepIdle)
 
 	setInt("SANDBOX__ADMISSION__MAX_CONCURRENT", &cfg.Admission.MaxConcurrent)
 	setInt("SANDBOX__ADMISSION__MAX_PER_UID", &cfg.Admission.MaxPerUID)
