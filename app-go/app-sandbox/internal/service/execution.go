@@ -67,6 +67,15 @@ type ExecutionDeps struct {
 	Runtime       runtime.Runtime
 	ArtifactStore ArtifactStore
 	Metrics       *metrics.Metrics
+	// Workspace enforces the standing per-uid workspace storage quota and
+	// measures size after each execution (nil = legacy ephemeral behavior).
+	Workspace *WorkspaceManager
+	// Lifecycle assigns artifact TTLs and enforces the per-uid artifact quota
+	// (nil = keep artifacts forever, legacy behavior).
+	Lifecycle *ArtifactLifecycle
+	// PipGuard observes install attempts / import errors for admin telemetry
+	// (nil = telemetry disabled; never affects the execution outcome).
+	PipGuard *PipGuard
 }
 
 // ExecutionService owns the asynchronous execution lifecycle: admission ->
@@ -83,6 +92,9 @@ type ExecutionService struct {
 	admission     *Admission
 	rt            runtime.Runtime
 	artifactStore ArtifactStore
+	workspace     *WorkspaceManager
+	lifecycle     *ArtifactLifecycle
+	pipGuard      *PipGuard
 	metrics       *metrics.Metrics
 	hub           *eventHub
 	now           func() time.Time
@@ -116,6 +128,9 @@ func NewExecutionService(d ExecutionDeps) *ExecutionService {
 		admission:     d.Admission,
 		rt:            d.Runtime,
 		artifactStore: d.ArtifactStore,
+		workspace:     d.Workspace,
+		lifecycle:     d.Lifecycle,
+		pipGuard:      d.PipGuard,
 		metrics:       d.Metrics,
 		hub:           newEventHub(),
 		now:           time.Now,
@@ -173,6 +188,13 @@ func (s *ExecutionService) Create(ctx context.Context, req CreateRequest) (*mode
 		}
 		return nil, err
 	}
+	// Standing workspace storage quota: reject before admission/container start
+	// so an over-quota /workspace never burns a sandbox slot.
+	if s.workspace != nil {
+		if err := s.workspace.CheckQuota(ctx, req.UID); err != nil {
+			return nil, err
+		}
+	}
 	weight := 1.0
 	if s.quota != nil {
 		weight = s.admission.WeightForTier(string(s.quota.TierFor(ctx, req.UID)))
@@ -184,15 +206,17 @@ func (s *ExecutionService) Create(ctx context.Context, req CreateRequest) (*mode
 	now := s.now()
 	id := uuid.NewString()
 	exec := &model.SandboxExecution{
-		ID:             id,
-		UID:            req.UID,
-		ProjectID:      req.ProjectID,
-		Purpose:        req.Purpose,
-		Language:       language,
-		CodeSHA256:     sha256Hex(req.Code),
-		Status:         model.ExecStatusQueued,
-		TimeoutMS:      int(timeout.Milliseconds()),
-		ArtifactPrefix: fmt.Sprintf("sandbox-artifacts/%d/%s", req.UID, id),
+		ID:         id,
+		UID:        req.UID,
+		ProjectID:  req.ProjectID,
+		Purpose:    req.Purpose,
+		Language:   language,
+		CodeSHA256: sha256Hex(req.Code),
+		Status:     model.ExecStatusQueued,
+		TimeoutMS:  int(timeout.Milliseconds()),
+		// Object key root of this execution (contract §2):
+		// sandbox/{uid}/{yyyy}/{mm}/{executionId}.
+		ArtifactPrefix: fmt.Sprintf("sandbox/%d/%s/%s", req.UID, now.In(s.tz).Format("2006/01"), id),
 		CreatedAt:      now,
 	}
 	if err := s.executions.CreateExecution(ctx, exec); err != nil {

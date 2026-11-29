@@ -1,16 +1,16 @@
-// Package repo: membership + entitlement-event reads over db.PayDB
+// Package repo: membership + entitlement-event reads over mysql.PayDB
 // (pay_membership / pay_membership_event).
 package repo
 
 import (
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 )
 
 // GetMembershipByUID resolves one membership by its unique uid (nil if absent).
 func GetMembershipByUID(uid int64) (*model.PayMembership, error) {
 	var m model.PayMembership
-	err := db.PayDB.Where("uid = ?", uid).First(&m).Error
+	err := mysql.PayDB.Where("uid = ?", uid).First(&m).Error
 	if isNotFound(err) {
 		return nil, nil
 	}
@@ -24,7 +24,7 @@ func GetMembershipByUID(uid int64) (*model.PayMembership, error) {
 // only the uid unique index exists, so a full listing relies on the PK scan —
 // admin-scale row counts keep this bounded).
 func ListMemberships(limit, offset int) ([]model.PayMembership, int64, error) {
-	q := db.PayDB.Model(&model.PayMembership{})
+	q := mysql.PayDB.Model(&model.PayMembership{})
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -49,7 +49,7 @@ type EventFilter struct {
 
 // ListEvents returns one page of entitlement events, newest first.
 func ListEvents(f EventFilter) ([]model.PayMembershipEvent, int64, error) {
-	q := db.PayDB.Model(&model.PayMembershipEvent{})
+	q := mysql.PayDB.Model(&model.PayMembershipEvent{})
 	if f.UIDSet {
 		q = q.Where("uid = ?", f.UID)
 	}

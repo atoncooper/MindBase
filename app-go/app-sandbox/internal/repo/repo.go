@@ -83,12 +83,122 @@ type ExecutionRepo interface {
 	ListTimedOut(ctx context.Context, now time.Time, limit int) ([]model.SandboxExecution, error)
 	ListExecutionsByLease(ctx context.Context, leaseID string) ([]model.SandboxExecution, error)
 	ListExecutionsByUID(ctx context.Context, uid int64, limit int) ([]model.SandboxExecution, error)
+	// CountActiveExecutionsByUID counts queued/running executions (a workspace
+	// must never be purged while one is in flight).
+	CountActiveExecutionsByUID(ctx context.Context, uid int64) (int64, error)
 }
 
-// ArtifactRepo is the sandbox_artifact access contract.
+// Artifact ordering keys accepted by ListArtifactsByUID / ListArtifactsFiltered.
+const (
+	ArtifactOrderCreatedDesc = "created_at"
+	ArtifactOrderSizeDesc    = "size_bytes"
+	ArtifactOrderExpiresAsc  = "expires_at"
+	ArtifactOrderLRUAsc      = "last_access_at"
+)
+
+// ArtifactRepo is the sandbox_artifact access contract (metadata + lifecycle).
 type ArtifactRepo interface {
 	CreateArtifacts(ctx context.Context, artifacts []model.SandboxArtifact) error
 	ListArtifactsByExecution(ctx context.Context, executionID string) ([]model.SandboxArtifact, error)
+	GetArtifact(ctx context.Context, id string) (*model.SandboxArtifact, error)
+	// ListArtifactsByUID returns one uid's artifacts in the requested order
+	// (limit clamped). LRU order puts never-accessed rows first.
+	ListArtifactsByUID(ctx context.Context, uid int64, order string, limit int) ([]model.SandboxArtifact, error)
+	// SumArtifactBytesByUID is the standing storage usage of one uid.
+	SumArtifactBytesByUID(ctx context.Context, uid int64) (int64, error)
+	// DeleteArtifacts hard-deletes metadata rows by id (storage reclaim).
+	DeleteArtifacts(ctx context.Context, ids []string) (int64, error)
+	// TouchArtifactAccess refreshes last_access_at (LRU input).
+	TouchArtifactAccess(ctx context.Context, ids []string, at time.Time) error
+	// ListExpiredArtifacts returns unpinned rows past expires_at.
+	ListExpiredArtifacts(ctx context.Context, now time.Time, limit int) ([]model.SandboxArtifact, error)
+	// ListArtifactUsageByUID aggregates per-uid count/bytes (quota sweeper).
+	ListArtifactUsageByUID(ctx context.Context) ([]ArtifactUsage, error)
+	// ListArtifactObjectKeys returns metadata rows for orphan reconciliation.
+	ListArtifactObjectKeys(ctx context.Context, limit int) ([]ArtifactObjectRow, error)
+	// ListArtifactsMissingExpiry returns legacy rows created before artifact
+	// TTLs existed (expires_at IS NULL), oldest first; used by the one-time
+	// backfill so legacy objects become reclaimable too.
+	ListArtifactsMissingExpiry(ctx context.Context, limit int) ([]model.SandboxArtifact, error)
+	// SetArtifactExpiry assigns expires_at to one legacy row (backfill).
+	SetArtifactExpiry(ctx context.Context, id string, expiresAt time.Time) error
+	// ListArtifactsFiltered is the admin storage artifact page.
+	ListArtifactsFiltered(ctx context.Context, filter ArtifactFilter) ([]model.SandboxArtifact, int64, error)
+	// ArtifactStorageStats aggregates the whole artifact table; expiringSoon is
+	// the count with expires_at in (now, now+7d].
+	ArtifactStorageStats(ctx context.Context, now time.Time) (ArtifactStats, error)
+}
+
+// ArtifactUsage is one uid's aggregated artifact storage.
+type ArtifactUsage struct {
+	UID   int64
+	Count int64
+	Bytes int64
+}
+
+// ArtifactObjectRow is the minimal metadata needed for object reconciliation.
+type ArtifactObjectRow struct {
+	ID        string
+	UID       int64
+	ObjectKey string
+	SizeBytes int64
+}
+
+// ArtifactFilter is the optional filter set of the admin artifact list.
+type ArtifactFilter struct {
+	UID *int64
+	// Before bounds the row age (created_at <= before); used by admin purge.
+	Before   *time.Time
+	Page     int
+	PageSize int
+	Sort     string
+}
+
+// ArtifactStats aggregates count/bytes plus the pinned/expiring counts.
+type ArtifactStats struct {
+	Count        int64
+	Bytes        int64
+	Pinned       int64
+	ExpiringSoon int64
+}
+
+// WorkspaceFilter is the optional filter set of the admin workspace list.
+type WorkspaceFilter struct {
+	State    string
+	Page     int
+	PageSize int
+	Sort     string
+}
+
+// WorkspaceStats aggregates the whole sandbox_workspace table.
+type WorkspaceStats struct {
+	Count          int64
+	UsedBytes      int64
+	Pinned         int64
+	ExpiringSoon   int64
+	CleanupPending int64
+}
+
+// WorkspaceRepo is the sandbox_workspace access contract (one row per uid).
+type WorkspaceRepo interface {
+	GetWorkspace(ctx context.Context, uid int64) (*model.SandboxWorkspace, error)
+	// SaveWorkspace upserts the whole row by uid (create on first lease).
+	SaveWorkspace(ctx context.Context, workspace *model.SandboxWorkspace) error
+	// TouchWorkspaceAccess records an access and extends the idle TTL.
+	TouchWorkspaceAccess(ctx context.Context, uid int64, at, expiresAt time.Time) error
+	// UpdateWorkspaceUsage stores the measured size and write timestamp.
+	UpdateWorkspaceUsage(ctx context.Context, uid, usedBytes int64, lastWriteAt time.Time, state string) error
+	SetWorkspaceState(ctx context.Context, uid int64, state string) error
+	// ListExpiredWorkspaces returns unpinned rows past expires_at (oldest first).
+	ListExpiredWorkspaces(ctx context.Context, now time.Time, limit int) ([]model.SandboxWorkspace, error)
+	// ListOverQuotaWorkspaceCandidates returns unpinned rows using more than
+	// minBytes, least recently accessed first (tier quota is decided by the
+	// service, one candidate at a time).
+	ListOverQuotaWorkspaceCandidates(ctx context.Context, minBytes int64, limit int) ([]model.SandboxWorkspace, error)
+	ListWorkspacesFiltered(ctx context.Context, filter WorkspaceFilter) ([]model.SandboxWorkspace, int64, error)
+	// WorkspaceStats aggregates the whole workspace table; expiringSoon is the
+	// count with expires_at in (now, now+7d].
+	WorkspaceStats(ctx context.Context, now time.Time) (WorkspaceStats, error)
 }
 
 // UsageDelta is one set of daily-counter increments.

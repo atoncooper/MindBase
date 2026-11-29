@@ -114,6 +114,9 @@ func (o *OpenSandbox) Create(ctx context.Context, spec CreateSpec) (*Sandbox, er
 	if len(spec.Env) > 0 {
 		payload["env"] = spec.Env
 	}
+	if volumes := volumePayload(spec.Volumes); len(volumes) > 0 {
+		payload["volumes"] = volumes
+	}
 	if pool := strings.TrimSpace(o.cfg.PoolRef); pool != "" {
 		// Kubernetes warm-pool allocation: the pool's Pod template owns the image
 		// and entrypoint, so neither may be echoed in the create request.
@@ -129,6 +132,39 @@ func (o *OpenSandbox) Create(ctx context.Context, spec CreateSpec) (*Sandbox, er
 		return nil, fmt.Errorf("opensandbox create: empty sandbox id in response")
 	}
 	return &Sandbox{ID: out.ID, State: out.Status.State, CreatedAt: parseTime(out.CreatedAt)}, nil
+}
+
+// volumePayload maps volume mounts onto the published OpenSandbox create shape:
+// {"name","pvc":{"claimName","createIfNotExists":true},"mountPath","readOnly"}
+// plus an optional "subPath". Mounts without a name/path are dropped so a
+// partially configured deployment cannot create an invalid request.
+func volumePayload(mounts []VolumeMount) []map[string]any {
+	out := make([]map[string]any, 0, len(mounts))
+	for _, mount := range mounts {
+		name := strings.TrimSpace(mount.Name)
+		claim := strings.TrimSpace(mount.ClaimName)
+		target := strings.TrimSpace(mount.MountPath)
+		if name == "" || claim == "" || target == "" {
+			continue
+		}
+		entry := map[string]any{
+			"name":      name,
+			"mountPath": target,
+			"readOnly":  mount.ReadOnly,
+			"pvc": map[string]any{
+				"claimName":         claim,
+				"createIfNotExists": true,
+			},
+		}
+		if sub := strings.TrimSpace(mount.SubPath); sub != "" {
+			entry["subPath"] = sub
+		}
+		if mount.DeleteOnTermination {
+			entry["pvc"].(map[string]any)["deleteOnSandboxTermination"] = true
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 // Get implements Runtime.

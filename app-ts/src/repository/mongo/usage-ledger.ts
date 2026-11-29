@@ -1,12 +1,15 @@
 import { MongoClient, type Db, type Collection } from "mongodb";
 import { config } from "../../config/index.js";
 import { createLogger } from "../../logger.js";
-import type {
-  DailyLedgerSummary,
-  GatewayLedgerSummary,
-  GatewayUsageReport,
-  UsageLedgerRepository,
-  UsageTurnRecord,
+import {
+  buildUsageRange,
+  emptyUsageRange,
+  type DailyLedgerSummary,
+  type GatewayLedgerSummary,
+  type GatewayUsageReport,
+  type UsageLedgerRepository,
+  type UsageRangeResult,
+  type UsageTurnRecord,
 } from "../usage-ledger.js";
 
 const log = createLogger("MONGO_LEDGER");
@@ -123,6 +126,48 @@ export class MongoUsageLedger implements UsageLedgerRepository {
     return r
       ? { calls: r.calls, inputTokens: r.inputTokens, outputTokens: r.outputTokens, costMicroYuan: r.costMicroYuan, rows: r.rows }
       : { calls: 0, inputTokens: 0, outputTokens: 0, costMicroYuan: 0, rows: 0 };
+  }
+
+  async listDailyRange(uid: string, fromDay: string, toDay: string): Promise<UsageRangeResult> {
+    try {
+      const docs = await this.daily
+        .find(
+          { uid, day: { $gte: fromDay, $lte: toDay } },
+          {
+            projection: {
+              _id: 0,
+              day: 1,
+              purpose: 1,
+              model: 1,
+              calls: 1,
+              inputTokens: 1,
+              outputTokens: 1,
+              costMicroYuan: 1,
+            },
+          },
+        )
+        .toArray();
+      return buildUsageRange(
+        docs.map((doc) => ({
+          day: doc.day,
+          purpose: doc.purpose ?? "",
+          model: doc.model ?? "",
+          calls: doc.calls ?? 0,
+          inputTokens: doc.inputTokens ?? 0,
+          outputTokens: doc.outputTokens ?? 0,
+          costMicroYuan: doc.costMicroYuan ?? 0,
+        })),
+        fromDay,
+        toDay,
+      );
+    } catch (err) {
+      // History is best-effort: a ledger outage must not fail the route (the
+      // client then falls back to summary-only cards).
+      log.warn(
+        `[MONGO_LEDGER] range query failed, usage history degraded to empty: ${err instanceof Error ? err.message : err}`,
+      );
+      return emptyUsageRange();
+    }
   }
 
   async summarizeGatewayWindow(fromMs: number, toMs: number): Promise<GatewayLedgerSummary> {

@@ -5,15 +5,17 @@
  *
  * 行为约定：
  *   - 每条用户消息一个标记点，少于 2 条用户消息时不显示标记；
- *   - 标记点悬停/键盘聚焦时显示截断后的消息预览；
+ *   - 标记点悬停/键盘聚焦时显示用户消息预览（最多 4 行，悬浮在左侧）；
  *   - 点击/键盘激活后由 ChatView 平滑滚动到对应消息，并按滚动位置高亮
  *     「当前」标记（虚拟列表只挂载可视区附近的行，因此用滚动位置 + DOM 锚点
  *     计算，而不是 IntersectionObserver：未挂载的行没有可观察的节点）。
+ *   - 最多展示 MAX_VISIBLE_MARKERS 个标记高度；超过后用鼠标滚轮在轨迹条内
+ *     滚动查看（滚动条隐藏），不会带动聊天主列表。
  *   - lg 以下隐藏（窄屏没有右侧留白，避免遮挡内容）；布局空间由 ChatView
  *     固定预留，出现/消失不会引起回流抖动。
  */
 
-import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 /** 一个用户消息锚点。text 只用于生成悬浮预览，不参与渲染正文。 */
 export interface ChatHistoryItem {
@@ -23,12 +25,16 @@ export interface ChatHistoryItem {
     text: string;
 }
 
-/** 悬浮预览最大字符数。 */
-const PREVIEW_MAX_CHARS = 80;
+/** 悬浮预览最大字符数（多行展示，超出省略）。 */
+const PREVIEW_MAX_CHARS = 240;
+/** 轨迹条最多同时展示的标记数量；超出后滚动查看。 */
+const MAX_VISIBLE_MARKERS = 12;
+/** 单个标记占用的垂直高度（h-2.5 + gap-1 = 14px）。 */
+const MARKER_ROW_PX = 14;
 /** 视口顶部下方多少像素内的最后一条用户消息视为「当前」。 */
 const ACTIVE_LINE_PX = 64;
 
-/** 把消息正文压成单行预览（去掉多余空白，超长截断）。 */
+/** 把消息正文压成预览（压缩空白，保留换行语义由 CSS 处理，超长截断）。 */
 function toPreview(text: string): string {
     const compact = text.replace(/\s+/g, " ").trim();
     if (!compact) return "（空消息）";
@@ -49,6 +55,7 @@ export function ChatHistoryRail({
     onJump: (messageId: string) => void;
 }) {
     const [activeId, setActiveId] = useState<string | null>(null);
+    const listRef = useRef<HTMLDivElement | null>(null);
     // 只有 id 序列变化才需要重新绑定监听（流式 token 只改正文，不改 id）。
     const itemsKey = useMemo(() => items.map((item) => item.id).join("\u0000"), [items]);
 
@@ -93,7 +100,16 @@ export function ChatHistoryRail({
         };
     }, [itemsKey, resolveActiveId, scrollerRef]);
 
+    // 当前标记滚出轨迹条可视区时，把它带回可视区（不会滚动聊天列表）。
+    useEffect(() => {
+        const list = listRef.current;
+        if (!list || !activeId) return;
+        const marker = list.querySelector<HTMLElement>(`[data-rail-id="${activeId}"]`);
+        marker?.scrollIntoView({ block: "nearest" });
+    }, [activeId]);
+
     const hasMarkers = items.length >= 2;
+    const needsScroll = items.length > MAX_VISIBLE_MARKERS;
 
     return (
         <nav
@@ -102,7 +118,18 @@ export function ChatHistoryRail({
             className="hidden w-6 shrink-0 flex-col items-center lg:flex"
         >
             {hasMarkers && (
-                <div className="my-auto flex max-h-full w-full flex-col items-center gap-1 overflow-y-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                <div
+                    ref={listRef}
+                    // 超过上限时只展示固定高度，内部用（隐藏的）滚动条滚动。
+                    style={needsScroll ? { maxHeight: MAX_VISIBLE_MARKERS * MARKER_ROW_PX } : undefined}
+                    className="my-auto flex w-full flex-col items-center gap-1 overflow-y-auto overscroll-contain py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                    onWheel={(event) => {
+                        // 只有轨迹条自身可滚动时才拦截滚轮，避免带动聊天主列表。
+                        const list = event.currentTarget;
+                        if (list.scrollHeight <= list.clientHeight) return;
+                        event.stopPropagation();
+                    }}
+                >
                     {items.map((item, index) => {
                         const active = item.id === activeId;
                         const preview = toPreview(item.text);
@@ -110,6 +137,7 @@ export function ChatHistoryRail({
                             <button
                                 key={item.id}
                                 type="button"
+                                data-rail-id={item.id}
                                 onClick={() => {
                                     setActiveId(item.id);
                                     onJump(item.id);
@@ -128,7 +156,7 @@ export function ChatHistoryRail({
                                 <span
                                     role="tooltip"
                                     aria-hidden="true"
-                                    className="pointer-events-none absolute right-full top-1/2 mr-2 max-w-[240px] -translate-y-1/2 truncate rounded-md border border-border bg-surface px-2 py-1 text-[11px] leading-tight text-foreground opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                                    className="pointer-events-none absolute right-full top-1/2 z-10 mr-2 w-64 max-w-[260px] -translate-y-1/2 whitespace-normal break-words rounded-md border border-border bg-surface px-2.5 py-1.5 text-left text-[11px] leading-snug text-foreground opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 line-clamp-4"
                                 >
                                     {preview}
                                 </span>

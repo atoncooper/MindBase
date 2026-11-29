@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,28 +27,110 @@ type ExecutionCanceler interface {
 	CancelByLease(ctx context.Context, leaseID, reason, requestID string) int
 }
 
-// SpecHash is the deterministic sandbox identity component of the lease key:
-// only same-image/same-resource requests may reuse a sandbox.
+// SpecHash is the backward-compatible deterministic sandbox identity: only
+// same-image/same-resource requests may reuse a sandbox.
 func SpecHash(image, cpu, memory, networkPolicy string) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{image, cpu, memory, networkPolicy}, "|")))
+	return SpecHashWithLayers(image, cpu, memory, networkPolicy, nil, "")
+}
+
+// SpecHashWithLayers extends the identity with the mounted volumes and the
+// active package-layer manifest. Reusing a lease across a workspace or layer
+// version would silently mount the wrong persistent state, so both are part of
+// the hash; an empty volume list / layer keeps the legacy hash.
+func SpecHashWithLayers(image, cpu, memory, networkPolicy string, volumes []runtime.VolumeMount, packageLayer string) string {
+	parts := []string{image, cpu, memory, networkPolicy, volumeIdentity(volumes), packageLayer}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
 	return hex.EncodeToString(sum[:])
 }
 
+// volumeIdentity is the stable serialization of the mount set.
+func volumeIdentity(volumes []runtime.VolumeMount) string {
+	if len(volumes) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(volumes))
+	for _, volume := range volumes {
+		parts = append(parts, strings.Join([]string{
+			volume.Name, volume.ClaimName, volume.SubPath, volume.MountPath,
+			strconv.FormatBool(volume.ReadOnly),
+		}, ":"))
+	}
+	return strings.Join(parts, ",")
+}
+
+// packageIndexDenyTargets are the package-index FQDNs denied to user sandboxes
+// when pipGuard.blockPackageIndexEgress is on (builder sandboxes are exempt).
+var packageIndexDenyTargets = []string{"pypi.org", "files.pythonhosted.org", "registry.npmjs.org"}
+
 // networkPolicyOf builds the request policy from config; the hash includes the
-// allowlist so a policy change never reuses an old sandbox.
+// full rule set so a policy change never reuses an old sandbox.
 func networkPolicyOf(cfg *config.Config) (*runtime.NetworkPolicy, string) {
-	rules := make([]runtime.EgressRule, 0, len(cfg.Network.EgressAllow))
+	rules := make([]runtime.EgressRule, 0, len(cfg.Network.EgressAllow)+len(packageIndexDenyTargets))
 	for _, target := range cfg.Network.EgressAllow {
 		if target = strings.TrimSpace(target); target != "" {
 			rules = append(rules, runtime.EgressRule{Action: "allow", Target: target})
+		}
+	}
+	if cfg.PipGuard.Enabled && cfg.PipGuard.BlockPackageIndexEgress {
+		for _, target := range packageIndexDenyTargets {
+			rules = append(rules, runtime.EgressRule{Action: "deny", Target: target})
 		}
 	}
 	action := cfg.Network.EgressDefaultAction
 	if action == "" {
 		action = "deny"
 	}
-	hash := action + "|" + strings.Join(cfg.Network.EgressAllow, ",")
-	return &runtime.NetworkPolicy{Egress: rules, DefaultAction: action}, hash
+	hashParts := make([]string, 0, len(rules)+1)
+	hashParts = append(hashParts, action)
+	for _, rule := range rules {
+		hashParts = append(hashParts, rule.Action+":"+rule.Target)
+	}
+	return &runtime.NetworkPolicy{Egress: rules, DefaultAction: action}, strings.Join(hashParts, "|")
+}
+
+// PackageLayerProvider reports the active read-only package layer subPath
+// (v-<buildId>). The package service implements it; nil keeps the legacy
+// static config fallback so tests and disabled deployments are unchanged.
+type PackageLayerProvider interface {
+	ActivePackageLayer(ctx context.Context) (subPath string, ok bool)
+}
+
+// packageLayerSubPath resolves the active layer subPath: the live manifest
+// when a provider is wired, otherwise the legacy static config fallback.
+func (m *LeaseManager) packageLayerSubPath(ctx context.Context) (string, bool) {
+	if m.layers != nil {
+		return m.layers.ActivePackageLayer(ctx)
+	}
+	if sub := strings.TrimSpace(m.cfg.Packages.ActiveSubPath); sub != "" {
+		return sub, true
+	}
+	return "", false
+}
+
+// packageLayerMountingEnabled gates the read-only mount (packages.enabled and
+// runtime.volumes.packageLayer must both be on).
+func (m *LeaseManager) packageLayerMountingEnabled() bool {
+	return m.cfg.Packages.Enabled && m.cfg.Runtime.Volumes.PackageLayer &&
+		strings.TrimSpace(m.cfg.Packages.LayerVolume) != ""
+}
+
+func (m *LeaseManager) packageLayerVolume(subPath string) runtime.VolumeMount {
+	return runtime.VolumeMount{
+		Name:      "packages",
+		ClaimName: m.cfg.Packages.LayerVolume,
+		SubPath:   subPath,
+		MountPath: m.cfg.PackageLayerMountPath(),
+		ReadOnly:  true,
+	}
+}
+
+// packageLayerIdentity is the manifest/version component of the lease identity.
+func (m *LeaseManager) packageLayerIdentity(subPath string) string {
+	volume := strings.TrimSpace(m.cfg.Packages.LayerVolume)
+	if volume == "" && subPath == "" {
+		return ""
+	}
+	return volume + "@" + subPath
 }
 
 // LeaseRequest is one acquisition attempt for the (uid, project, purpose, spec)
@@ -64,15 +147,17 @@ type LeaseRequest struct {
 // quota and the hard lease.maxPerUid ceiling), and reclaim leases on expiry or
 // demand.
 type LeaseManager struct {
-	cfg      *config.Config
-	rt       runtime.Runtime
-	leases   repo.LeaseRepo
-	usage    repo.UsageRepo
-	audit    repo.AuditRepo
-	quota    *QuotaService
-	metrics  *metrics.Metrics
-	canceler ExecutionCanceler
-	Now      func() time.Time
+	cfg       *config.Config
+	rt        runtime.Runtime
+	leases    repo.LeaseRepo
+	usage     repo.UsageRepo
+	audit     repo.AuditRepo
+	quota     *QuotaService
+	metrics   *metrics.Metrics
+	canceler  ExecutionCanceler
+	workspace *WorkspaceManager
+	layers    PackageLayerProvider
+	Now       func() time.Time
 }
 
 // NewLeaseManager wires the manager.
@@ -92,6 +177,40 @@ func NewLeaseManager(
 // the execution service).
 func (m *LeaseManager) SetCanceler(c ExecutionCanceler) { m.canceler = c }
 
+// SetWorkspaceManager wires the per-uid workspace volume (nil = legacy
+// ephemeral sandbox). The mount is created before runtime.Create and the
+// directory bootstrap runs before the lease is handed out.
+func (m *LeaseManager) SetWorkspaceManager(w *WorkspaceManager) { m.workspace = w }
+
+// SetPackageLayerProvider wires the active package-layer lookup so user
+// sandboxes mount the current layer read-only (nil = config fallback only).
+func (m *LeaseManager) SetPackageLayerProvider(p PackageLayerProvider) { m.layers = p }
+
+// specIdentity computes the lease identity for one uid: mounts (workspace +
+// read-only package layer), the layer manifest version and the injected env.
+// Package-build sandboxes never mount user state (they are created directly by
+// the package service, but the purpose guard keeps that invariant explicit).
+func (m *LeaseManager) specIdentity(ctx context.Context, uid int64, purpose string) (string, []runtime.VolumeMount, map[string]string) {
+	_, policyHash := networkPolicyOf(m.cfg)
+	var volumes []runtime.VolumeMount
+	var env map[string]string
+	layerSubPath := ""
+	if purpose != PurposePackageBuild {
+		if m.workspace != nil {
+			volumes = m.workspace.Volumes(uid)
+		}
+		if sub, ok := m.packageLayerSubPath(ctx); ok {
+			layerSubPath = sub
+			if m.packageLayerMountingEnabled() {
+				volumes = append(volumes, m.packageLayerVolume(sub))
+				env = map[string]string{"PYTHONPATH": m.cfg.PackageLayerMountPath()}
+			}
+		}
+	}
+	hash := SpecHashWithLayers(m.cfg.Runtime.Image, m.cfg.Runtime.Resources.CPU, m.cfg.Runtime.Resources.Memory, policyHash, volumes, m.packageLayerIdentity(layerSubPath))
+	return hash, volumes, env
+}
+
 // Get loads one lease.
 func (m *LeaseManager) Get(ctx context.Context, id string) (*model.SandboxLease, error) {
 	return m.leases.GetLease(ctx, id)
@@ -107,9 +226,17 @@ func (m *LeaseManager) ListByUID(ctx context.Context, uid int64, limit int) ([]m
 // with kind sandbox_concurrent.
 func (m *LeaseManager) Acquire(ctx context.Context, req LeaseRequest) (*model.SandboxLease, error) {
 	now := m.Now()
-	policy, policyHash := networkPolicyOf(m.cfg)
-	specHash := SpecHash(m.cfg.Runtime.Image, m.cfg.Runtime.Resources.CPU, m.cfg.Runtime.Resources.Memory, policyHash)
+	policy, _ := networkPolicyOf(m.cfg)
+	specHash, volumes, env := m.specIdentity(ctx, req.UID, req.Purpose)
 	ttl := m.cfg.LeaseTTL()
+
+	// The per-uid workspace row is created/touched before any runtime work so
+	// the TTL sweeper never sees an unregistered volume.
+	if m.workspace != nil {
+		if _, werr := m.workspace.Ensure(ctx, req.UID); werr != nil {
+			slog.Warn("[LEASE] workspace ensure failed", "uid", req.UID, "err", werr)
+		}
+	}
 
 	// 1) Reuse: the cheapest path (no runtime create, no cold start).
 	leased, err := m.leases.FindReusable(ctx, req.UID, req.ProjectID, req.Purpose, specHash, now)
@@ -118,6 +245,9 @@ func (m *LeaseManager) Acquire(ctx context.Context, req LeaseRequest) (*model.Sa
 		if rerr == nil && renewed {
 			leased.LastUsedAt = now
 			leased.ExpiresAt = now.Add(ttl)
+			if m.workspace != nil {
+				m.workspace.Touch(ctx, req.UID)
+			}
 			// Extend the runtime sandbox too: its creation-time expiration is fixed,
 			// while the DB lease is renewed on every reuse.
 			if leased.RuntimeID != "" {
@@ -184,6 +314,8 @@ func (m *LeaseManager) Acquire(ctx context.Context, req LeaseRequest) (*model.Sa
 		// reclaim race never kills a busy sandbox before the sweeper releases it.
 		Timeout:       ttl + 5*time.Minute,
 		NetworkPolicy: policy,
+		Volumes:       volumes,
+		Env:           env,
 	})
 	if err != nil {
 		_, _ = m.leases.SetState(context.WithoutCancel(ctx), lease.ID, []string{model.LeaseStateCreating}, model.LeaseStateFailed)
@@ -204,6 +336,17 @@ func (m *LeaseManager) Acquire(ctx context.Context, req LeaseRequest) (*model.Sa
 	lease.RuntimeID = sandbox.ID
 	lease.State = model.LeaseStateReady
 	lease.ExpiresAt = ready
+	// Directory bootstrap runs before the first execution so /workspace/code,
+	// /workspace/analysis/outputs, /workspace/home and the /code + /output
+	// symlinks already exist. Failure is tolerated (documented layout is
+	// created again by the tooling that needs it).
+	if m.workspace != nil {
+		initCtx, initCancel := context.WithTimeout(context.WithoutCancel(ctx), m.cfg.WorkspaceInitTimeout()+5*time.Second)
+		if ierr := m.workspace.Init(initCtx, req.UID, sandbox.ID); ierr != nil {
+			slog.Warn("[LEASE] workspace init failed (tolerated)", "uid", req.UID, "lease", lease.ID, "err", ierr)
+		}
+		initCancel()
+	}
 	m.metrics.Inc("sandbox_lease_operations_total", map[string]string{"action": "create"})
 	m.auditLease(ctx, "agent", model.AuditLeaseCreate, lease, req, "ready", "")
 	if m.usage != nil {
@@ -313,8 +456,7 @@ func (m *LeaseManager) RetryRelease(ctx context.Context, leaseID, reason, reques
 // ResolveSandbox returns the reusable runtime sandbox id for (uid, project,
 // purpose). File tools use it to read/write a workspace without creating one.
 func (m *LeaseManager) ResolveSandbox(ctx context.Context, uid int64, projectID, purpose string) (string, error) {
-	_, policyHash := networkPolicyOf(m.cfg)
-	specHash := SpecHash(m.cfg.Runtime.Image, m.cfg.Runtime.Resources.CPU, m.cfg.Runtime.Resources.Memory, policyHash)
+	specHash, _, _ := m.specIdentity(ctx, uid, purpose)
 	lease, err := m.leases.FindReusable(ctx, uid, projectID, purpose, specHash, m.Now())
 	if err != nil {
 		return "", err

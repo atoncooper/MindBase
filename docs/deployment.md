@@ -196,10 +196,20 @@ OPENSANDBOX_API_KEY=<openssl rand -hex 32>   # 两侧同值
 SANDBOX_ENABLED=true                        # app-ts 侧启用
 SANDBOX_ADMIN_TOKEN=<openssl rand -hex 32>  # 管理面板令牌（可空=面板禁用）
 
+# Smart Sandbox 硬化运行镜像（首次部署必须先构建，或把 SANDBOX_RUNTIME_IMAGE 指向已推送镜像）
+bash deploy/sandbox/build.sh
+
 docker compose up -d --build                 # 默认全栈（含沙箱三件套）
 docker compose up -d app-sandbox sandbox-tls opensandbox-server  # 仅单独补起沙箱（可选）
 ```
 
+- **Smart Sandbox（2026-11-28 起）**：运行镜像默认 `mindbase-sandbox-python:3.12-hardened`（禁 pip/ensurepip + shim），
+  用户沙箱按 uid 挂载持久卷 `sandbox-ws-{uid}`（`/workspace`，含 `/code`、`/output` 软链）；
+  第三方包只由管理员在管理台「沙箱 → 依赖管理」一键安装到只读包层 `sandbox-packages`；
+  缺失依赖会记录并在管理台展示；产物/工作区有 TTL+配额 LRU 回收。详见
+  [smart-sandbox.md](smart-sandbox.md) 与 [code-execution.md](code-execution.md) §5。
+- 数据卷：`sandbox-ws-*`、`sandbox-packages` 是持久命名卷，**不要 `docker volume prune`**；清理走管理台
+  「存储管理」或 TTL sweeper。首次沙箱创建会拒绝使用缺失的硬化镜像（先在宿主构建/拉取）。
 - 单机 compose 的 `opensandbox-server` 挂载宿主 Docker socket 创建 sibling sandbox 容器：**docker socket ≈ root**，只允许可信单机；多租户/生产用 K8s 隔离（[deploy/k8s/40-sandbox/README.md](../deploy/k8s/40-sandbox/README.md)）。
 - 运行时默认 `SANDBOX_RUNTIME_TYPE=opensandbox`；仅本地演示可设 `fake`（不会真实隔离执行）。
 - 验证：`curl -fsS http://127.0.0.1:8017/health`、`/ready`；`curl -fsS -H "OPEN-SANDBOX-API-KEY: $OPENSANDBOX_API_KEY" http://127.0.0.1:8080/health`。

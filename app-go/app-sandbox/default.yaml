@@ -62,6 +62,9 @@ runtime:
   resources:
     cpu: 500m
     memory: 512Mi
+  volumes:                   # persistent mounts (smart sandbox); fake runtime ignores them
+    workspace: true          # per-uid named volume at workspace.mountPath
+    packageLayer: true       # shared read-only package layer at packages.mountPath
   opensandbox:
     lifecycleBaseUrl: ""     # e.g. http://opensandbox-lifecycle:8080
     execdBaseUrl: ""
@@ -124,6 +127,77 @@ minio:
   region: ""
   publicEndpoint: /minio-proxy
 
+# Per-uid persistent workspace: Docker named volume sandbox-ws-{uid} mounted at
+# /workspace and initialized with /workspace/{code,analysis/outputs,home} plus
+# the /code and /output symlinks. The volume survives lease release (runtime
+# delete only destroys the sandbox, never the volume); TTL/LRU reclaim removes
+# its contents through a short-lived helper sandbox.
+workspace:
+  enabled: true              # false = legacy ephemeral sandbox (no volume)
+  backend: pvc               # pvc | host (Docker named volume; K8s PVC)
+  volumePrefix: sandbox-ws-  # final name: sandbox-ws-{uid}
+  mountPath: /workspace
+  ttlSeconds: 2592000        # 30d idle before TTL reclaim
+  sweepIntervalSeconds: 900  # 15min TTL/LRU scan
+  initTimeoutMs: 15000       # bootstrap exec ceiling (idempotent, failure tolerated)
+  quota:                     # standing per-uid byte caps (0 = unlimited)
+    freeBytes: 209715200     # 200 MiB
+    vipBytes: 2147483648     # 2 GiB
+    svipBytes: 10737418240   # 10 GiB
+    promaxBytes: 21474836480 # 20 GiB
+
+# Admin-provisioned package layer (docs/smart-sandbox.md §3/§4/§7).
+# The layer lives on one shared named volume; user sandboxes mount it read-only
+# at mountPath with subPath=v-<buildId> and PYTHONPATH injected. Installs only
+# happen in a builder sandbox (stock python + pip) driven by the admin API; the
+# running image is hardened and has no installer. enabled=false keeps the legacy
+# image-only sandbox (no layer mount; resolve/install endpoints answer 503).
+packages:
+  enabled: true
+  layerVolume: sandbox-packages
+  mountPath: /opt/sandbox-packages
+  builderImage: python:3.12 # MUST ship pip (stock python works; the runtime image is hardened)
+  # Optional proxy for the builder sandbox only (pip downloads). Typical laptop
+  # setup: Docker Desktop forces container egress through a host proxy, e.g.
+  # http://host.docker.internal:10808; empty = direct egress. User sandboxes are
+  # unaffected (they never download packages).
+  builderProxy: ""
+  pipIndexUrl: https://pypi.tuna.tsinghua.edu.cn/simple
+  maxLayerBytes: 2147483648  # 2 GiB hard cap (du -sb of the layer); exceeding fails the build
+  builderTimeoutSeconds: 600 # one resolve/install job end to end
+  workerCount: 2             # bounded job workers (install jobs additionally serialized)
+  moduleAliases:             # import module -> distribution (missing-dependency telemetry)
+    docx: python-docx
+    PIL: pillow
+    yaml: pyyaml
+    cv2: opencv-python
+    sklearn: scikit-learn
+    bs4: beautifulsoup4
+    pptx: python-pptx
+    openpyxl: openpyxl
+    matplotlib: matplotlib
+    fitz: pymupdf
+    dateutil: python-dateutil
+    Crypto: pycryptodome
+    jwt: pyjwt
+    dotenv: python-dotenv
+  activeSubpath: ""          # legacy static fallback; the DB layer row wins
+  # Admin "安装依赖" search box (docs/smart-sandbox.md §4/§11): the project-name
+  # index is downloaded from the PEP 691 JSON simple endpoint, cached in memory
+  # and persisted as one name per line (file mtime = TTL anchor). The PyPI JSON
+  # version API is derived from this host (/pypi/{name}/json).
+  searchIndexUrl: https://pypi.org/simple/
+  searchCachePath: /tmp/mindbase-pypi-index.txt
+  searchIndexTtlSeconds: 86400 # 24h; stale index is refetched on the next search
+  searchTimeoutSeconds: 120    # one index download / version lookup ceiling
+  # Optional HTTP(S) proxy for these outbound calls (same semantics as
+  # builderProxy); typical laptop setup http://host.docker.internal:10808.
+  searchProxy: ""
+
+pipGuard:                    # runtime install blocking (hardened image shim + egress)
+  enabled: true
+  blockPackageIndexEgress: true # deny pypi/npm index FQDNs on user sandbox egress (builder exempt)
+
 artifacts:
   store: fake                # fake | minio（真实产物走 execd file API + MinIO）
   presignTtlSeconds: 900     # 15min presigned URLs (MinIO; the fake store returns fake://)
@@ -131,6 +205,19 @@ artifacts:
   maxTotalBytes: 104857600   # 100MB per execution
   defaultGlobs:
     - /workspace/analysis/outputs/**
+  # Object lifetime per membership tier (seconds; 0 = never auto-expire).
+  ttlByTier:
+    free: 604800             # 7d
+    vip: 2592000             # 30d
+    svip: 7776000            # 90d
+  # Standing per-uid artifact byte cap (0 = unlimited); LRU unpinned artifacts
+  # are pruned before an upload that would exceed the cap.
+  quotaByTier:
+    free: 209715200          # 200 MiB
+    vip: 2147483648          # 2 GiB
+    svip: 10737418240        # 10 GiB
+  sweepIntervalSeconds: 3600 # TTL/LRU/orphan pass
+  orphanDryRun: true         # reconciliation is report-only unless ops opts in
 
 sweeper:
   intervalMs: 15000

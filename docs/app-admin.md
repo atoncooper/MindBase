@@ -2,21 +2,23 @@
 
 > 管理后台由 `app-admin`（Nginx 静态 UI，`:3001`，仅回环）+ `app-admin-api`（Go + Gin，`:8016`，仅回环）组成；UI 经同源 `/api` 代理到 API，不经过主站公网 Nginx/APISIX。
 > **2026-11-03 起支付域合并**：原独立服务 `app-pay-admin`（Go + SSR WebUI，:8003，profile `pay-admin`）已退役，支付运营能力（订单/会员/权益事件/SKU 管理、会员补偿开通、退款复核）并入本服务；统一账户（`admin_user`）、统一会话（`admin_session`）、统一角色（`admin`/`viewer`）、统一审计（`admin_audit` + 资金 JSONL）。
-> 业务域 = 云盘分享**先分享后审核**（plan/1.0.16）+ 支付域**只读运营查询 + 两类资金写 + SKU 目录 CRUD**（会员补偿开通、退款复核审批、商品目录为权威表可直接增删改）+ 沙箱控制层管理面 + 控制台账户管理。
+> 业务域 = 云盘分享**先分享后审核**（plan/1.0.16）+ 支付域**只读运营查询 + 两类资金写 + SKU 目录 CRUD**（会员补偿开通、退款复核审批、商品目录为权威表可直接增删改）+ 沙箱控制层管理面（含**依赖供应链**与**存储/产物治理**）+ 控制台账户管理。
 > 内容能力 = **受控预览**（Issue #154）：admin 角色可依法预览分享内文件（用户创建分享时已单独确认告知）；**无下载、绝不直连 MinIO**。
 
 ## 定位与红线
 
 - **数据访问（主库）**：直连共享 bilirag MySQL（`RDBMS__URL` 同 app-user/app-cloud）。读 `users` / `user_profile` / `rbac_user_role` / `rbac_role` / `cloud_shares` / `cloud_files` / `cloud_folders`；**写** = `cloud_shares` 的 `moderation_status/moderation_reason/moderation_time/moderation_by`（与 `admin_audit` 同事务）。
-- **数据访问（支付库）**：第二 GORM 连接直连 `app_pay`（`app-pay-mysql` 实例）。只读 `pay_order` / `pay_membership` / `pay_membership_event` / `pay_callback_log` / `pay_refund_approval`；**唯一资金写** = 会员补偿开通（直写 `pay_membership` + `pay_membership_event`，同事务）；退款复核**不直写**，经 app-pay internal 端点执行。**`pay_product` 为权威 SKU 目录，本服务是唯一写入口**（admin CRUD，见「SKU 商品目录」）；`pay_*` schema 仍归 Java（app-pay/Flyway）所有，**本服务绝不 AutoMigrate**（守护测试锁定：只建三张自有表，DDL 禁列包含 `pay_*`）。
+- **数据访问（支付库）**：第二 GORM 连接直连 `app_pay`（`app-pay-mysql` 实例）。只读 `pay_order` / `pay_membership` / `pay_membership_event` / `pay_callback_log` / `pay_refund_approval`；**唯一资金写** = 会员补偿开通（直写 `pay_membership` + `pay_membership_event`，同事务）；退款复核**不直写**，经 app-pay internal 端点执行。**`pay_product` 为权威 SKU 目录，本服务是唯一写入口**（admin CRUD，见「SKU 商品目录」）；`pay_*` schema 仍归 Java（app-pay/Flyway）所有，**本服务绝不 AutoMigrate 这些表**（守护测试锁定：只建五张自有表，DDL 禁列包含 `pay_*`）。
 - **支付模块关闭条件**（任一）：未配置 `pay_rdbms.url`，或 PayDB 初始化失败 → 所有 `/api/pay/**` 返回 503 `{"detail":"支付管理未配置"}`；分享审核/用户/沙箱/账户/审计不受影响。
 - **受控内容预览（Issue #154，审核员可查看）**：仅 admin 角色；app-admin 校验分享存在 + 文件在分享范围（文件分享 = 目标文件；文件夹分享 = 子树存活成员）并落 `admin_audit`（action=`preview_content`），再调 app-cloud `GET /internal/cloud/admin-review/shares/{id}/files/{fid}/preview`（Bearer 共享令牌 `APP_CLOUD_ADMIN_REVIEW_TOKEN`，两边同值）。**审核员可查看任意已存在的分享**（含 banned / 已撤销 / 已过期 / 历史未确认告知的分享）；app-cloud 只校验分享存在与文件归属范围，不校验公开可访问性。预览返回：pdf / 图片 / 音视频 → 短时效内联 URL（`/minio-proxy/...`，admin UI 内置 Nginx 同源代理到 MinIO，PDF 以 `X-Frame-Options: SAMEORIGIN` 允许同源 iframe 展示）；docx / xlsx / pptx / html / markdown / txt 等 → 后端提取的纯文本（`viewMode:"text"`，不生成对象 URL、不渲染 HTML，防存储型 XSS）；暂不支持类型 / 无文本 / 过大文件返回 422/413 并带原因。viewer 角色一律 403。
 - **app-cloud 关系**：admin API **直接查/写 MySQL**，请求不转发给 app-cloud。Compose 启动 app-cloud 是为了让其 schema owner migration 创建/补齐 `cloud_shares` 审核列；这些列已迁移后，admin 的日常查询不依赖 app-cloud 业务 API。全新库首次启动时仍需 app-cloud 完成迁移。
-- **自有表**（本服务 `Migrate` 只 `CREATE TABLE IF NOT EXISTS` 这三张，守护测试锁定）：`admin_user`（控制台账户）/ `admin_session`（DB 会话）/ `admin_audit`（操作审计）。
+- **自有表**（本服务 `Migrate` 只 `CREATE TABLE IF NOT EXISTS` 这五张，守护测试锁定）：`admin_user`（控制台账户，含企业生命周期字段）/ `admin_session`（DB 会话）/ `admin_audit`（操作审计）/ `admin_invite`（一次性激活邀请，存 SHA-256 摘要）/ `admin_showcase_item`（首页展品 CMS）。落地顺序 = 5 条 `CREATE TABLE IF NOT EXISTS` → 对 `AdminUser` / `AdminInvite` / `ShowcaseItem` 的 **additive AutoMigrate**（只给既有表补新列/索引，不动共享表）→ `admin_session.device_hash` 就地升级 → 展品表为空时播种 6 条默认展品。
 - **绝不** `AutoMigrate`/ALTER 共享表与 `pay_*` 表；**绝不** 触碰 `is_revoked`（属主撤销语义独立，admin 只改审核列）。
 - **对象存储边界**：GORM 模型连 `bucket`/`object_key` 都不映射，app-admin 不持有任何 MinIO 凭证；列表/详情只出 name/size/mimeType/path 元数据（受控预览除外）。
 - **端口/暴露**：UI `3001`、API 调试口 `8016` 都只绑定 `127.0.0.1`；用户浏览器访问 UI，由同源 Nginx 代理 `/api`。后台不经主站 APISIX/nginx。
-- **包结构**：`router`（参数解析/鉴权/错误体）→ `service`（业务规则 + DTO 组装）→ `repo`（SQL）；响应 DTO 独立在 `internal/dto`（纯 JSON 契约、无依赖，service 与 router 共用），不放在 service 包里。
+- **包结构**：`router`（参数解析/鉴权/错误体）→ `service`（业务规则 + DTO 组装）→ `repo`（SQL）→ `infra/<middleware>`（连接与迁移）；响应 DTO 独立在 `internal/dto`（纯 JSON 契约、无依赖，service 与 router 共用），不放在 service 包里。第三方客户端统一在 `internal/integration/{cloud,sandbox}`（app-cloud 受控预览 / app-sandbox 管理面代理），router / service 只依赖其导出的 `Client`，无跨层反向依赖。
+- **基础设施分层**：所有中间件客户端位于 `internal/infra/<middleware>`——当前只有 MySQL（`internal/infra/mysql`：`DB` / `PayDB` / `Init` / `PayInit` / `Migrate` / `Ping` / `PayAvailable` / `SchemaDDL` 等 seam）；未来若接入 Redis / RabbitMQ，应放 `internal/infra/redis` / `internal/infra/rabbitmq`，**不要**新开 `internal/db`、`internal/redis` 等平行目录。`internal/infra/**` 只依赖叶子包（`model` / `logger`），**禁止 import `internal/service` 或 `internal/router`**（依赖方向固定为 router → service → repo → infra）。logger / config 仍留在 `internal/logger` / `internal/config`，不属于 infra middleware。
+- **测试组织**：`internal/**` 不再放 `_test.go`；全部测试集中在 `tests/`（`package tests`）黑盒验证。
 
 ## 页面（frontend-admin）
 
@@ -25,7 +27,7 @@
 | `/login` | 登录；`mustChangePassword=true` 时**强制先改密**（POST `/api/me/password`）再进后台 |
 | `/shares` | 分享审核：筛选（审核状态 / 属主 uid / 关键词 / 是否已撤销 / **内容状态**）+ 元数据表格 + **每行「查看」详情抽屉**（元数据 + 分享内文件列表 + 受控预览入口）+ **放行 / 封杀 / 解封**（reason 弹窗，封杀必填）。**默认只看「目标内容存在」的可审核分享**，目标已删除的存量记录需切到「内容：全部/目标已删除」查看（仅审计，无可审核内容）；预览与审核操作仅 admin |
 | `/users` | 用户只读：uid / email / phone / nickname / status / 角色 Tag；行点击抽屉看角色明细。查询框**自动识别** UID（数字）/ 11 位手机号（1[3-9] 开头）/ 邮箱（含 @），前端正则校验 + 后端二次校验，非法输入不发起请求 |
-| `/sandbox` | 沙箱控制层面板：概览 / 执行 / 租约 / 配额 / 审计（详见下文「沙箱管理」） |
+| `/sandbox` | 沙箱控制层面板：概览 / 执行 / 租约 / 配额 / 审计 + **依赖管理**（包层、缺失依赖榜单、解析/安装/回滚）+ **存储管理**（工作区与产物用量/清理）（详见下文「沙箱管理」） |
 | `/pay/orders`、`/pay/orders/:orderNo` | 支付订单列表（订单号/UID/交易号/状态/渠道/创建时间范围）与详情（Descriptions + 回调流水 Table） |
 | `/pay/memberships`、`/pay/memberships/:uid/events` | 会员（UID 查询 + 全量分页；行操作「权益流水」→ 单人事件流） |
 | `/pay/events` | 全局权益事件流（uid/type 筛选，ADMIN_GRANT 审计用） |
@@ -56,7 +58,7 @@
 
 IP 白名单检查应用实际看到的 TCP 对端地址，**不读取 `X-Forwarded-For`**；登录限流、会话 IP 绑定和审计则使用可信代理链路解析出的真实客户端 IP。Compose 默认把 UI 容器所在 Docker 网段（`172.16.0.0/12`）设为可信代理；两机/swarm/k8s 分别使用 overlay/pod 网段。**若改成直连 API（不经 UI Nginx）或代理网段不同，必须同步调整 `APPADMIN__SECURITY__TRUSTED_PROXIES`**，否则 API 只能看到代理地址、IP 绑定退化为代理地址。不要把管理员电脑 IP 写成 API allowlist（应用看到的是代理/隧道地址）。
 
-**统一账户管理**（`/api/console/users`，admin）：列表 / 新建（username 2..64、password 8..128、role 默认 viewer）/ 重置密码（重置后强制改密并删除该账户全部会话）/ 删除（不能删自己、不能删最后一个 admin）。原 `app-pay-admin` 的 `payadmin_user` 账户**不迁移**，运维在本页重建。
+**统一账户管理**（`/api/console/users`，admin）：企业级账户生命周期——邀请/密码两种创建模式、资料 PATCH、启用/停用、解锁、邀请轮换、踢出全部会话、重置密码、删除；含展示名/邮箱/手机/部门/职位/状态/失败次数/锁定时间/创建人/最后登录 IP/备注等字段。规则：不能删/停用/改自己的角色、不能移除最后一个 active admin、邮箱唯一（可空）、邀请 72h 一次性、停用即删会话。原 `app-pay-admin` 的 `payadmin_user` 账户**不迁移**，运维在本页重建。详见「企业账户生命周期与激活」。
 
 ## API 速览
 
@@ -78,7 +80,7 @@ IP 白名单检查应用实际看到的 TCP 对端地址，**不读取 `X-Forwar
 | POST | `/api/shares/:id/approve` | admin | → `approved` + audit |
 | GET | `/api/shares/:id/files/:file_id/preview` | admin | 受控内容预览（短时效内联授权；非分享范围/已删除 404；未配置 500；每次审计 `preview_content`） |
 | POST | `/api/logout` | 登录 | 登出当前会话 |
-| GET | `/api/audit?action=&admin=&page=&pageSize=` | viewer+ | 审计倒序（含登录失败/新设备/新 IP/会话不匹配、`pay_grant` / `pay_refund_approve` / `pay_refund_reject` / `pay_product_*` / `account_*` / 沙箱写动作） |
+| GET | `/api/audit?action=&admin=&page=&pageSize=` | viewer+ | 审计倒序（含登录失败/新设备/新 IP/会话不匹配、`pay_grant` / `pay_refund_approve` / `pay_refund_reject` / `pay_product_*` / `account_*` / 沙箱写动作：执行取消、租约回收、`package.*` 安装/回滚、`storage.*` 清理） |
 
 ### 支付运营（`/api/pay/**`；支付模块关闭时整组 503）
 
@@ -103,12 +105,74 @@ IP 白名单检查应用实际看到的 TCP 对端地址，**不读取 `X-Forwar
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/console/users` | 账户列表（username ASC；`mustChangePassword`/最后登录/创建时间） |
-| POST | `/api/console/users` | 新建（409 `username already exists`） |
-| POST | `/api/console/users/:id/password` | 重置密码（强制改密 + 删会话；404 不存在） |
-| DELETE | `/api/console/users/:id` | 删除（不能删自己 / 最后一个 admin；级联删会话） |
+| GET | `/api/console/users` | 账户列表（username ASC）；每项含 `id/username/displayName/email/phone/department/title/role/status/mustChangePassword/failedLogins/lockedUntil/lastLoginAt/lastLoginIp/createdAt/createdBy/remark`，存在未过期邀请时附 `invitePending/inviteExpiresAt` |
+| POST | `/api/console/users` | 新建账户（见下）；用户名 `2..64` 且唯一；邮箱可空且唯一（409 `用户名已存在` / `邮箱已被使用`） |
+| PATCH | `/api/console/users/:id` | 资料更新 `displayName/email/phone/department/title/role/remark`；不能改自己的角色，不能把最后一个 active admin 降级（400） |
+| POST | `/api/console/users/:id/status` | `{"status":"active"\|"disabled","reason"?}`；停用即删该账户全部会话；不能停用自己 / 最后一个 active admin |
+| POST | `/api/console/users/:id/unlock` | 清除 `failed_logins` / `locked_until`（锁定 15 分钟后的管理员解锁） |
+| POST | `/api/console/users/:id/invite` | 轮换激活链接（旧未用链接立即失效），返回新 `activationPath` + `expiresAt`；disabled 账户拒绝 |
+| POST | `/api/console/users/:id/sessions` | 撤销该账户全部会话（logout everywhere） |
+| POST | `/api/console/users/:id/password` | 重置密码（强密码策略；强制改密 + 清锁 + 删会话；404 不存在） |
+| DELETE | `/api/console/users/:id` | 删除（不能删自己 / 最后一个 active admin；级联删会话与未用邀请） |
 
-> 既有 `GET /api/users`（业务用户只读）保持不变；账户管理路径固定为 `/api/console/users`，避免冲突。
+> 既有 `GET /api/users`（业务用户只读）保持不变；账户管理路径固定为 `/api/console/users`，避免冲突。所有写操作落 `admin_audit`：`account_create/update/disable/enable/unlock/invite/logout_all/password_reset/activate/delete`（`targetType=admin_user`，操作人为登录管理员）。
+
+### 企业账户生命周期与激活
+
+**创建模式**（`POST /api/console/users`，admin）：
+
+```json
+{ "username": "alice", "displayName": "Alice", "email": "alice@example.com",
+  "phone": "13800000000", "department": "平台", "title": "运营",
+  "role": "viewer", "mode": "invite", "password": "（mode=password 时必填）", "remark": "首批" }
+```
+
+| mode | 行为 | 响应 |
+|------|------|------|
+| `invite`（默认） | `status=invited`、随机 bcrypt 占位密码（不可用）、`must_change_password=true`；创建 `admin_invite`（32 字节随机 token，**仅存 sha256 hex**，72h 有效） | `{id,username,role,status:"invited",activationPath:"/activate?token=<token>",expiresAt}` —— **token 只返回一次** |
+| `password` | 强密码策略校验；`status=active`、`must_change_password=true`（首登强制改密） | `{id,username,role,status:"active"}` |
+
+**公开激活 API**（registered OUTSIDE sessionGate，无 cookie / 无登录；token 即凭证，故不要求 Origin）:
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/activate?token=...` | 200 `{username,displayName,email,role,expiresAt}`；无效 400、过期/已用 410 |
+| POST | `/api/activate` | `{"token":...,"password":...}`：校验强密码 → 激活（`status=active`、`must_change_password=false`、`password_updated_at=now`、清空失败/锁定）→ 消费 invite（`used_at`）→ 删除旧会话；200 `{"ok":true}`；密码不合规 400，token 失效 400/410 |
+
+**登录拒绝与锁定**（`service.AuthService.Login`）：
+
+| 场景 | HTTP | detail |
+|------|------|--------|
+| `status=disabled` | 403 | `账户已停用` |
+| `status=invited`（未激活） | 403 | `账户未激活，请使用激活链接` |
+| `locked_until > now` | 423 | `账户已锁定，请稍后重试或联系管理员` |
+| 密码错误 | 401 | `invalid credentials`（同时 `failed_logins+1`，连续 5 次锁定 15 分钟并审计 `account_lock`） |
+| 成功 | 200 | 清空 `failed_logins/locked_until`，写 `last_login_at` + `last_login_ip` |
+
+原有 IP 级 + 账户级滑动失败预算、新设备/新 IP 审计、设备/IP 会话绑定全部保留；锁定只影响密码校验，管理员可在 `/accounts` 页「解锁」（`POST /api/console/users/:id/unlock`）。
+
+> 集成注意：`/api/activate` 与 `/api/showcase/public` 都在 session gate 之外，但 app-admin 仅回环监听——浏览器/用户端需经 frontend-admin 同源 `/api` 代理或显式网关路由访问；若配置了 `security.ip_allowlist`，这两个公开端点同样受 IP 白名单约束。
+
+**密码策略**（创建 `mode=password` / 激活 / 管理员重置密码，服务端权威）：**10..72 字节**，至少包含小写字母 / 大写字母 / 数字 / 特殊字符中的 **3 类**，且不得与用户名相同（忽略大小写）。失败返回可读中文 `{"detail": "密码需至少包含大写字母、小写字母、数字、特殊字符中的三类"}` 等。自助改密（`POST /api/me/password`）沿用历史 `≥8` 规则，避免存量账户中途被锁。
+
+## 展品 CMS（Showcase）
+
+首页「展品」区块由数据库驱动（表 `admin_showcase_item`），管理台可增删改排序，公开 API 供用户端落地页读取。完整数据模型 / 字段校验 / 前端兜底见 [docs/showcase.md](showcase.md)。
+
+- **播种**：迁移时若表为空，自动写入 6 条默认展品（智能问答 / 知识库构建 / 整理与组织 / 练习与回顾 / 云端文档 / 知识图谱，visualKey = chat/pipeline/mindmap/quiz/cloud/graph，tone/flip 交替，CTA 指向 /chat /favorites /notes /quiz /cloud-drive /graph），幂等且绝不覆盖运营编辑。
+- **管理端（viewer 读 / admin 写）**：
+
+| 方法 | 路径 | 角色 | 说明 |
+|------|------|------|------|
+| GET | `/api/showcase` | viewer+ | 全量展品（`sortOrder ASC, id ASC`，含 `id/enabled/sortOrder/createdAt/updatedAt` 与 `bullets` 数组） |
+| POST | `/api/showcase` | admin | 新建（`key` slug 唯一，重复 409；`sortOrder` 省略/0 → 追加到末尾） |
+| PUT | `/api/showcase/:id` | admin | 全量更新；`key` 创建后不可修改（400） |
+| DELETE | `/api/showcase/:id` | admin | 删除（404 不存在） |
+| POST | `/api/showcase/reorder` | admin | `{"ids":[...]}` 必须**精确覆盖当前全部展品**（缺/多/重复/未知 id 均 400），按位置写 `sort_order` |
+
+- **公开 API（NO session gate / 无需认证）**：`GET /api/showcase/public` → `{items:[{key,eyebrow,title,description,bullets,visualKey,ctaLabel,ctaHref,tone,flip}]}`，**仅 enabled**、按 `sortOrder/id` 排序；不返回 id / 排序 / 启用位 / 时间戳等管理字段，内容本身即公开信息。
+- **校验**：`key` 小写 slug（字母/数字/单个连字符，≤64）；`title` 1..255（允许换行）；`description` ≤1000；`bullets` ≤8 条、每条 ≤200；`visualKey` ∈ {chat,pipeline,mindmap,quiz,cloud,graph}；`ctaLabel` ≤64；`ctaHref` 站内路径或 http(s) 地址 ≤255；`tone` ∈ {light,gray}；`sortOrder` ≥0。错误体统一 `{"detail": 中文}`。
+- **审计**：`showcase_create / showcase_update / showcase_delete / showcase_reorder`（`targetType=showcase`）。
 
 ## 支付运营：资金写红线
 
@@ -271,7 +335,7 @@ cd frontend-admin && pnpm i && pnpm dev   # http://localhost:3001，/api 代理�
 
 > app-admin 兼作**沙箱控制层（app-sandbox）的管理面板**。app-admin 不直连 sandbox_* 表：所有数据经 app-sandbox 的 `/internal/admin/*` 内部 API 获取，沙箱状态以控制层为唯一真相。
 
-**角色**：`viewer` 只读（页面按钮禁用）；`admin` 可执行「取消执行」「强制回收租约」。真正的门禁在 app-admin `requireAdmin()`（403 兜底）。
+**角色**：`viewer` 只读（页面按钮禁用）；`admin` 可执行「取消执行」「强制回收租约」，以及新增的依赖安装/回滚与存储清理。真正的门禁在 app-admin `requireAdmin()`（403 兜底）。
 
 **代理端点**（app-admin `/api/sandbox/*`，session 登录后）：
 
@@ -287,7 +351,46 @@ cd frontend-admin && pnpm i && pnpm dev   # http://localhost:3001，/api 代理�
 | GET | `/api/sandbox/audit` | viewer+ | `GET /internal/admin/audit` |
 | GET | `/api/sandbox/config` | viewer+ | `GET /internal/admin/config` |
 
-**错误映射**：未配置 → 503 `{detail:"sandbox 管理未配置"}`；上游 4xx → 原状态 + detail；上游 5xx/不可达/非法 JSON → 502 `{detail:"sandbox 服务不可用"}`。写操作成功后写 app-admin 审计（`sandbox.execution.cancel` / `sandbox.lease.release`），审计失败则整次操作返回 500。
+### 依赖管理（新增，`/api/sandbox/packages*`）
+
+> 沙箱**禁运行期安装**，依赖只能由管理员预置。页面不手敲安装命令；安装输入仅包名/版本约束（spec 字符串），依赖解析、体积/冲突检查与构建全部由 app-sandbox 后端完成（契约见 [smart-sandbox.md](smart-sandbox.md) §4/§6）。agent 被拦截的安装尝试与 stderr 的 `ModuleNotFoundError` 会归并进「缺失依赖」榜单，作为安装依据。
+>
+> **联调状态**：上游 app-sandbox 的 `packages` 路由由 follow-up task-9 交付，当前尚未实现；联调完成前依赖管理 Tab 会返回上游 4xx/5xx 空态（app-admin 代理与页面已就绪），存储管理 Tab 不受影响。见 [code-execution.md](code-execution.md) §八。
+
+| 方法 | 路径 | 角色 | 上游 app-sandbox（`/internal/admin/*`） | 说明 |
+|---|---|---|---|---|
+| GET | `/api/sandbox/packages` | viewer+ | `GET /internal/admin/packages` | active build + 已安装包列表 + 包层状态 |
+| GET | `/api/sandbox/packages/events?limit=&source=` | viewer+ | `GET /internal/admin/packages/events` | 缺失依赖统计（`blocked_install` / `import_error`），按次数倒序 |
+| POST | `/api/sandbox/packages/resolve` | admin | `POST /internal/admin/packages/resolve` | dry-run 依赖解析（依赖树/体积/冲突），返回 jobId |
+| POST | `/api/sandbox/packages/install` | admin | `POST /internal/admin/packages/install` | 构建新包层并激活 |
+| GET | `/api/sandbox/packages/jobs/{id}`、`/api/sandbox/packages/jobs?limit=` | viewer+ | `GET /internal/admin/packages/jobs*` | 任务状态/阶段/日志/解析结果、最近任务 |
+| GET | `/api/sandbox/packages/search?q=&limit=` | viewer+ | `GET /internal/admin/packages/search` | PyPI 包名搜索（安装弹窗；前缀优先、再子串，大小写不敏感，q 2..64 字符，limit 1..20）→ `{items:[{name}], query, total, index_ready}` |
+| GET | `/api/sandbox/packages/versions?name=` | viewer+ | `GET /internal/admin/packages/versions` | 可安装版本列表（版本倒序、非预发布优先、最多 100 条；返回 `{name, latest_version, summary, versions}`） |
+| POST | `/api/sandbox/packages/rollback` | admin | `POST /internal/admin/packages/rollback` | 回滚到历史 build |
+
+- **搜索与版本（安装弹窗）**：`search` / `versions` 只读代理，proxy 不重复校验 q/limit/name（app-sandbox 的 400 `{detail}` 原样回显）。包名索引由 app-sandbox 从 PEP 691 JSON simple 索引拉取，内存 + `packages.searchCachePath`（一行一个包名，mtime 为 TTL 锚点）双层缓存；索引不可用时返回 503 与可操作中文提示。版本 API 地址从 `packages.searchIndexUrl` 推导；出口可经 `packages.searchProxy`（语义同 `builderProxy`，空=直连）。详见 [smart-sandbox.md](smart-sandbox.md) §11。
+- **生效方式**：安装成功后**新 lease** 挂载新只读包层立即生效；旧 lease 不变（管理台可另行回收旧 lease）。
+- **审计**：解析/安装/回滚均落 app-sandbox `sandbox_audit`（`package.*`）与 app-admin `admin_audit`；actor = 登录管理员。
+- **角色**：viewer 只读（列表/日志/统计），安装/回滚/resolve 仅 admin；写操作 403 由 `requireAdmin()` 兜底。
+- **安全**：页面不展示包源凭证；安装只接受 spec 字符串，不允许任意 shell 命令。
+
+### 存储管理（新增，`/api/sandbox/storage*`）
+
+> 每 uid 的 `/workspace` 是持久命名卷（跨运行保留，空闲 TTL 默认 30 天 + 档位容量配额按 LRU 回收）；执行产物导出到 MinIO，按档位 TTL（free 7 天 / vip 30 天 / svip 90 天）+ 每 uid 配额 LRU + 孤儿对账 + MinIO lifecycle 兜底回收。管理台只做**查看与清理**，不提供产物内容下载。
+
+| 方法 | 路径 | 角色 | 上游 app-sandbox（`/internal/admin/*`） | 说明 |
+|---|---|---|---|---|
+| GET | `/api/sandbox/storage/overview` | viewer+ | `GET /internal/admin/storage/overview` | 工作区 + 产物汇总（总量/配额/临期/驱逐） |
+| GET | `/api/sandbox/storage/workspaces?limit=&sort=` | viewer+ | `GET /internal/admin/storage/workspaces` | 每 uid 工作区用量/最后访问/过期时间 |
+| POST | `/api/sandbox/storage/workspaces/{uid}/purge` | admin | `POST /internal/admin/storage/workspaces/{uid}/purge` | 清空该 uid 工作区文件 |
+| GET | `/api/sandbox/storage/artifacts?uid=&limit=` | viewer+ | `GET /internal/admin/storage/artifacts` | 产物统计/明细（元数据） |
+| POST | `/api/sandbox/storage/artifacts/purge` | admin | `POST /internal/admin/storage/artifacts/purge` | 按条件（`uid` / `before`）清理产物 |
+
+- **不可逆**：工作区 purge 与产物清理会删除对象与元数据，仅 admin 可执行；写操作双审计（`storage.*`）。
+- **viewer 只读**：只能查看用量/临期/统计，不显示清理按钮（后端 403 兜底）。
+- **保留策略说明**：页面展示与 [smart-sandbox.md](smart-sandbox.md) §2/§7 一致；策略在 app-sandbox 配置（`workspace.ttlSeconds`、`workspace.quota`、`artifacts.ttlByTier`、`artifacts.quotaByTier`、`artifacts.sweepIntervalSeconds`）。
+
+**错误映射**：未配置 → 503 `{detail:"sandbox 管理未配置"}`；上游 4xx → 原状态 + detail；上游 5xx/不可达/非法 JSON → 502 `{detail:"sandbox 服务不可用"}`。写操作成功后写 app-admin 审计（既有 `sandbox.execution.cancel` / `sandbox.lease.release`，新增依赖/存储写动作见上两节），审计失败则整次操作返回 500。
 
 **配置**（两边同时设置才启用；半配置自动清空并告警）：
 
@@ -310,9 +413,10 @@ cd app-go/app-admin && go test ./...   # 纯 httptest/内存（含 sqlite），�
 cd frontend-admin && pnpm build        # tsc --noEmit + vite build
 ```
 
-测试面分两层：
+测试面为**单一黑盒包 `tests/`**（`package tests`，项目惯例对齐 app-cloud / app-kg；`internal/**` 下不再有 `_test.go`），全部只经导出的公开面验证：`config.Load/Validate`、`internal/infra/mysql` 句柄与迁移/播种守护、`repo` 函数、`service` 构造器、`payops.Client`、`router.New(cfg, router.Deps)` + httptest，以及 `internal/integration/{cloud,sandbox}` 两个客户端的线上契约。测试用两个内存 SQLite（主库 admin_* / 支付库 pay_*）替代真实 MySQL。
 
-- **内联守护测试**（`internal/**`）：配置覆盖优先级、迁移守护（只建三张自有表，禁建 pay_*）、登录/限流/会话、角色闸门、分页参数校验、审核 reason 必填、审计写入、CORS/安全头、内容预览审计与非分享范围 404 语义、支付查询过滤与 DTO（uid string / 金额分）、grant 语义三例（新建/活跃顺延/过期起算）+ 日额度熔断、退款复核代理与未配置 404、控制台账户规则（不能删自己/最后一个 admin）。
-- **黑盒测试包 `tests/`**（独立 `package tests`，项目惯例对齐 app-cloud / app-kg）：经 httptest 打真实 Gin 路由 + 两个内存 SQLite（主库 admin_* / 支付库 pay_*），覆盖 SKU 目录 CRUD —— authz（viewer 403 / admin 放行 / 匿名 401）、字段校验、编码唯一冲突 409、编码不可改、删除/下架安全（无订单物理删除 / 有订单自动 DISABLED / 最后一个在售商品 409）、列表形状（id/tier/status/排序）、`admin_audit` before-after 与 `pay-audit.jsonl` 事件、支付模块未配置时的 503 gate。
+- **路由 / 服务 / 配置 / DB 守护**：配置覆盖优先级与校验、迁移守护（只建五张自有表，禁建 `pay_*`，含 device_hash 就地升级 + 展品 6 条默认播种幂等）、登录/限流/会话、设备与 IP 绑定、可信代理、CORS/安全头、角色闸门、分页参数校验、审核 reason 必填与审计、内容预览审计与非分享范围 404 语义、企业账户生命周期（邀请创建/激活/登录、过期与已用 token、邀请轮换、停用/邀请/锁定登录拒绝、5 次失败锁定 15 分钟 + 解锁、邮箱唯一、PATCH 资料、不能删/停用/改自己角色、最后 active admin 保护、撤销全部会话、密码策略）、展品 CMS（CRUD / 公开投影仅 enabled 且无管理字段 / reorder 精确集合 / 校验 / authz）、沙箱代理读写审计与上游错误映射、支付查询/过滤与 DTO（uid string / 金额分）、grant 语义三例（新建/活跃顺延/过期起算）+ 日额度熔断、退款复核代理与未配置 404、SKU 目录 CRUD（authz / 校验 / 唯一冲突 409 / 删除下架安全 / 最后在售 409）。
+- **客户端契约**（`tests/cloud_client_test.go`、`tests/sandbox_client_test.go`）：httptest 假上游锁定预览 URL 与 Bearer 头、管理面 `/internal/admin` 前缀与 `X-Admin-Token`、查询/请求体逐字透传、4xx `{detail}` 回显、5xx/传输/JSON 解码失败折叠为统一错误（sandbox 401/403 折为不可用，避免误踢登录）。
+- **真实 MySQL 只读守护**（`tests/shares_query_live_test.go`）：仅在 `APPADMIN_TEST_DSN` 指向 dev/共享库时运行，否则 skip。
 
 > 后端架构与红线见根 `AGENTS.md` §2.21（本地开发规范，不入 git）；原 `app-pay-admin` 设计文档（`plan/1.0.9-PayAdmin`）与 `docs/app-pay-admin.md` 已随服务退役删除。

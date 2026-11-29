@@ -67,6 +67,10 @@ type testEnv struct {
 	executions *ExecutionService
 	sweeper    *Sweeper
 	artifacts  *FakeArtifactStore
+	workspace  *WorkspaceManager
+	lifecycle  *ArtifactLifecycle
+	packages   *PackageService
+	pipGuard   *PipGuard
 }
 
 func newTestEnv(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.Config, *runtime.Fake)) *testEnv {
@@ -79,9 +83,17 @@ func newTestEnv(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.C
 	store := repo.NewMemory()
 	m := metrics.New()
 	quota := NewQuotaService(cfg, store, m)
+	workspace := NewWorkspaceManager(cfg, rt, store, store, store, store, quota, m)
+	packages := NewPackageService(PackageDeps{
+		Config: cfg, Runtime: rt, Packages: store, Events: store, Audit: store, Metrics: m,
+	})
+	pipGuard := NewPipGuard(cfg, rt, store, m)
 	leases := NewLeaseManager(cfg, rt, store, store, store, quota, m)
+	leases.SetWorkspaceManager(workspace)
+	leases.SetPackageLayerProvider(packages)
 	admission := NewAdmission(cfg, m)
 	artifactStore := NewFakeArtifactStore()
+	lifecycle := NewArtifactLifecycle(cfg, store, artifactStore, store, quota, m)
 	executions := NewExecutionService(ExecutionDeps{
 		Config:        cfg,
 		Executions:    store,
@@ -93,10 +105,14 @@ func newTestEnv(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.C
 		Admission:     admission,
 		Runtime:       rt,
 		ArtifactStore: artifactStore,
+		Workspace:     workspace,
+		Lifecycle:     lifecycle,
+		PipGuard:      pipGuard,
 		Metrics:       m,
 	})
 	leases.SetCanceler(executions)
 	sweeper := NewSweeper(cfg, store, leases, executions, store, rt, m)
+	sweeper.SetStorage(workspace, lifecycle)
 	env := &testEnv{
 		cfg:        cfg,
 		store:      store,
@@ -108,10 +124,18 @@ func newTestEnv(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.C
 		executions: executions,
 		sweeper:    sweeper,
 		artifacts:  artifactStore,
+		workspace:  workspace,
+		lifecycle:  lifecycle,
+		packages:   packages,
+		pipGuard:   pipGuard,
+	}
+	if cfg.Packages.Enabled {
+		packages.Start(context.Background())
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
+		env.packages.Shutdown(ctx)
 		env.executions.Shutdown(ctx)
 	})
 	return env

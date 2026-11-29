@@ -1,6 +1,7 @@
 // app-admin entrypoint: load config, init the shared bilirag MySQL, run the
-// owned-table Migrate (admin_user / admin_session / admin_audit ONLY — the
-// guard test in internal/db pins this), seed the default console admin
+// owned-table Migrate (admin_user / admin_session / admin_audit / admin_invite
+// / admin_showcase_item ONLY — the guard test in internal/infra/mysql pins
+// this), seed the default console admin
 // account, optionally open the SECOND app_pay connection (payment console),
 // serve /health + /api/* on 8016, graceful shutdown.
 //
@@ -27,14 +28,14 @@ import (
 
 	_ "time/tzdata" // embed IANA tz database so Asia/Shanghai works in distroless
 
-	"app-admin/internal/cloud"
 	"app-admin/internal/config"
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
+	"app-admin/internal/integration/cloud"
+	"app-admin/internal/integration/sandbox"
 	"app-admin/internal/logger"
 	"app-admin/internal/payops"
 	"app-admin/internal/repo"
 	"app-admin/internal/router"
-	"app-admin/internal/sandbox"
 	"app-admin/internal/service"
 )
 
@@ -111,15 +112,17 @@ func main() {
 	}
 
 	// MySQL (GORM): the shared bilirag database. cloud_shares / users / rbac_*
-	// rows are read or the four moderation columns are UPDATEd — db.Migrate
-	// must only ever create the three admin_* own tables.
-	if err := db.Init(cfg.RDBMS.URL, cfg.RDBMS.MaxOpenConns, cfg.RDBMS.MaxIdleConns, cfg.RDBMS.ConnMaxLifetime, cfg.App.Debug); err != nil {
+	// rows are read or the four moderation columns are UPDATEd — mysql.Migrate
+	// must only ever create the FIVE admin_* own tables (admin_user /
+	// admin_session / admin_audit / admin_invite / admin_showcase_item), then
+	// additive-AutoMigrate them and seed the showcase defaults.
+	if err := mysql.Init(cfg.RDBMS.URL, cfg.RDBMS.MaxOpenConns, cfg.RDBMS.MaxIdleConns, cfg.RDBMS.ConnMaxLifetime, cfg.App.Debug); err != nil {
 		slog.Error("init mysql failed", "err", err)
 		os.Exit(1)
 	}
-	defer db.Close()
+	defer mysql.Close()
 
-	if err := db.Migrate(); err != nil {
+	if err := mysql.Migrate(); err != nil {
 		slog.Error("db migrate failed", "err", err)
 		os.Exit(1)
 	}
@@ -151,11 +154,11 @@ func main() {
 		payAudit    *service.PayAudit
 	)
 	if payURL := strings.TrimSpace(cfg.PayRDBMS.URL); payURL != "" {
-		if err := db.PayInit(payURL, cfg.PayRDBMS.MaxOpenConns, cfg.PayRDBMS.MaxIdleConns,
+		if err := mysql.PayInit(payURL, cfg.PayRDBMS.MaxOpenConns, cfg.PayRDBMS.MaxIdleConns,
 			cfg.PayRDBMS.ConnMaxLifetime, cfg.App.Debug); err != nil {
 			slog.Error("[PAY] pay database unavailable — payment console DISABLED", "err", err)
 		} else {
-			defer db.PayClose()
+			defer mysql.PayClose()
 			// Fund-operation JSONL trail (SHA-256 hash chain, 365d retention).
 			payAudit = service.NewPayAudit(cfg.Pay.AuditFile)
 			defer payAudit.Close()
@@ -208,8 +211,10 @@ func main() {
 	audits := service.NewAuditService()
 	sandboxSvc := service.NewSandboxService(sandboxAdmin)
 	// Console account management (admin_user) is independent of the payment
-	// database and therefore always wired.
+	// database and therefore always wired; the showcase CMS rides on the same
+	// connection.
 	consoleUsers := service.NewConsoleUserService()
+	showcases := service.NewShowcaseService()
 
 	handler := router.New(cfg, router.Deps{
 		Auth:        auth,
@@ -221,6 +226,7 @@ func main() {
 		Grants:      payGrants,
 		PayProducts: payProducts,
 		Console:     consoleUsers,
+		Showcase:    showcases,
 		Ops:         payOps,
 		PayAudit:    payAudit,
 	})

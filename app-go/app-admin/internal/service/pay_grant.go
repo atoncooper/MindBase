@@ -34,7 +34,7 @@ import (
 	"strconv"
 	"time"
 
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 	"app-admin/internal/repo"
 
@@ -90,7 +90,7 @@ func (s *PayGrantService) checkDailyQuota(ctx context.Context, requestedDays int
 	now := time.Now()
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	var count, totalDays int64
-	if err := db.PayDB.WithContext(ctx).Raw(
+	if err := mysql.PayDB.WithContext(ctx).Raw(
 		"SELECT COUNT(*), COALESCE(SUM(days), 0) FROM pay_membership_event "+
 			"WHERE type = 'ADMIN_GRANT' AND created_at >= ?", dayStart,
 	).Row().Scan(&count, &totalDays); err != nil {
@@ -119,7 +119,7 @@ func (s *PayGrantService) Grant(ctx context.Context, operator string, uid int64,
 		return nil, err
 	}
 	var res *GrantResult
-	err := db.PayDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := mysql.PayDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var m model.PayMembership
 		err := withRowLock(tx).Where("uid = ?", uid).First(&m).Error
 		now := time.Now()

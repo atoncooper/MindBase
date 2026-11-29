@@ -113,6 +113,15 @@ func normalizeUserQuery(rawValue, rawMode string) (repo.UserQuery, UserQueryMode
 	return repo.UserQuery{Mode: mode, Value: value}, UserQueryMode(mode), nil
 }
 
+// NormalizeUserQuery is the black-box test seam for the query normalizer.
+// Project convention keeps ALL test files in the top-level tests/ package
+// (docs/app-admin.md §测试), so the lookup-mode guard exercises this thin
+// exported alias instead of moving the test back under internal/. No logic and
+// no behavior change: it delegates to normalizeUserQuery.
+func NormalizeUserQuery(rawValue, rawMode string) (repo.UserQuery, UserQueryMode, error) {
+	return normalizeUserQuery(rawValue, rawMode)
+}
+
 // UserService is stateless; wires repo reads into DTOs.
 type UserService struct{}
 

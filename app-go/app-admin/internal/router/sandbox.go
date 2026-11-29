@@ -20,8 +20,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
-	"app-admin/internal/sandbox"
+	"app-admin/internal/integration/sandbox"
 
 	"github.com/gin-gonic/gin"
 )
@@ -39,9 +40,32 @@ func (r *Router) registerSandboxRoutes(api *gin.RouterGroup) {
 	read.GET("/audit", r.apiSandboxAudit)
 	read.GET("/config", r.apiSandboxConfig)
 
+	// Smart-sandbox supply chain (依赖管理, docs/smart-sandbox.md §4/§5):
+	// read-only inventory/events/jobs for viewers, resolve/install/rollback for
+	// admins only.
+	read.GET("/packages", r.apiSandboxPackages)
+	// PyPI search + version picker for the install dialog: discovery reads are
+	// viewer-visible like the rest of the package inventory.
+	read.GET("/packages/search", r.apiSandboxPackageSearch)
+	read.GET("/packages/versions", r.apiSandboxPackageVersions)
+	read.GET("/packages/events", r.apiSandboxPackageEvents)
+	read.GET("/packages/jobs", r.apiSandboxPackageJobs)
+	read.GET("/packages/jobs/:id", r.apiSandboxPackageJob)
+
+	// Smart-sandbox storage (存储管理): workspace usage + artifact totals are
+	// viewer-visible; purge is the destructive admin half.
+	read.GET("/storage/overview", r.apiSandboxStorageOverview)
+	read.GET("/storage/workspaces", r.apiSandboxStorageWorkspaces)
+	read.GET("/storage/artifacts", r.apiSandboxStorageArtifacts)
+
 	write := api.Group("/sandbox", requireAdmin())
 	write.POST("/executions/:id/cancel", r.apiSandboxCancelExecution)
 	write.POST("/leases/:id/release", r.apiSandboxReleaseLease)
+	write.POST("/packages/resolve", r.apiSandboxResolvePackages)
+	write.POST("/packages/install", r.apiSandboxInstallPackages)
+	write.POST("/packages/rollback", r.apiSandboxRollbackPackages)
+	write.POST("/storage/workspaces/:uid/purge", r.apiSandboxPurgeWorkspace)
+	write.POST("/storage/artifacts/purge", r.apiSandboxPurgeArtifacts)
 }
 
 func (r *Router) apiSandboxOverview(c *gin.Context) {
@@ -127,6 +151,277 @@ func (r *Router) apiSandboxConfig(c *gin.Context) {
 	body, err := r.sandbox.RuntimeConfig(c.Request.Context())
 	respondSandbox(c, body, err, "sandbox runtime config")
 }
+
+// ── package layer (依赖管理) ─────────────────────────────────────────
+
+func (r *Router) apiSandboxPackages(c *gin.Context) {
+	body, err := r.sandbox.Packages(c.Request.Context())
+	respondSandbox(c, body, err, "sandbox packages")
+}
+
+// apiSandboxPackageSearch — GET /api/sandbox/packages/search?q=&limit= (viewer+).
+// app-sandbox validates q (2..64) and limit (1..20); the proxy forwards both
+// verbatim and echoes the upstream 400 {detail} so the console shows the exact
+// reason.
+func (r *Router) apiSandboxPackageSearch(c *gin.Context) {
+	body, err := r.sandbox.PackageSearch(c.Request.Context(), sandboxQuery(c, "q", "limit"))
+	respondSandbox(c, body, err, "sandbox package search")
+}
+
+// apiSandboxPackageVersions — GET /api/sandbox/packages/versions?name=
+// (viewer+): the installable release list of one distribution.
+func (r *Router) apiSandboxPackageVersions(c *gin.Context) {
+	body, err := r.sandbox.PackageVersions(c.Request.Context(), c.Query("name"))
+	respondSandbox(c, body, err, "sandbox package versions")
+}
+
+func (r *Router) apiSandboxPackageEvents(c *gin.Context) {
+	if !validSandboxLimit(c) {
+		return
+	}
+	body, err := r.sandbox.PackageEvents(c.Request.Context(), sandboxQuery(c, "limit", "source"))
+	respondSandbox(c, body, err, "sandbox package events")
+}
+
+func (r *Router) apiSandboxPackageJobs(c *gin.Context) {
+	if !validSandboxLimit(c) {
+		return
+	}
+	body, err := r.sandbox.PackageJobs(c.Request.Context(), sandboxQuery(c, "limit"))
+	respondSandbox(c, body, err, "sandbox package jobs")
+}
+
+func (r *Router) apiSandboxPackageJob(c *gin.Context) {
+	id, ok := packageJobID(c)
+	if !ok {
+		return
+	}
+	body, err := r.sandbox.PackageJob(c.Request.Context(), id)
+	respondSandbox(c, body, err, "sandbox package job")
+}
+
+// sandboxPackageSpecsRequest is the shared body of resolve/install. python pins
+// the resolver interpreter (resolve only) and note labels the build (install
+// only, upstream contract); both also feed the app-admin ledger.
+type sandboxPackageSpecsRequest struct {
+	Specs  []string `json:"specs"`
+	Python string   `json:"python"`
+	Note   string   `json:"note"`
+}
+
+func (r *Router) apiSandboxResolvePackages(c *gin.Context) {
+	specs, python, _, ok := bindPackageSpecs(c)
+	if !ok {
+		return
+	}
+	admin, _ := identityOf(c)
+	body, err := r.sandbox.ResolvePackages(c.Request.Context(), admin.Username, specs, python)
+	respondSandbox(c, body, err, "sandbox package resolve")
+}
+
+// apiSandboxInstallPackages — POST /api/sandbox/packages/install (admin): build
+// the new package layer and activate it; new leases import it immediately.
+func (r *Router) apiSandboxInstallPackages(c *gin.Context) {
+	specs, _, note, ok := bindPackageSpecs(c)
+	if !ok {
+		return
+	}
+	admin, _ := identityOf(c)
+	body, err := r.sandbox.InstallPackages(c.Request.Context(), admin.Username, specs, note)
+	respondSandbox(c, body, err, "sandbox package install")
+}
+
+// apiSandboxRollbackPackages — POST /api/sandbox/packages/rollback (admin):
+// re-activate a historical build. buildId is the opaque UUID from the jobs list.
+func (r *Router) apiSandboxRollbackPackages(c *gin.Context) {
+	var req struct {
+		BuildID string `json:"buildId"`
+		Reason  string `json:"reason"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "请求体必须是 JSON（buildId 必填）")
+		return
+	}
+	buildID := strings.TrimSpace(req.BuildID)
+	if buildID == "" || len(buildID) > 64 {
+		detail(c, http.StatusBadRequest, "buildId 必须是非空构建 ID（≤64 字符）")
+		return
+	}
+	admin, _ := identityOf(c)
+	body, err := r.sandbox.RollbackPackages(c.Request.Context(), admin.Username, buildID, req.Reason)
+	respondSandbox(c, body, err, "sandbox package rollback")
+}
+
+// ── storage (存储管理) ───────────────────────────────────────────────
+
+func (r *Router) apiSandboxStorageOverview(c *gin.Context) {
+	body, err := r.sandbox.StorageOverview(c.Request.Context())
+	respondSandbox(c, body, err, "sandbox storage overview")
+}
+
+func (r *Router) apiSandboxStorageWorkspaces(c *gin.Context) {
+	if !validSandboxLimit(c) {
+		return
+	}
+	body, err := r.sandbox.StorageWorkspaces(c.Request.Context(),
+		sandboxQuery(c, "limit", "sort", "state"))
+	respondSandbox(c, body, err, "sandbox storage workspaces")
+}
+
+func (r *Router) apiSandboxStorageArtifacts(c *gin.Context) {
+	if !validSandboxLimit(c) {
+		return
+	}
+	if v := c.Query("uid"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err != nil || n <= 0 {
+			detail(c, http.StatusBadRequest, "uid 必须是正整数")
+			return
+		}
+	}
+	body, err := r.sandbox.StorageArtifacts(c.Request.Context(), sandboxQuery(c, "uid", "limit", "sort"))
+	respondSandbox(c, body, err, "sandbox storage artifacts")
+}
+
+// apiSandboxPurgeWorkspace — POST /api/sandbox/storage/workspaces/:uid/purge
+// (admin): empty one uid's persistent workspace volume. The optional reason is
+// ledger-only (the upstream purge takes no body).
+func (r *Router) apiSandboxPurgeWorkspace(c *gin.Context) {
+	uid, err := strconv.ParseInt(strings.TrimSpace(c.Param("uid")), 10, 64)
+	if err != nil || uid <= 0 {
+		detail(c, http.StatusBadRequest, "uid 必须是正整数")
+		return
+	}
+	var req sandboxActionRequest
+	_ = c.ShouldBindJSON(&req)
+	admin, _ := identityOf(c)
+	body, err := r.sandbox.PurgeWorkspace(c.Request.Context(), admin.Username, uid, req.Reason)
+	respondSandbox(c, body, err, "sandbox workspace purge")
+}
+
+// sandboxArtifactPurgeRequest is the conditional artifact purge body: uid and
+// before are optional, but at least one is required upstream (a blanket purge
+// is rejected — the upstream 400 is echoed).
+type sandboxArtifactPurgeRequest struct {
+	UID    *int64 `json:"uid"`
+	Before string `json:"before"`
+	Reason string `json:"reason"`
+}
+
+func (r *Router) apiSandboxPurgeArtifacts(c *gin.Context) {
+	var req sandboxArtifactPurgeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "请求体必须是 JSON（uid/before 可选）")
+		return
+	}
+	if req.UID != nil && *req.UID <= 0 {
+		detail(c, http.StatusBadRequest, "uid 必须是正整数")
+		return
+	}
+	before := strings.TrimSpace(req.Before)
+	if before != "" {
+		// Contract: RFC3339 or a plain date (YYYY-MM-DD, interpreted by the
+		// control plane); anything else is rejected before the upstream call.
+		if _, err := time.Parse(time.RFC3339, before); err != nil {
+			if _, dateErr := time.Parse("2006-01-02", before); dateErr != nil {
+				detail(c, http.StatusBadRequest, "before 必须是 RFC3339 或 YYYY-MM-DD 时间")
+				return
+			}
+		}
+	}
+	admin, _ := identityOf(c)
+	body, err := r.sandbox.PurgeArtifacts(c.Request.Context(), admin.Username, req.UID, before, req.Reason)
+	respondSandbox(c, body, err, "sandbox artifacts purge")
+}
+
+// bindPackageSpecs parses and validates the resolve/install body. Only package
+// specs are accepted — never shell commands: each spec is bounded, must not look
+// like a pip option, and must not contain control characters. The upstream
+// resolver stays the authority on syntax/extras/markers.
+func bindPackageSpecs(c *gin.Context) ([]string, string, string, bool) {
+	var req sandboxPackageSpecsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "请求体必须是 JSON（specs 必填）")
+		return nil, "", "", false
+	}
+	specs := make([]string, 0, len(req.Specs))
+	for _, raw := range req.Specs {
+		spec := strings.TrimSpace(raw)
+		if spec == "" {
+			continue
+		}
+		if len([]rune(spec)) > maxPackageSpecRunes {
+			detail(c, http.StatusBadRequest, "单个依赖 spec 不能超过 200 字符")
+			return nil, "", "", false
+		}
+		if strings.HasPrefix(spec, "-") {
+			detail(c, http.StatusBadRequest, "依赖 spec 不能以 - 开头（只接受包名/版本约束）")
+			return nil, "", "", false
+		}
+		if hasControlRune(spec) {
+			detail(c, http.StatusBadRequest, "依赖 spec 不能包含换行或控制字符")
+			return nil, "", "", false
+		}
+		specs = append(specs, spec)
+	}
+	if len(specs) == 0 {
+		detail(c, http.StatusBadRequest, "specs 至少需要一个依赖（例如 requests==2.32.3）")
+		return nil, "", "", false
+	}
+	if len(specs) > maxPackageSpecs {
+		detail(c, http.StatusBadRequest, "一次最多解析/安装 20 个依赖")
+		return nil, "", "", false
+	}
+	python := strings.TrimSpace(req.Python)
+	if python != "" {
+		if len(python) > 16 || strings.Trim(python, "0123456789.") != "" {
+			detail(c, http.StatusBadRequest, "python 版本格式无效（例如 3.12）")
+			return nil, "", "", false
+		}
+	}
+	return specs, python, strings.TrimSpace(req.Note), true
+}
+
+// hasControlRune reports whether s contains an ASCII control character (other
+// than the already-trimmed whitespace), i.e. a value trying to smuggle a
+// second command or option into the builder.
+func hasControlRune(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// validSandboxLimit validates the shared ?limit= window when present; the
+// upstream clamps an omitted value to its own default.
+func validSandboxLimit(c *gin.Context) bool {
+	raw := strings.TrimSpace(c.Query("limit"))
+	if raw == "" {
+		return true
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 500 {
+		detail(c, http.StatusBadRequest, "limit 必须是 1..500 的整数")
+		return false
+	}
+	return true
+}
+
+// packageJobID reads the :id path segment of a build job (UUID).
+func packageJobID(c *gin.Context) (string, bool) {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" || len(id) > 64 {
+		detail(c, http.StatusBadRequest, "任务 ID 无效")
+		return "", false
+	}
+	return id, true
+}
+
+const (
+	maxPackageSpecs     = 20
+	maxPackageSpecRunes = 200
+)
 
 // sandboxActionRequest is the optional confirm-dialog body of a sandbox write;
 // the reason only feeds the app-admin ledger (the upstream API takes none).

@@ -227,6 +227,12 @@ func (r *Router) apiLogin(c *gin.Context) {
 		detail(c, http.StatusTooManyRequests, "too many failed attempts, retry after the cooldown")
 	case errors.Is(err, service.ErrInvalidCredentials):
 		detail(c, http.StatusUnauthorized, "invalid credentials")
+	case errors.Is(err, service.ErrLoginAccountDisabled):
+		detail(c, http.StatusForbidden, "账户已停用")
+	case errors.Is(err, service.ErrLoginAccountInvited):
+		detail(c, http.StatusForbidden, "账户未激活，请使用激活链接")
+	case errors.Is(err, service.ErrLoginAccountLocked):
+		detail(c, http.StatusLocked, "账户已锁定，请稍后重试或联系管理员")
 	case err != nil:
 		serverError(c, err, "login")
 	default:

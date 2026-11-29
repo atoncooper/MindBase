@@ -39,6 +39,7 @@ import {
   createRenderComparisonTool,
   createRenderDiagramTool,
   createRenderPlotTool,
+  createRenderThreeTool,
 } from "../tools/render/index.js";
 import { createFetchWebpageTool } from "../tools/web/fetch-page.js";
 import { createWebSearchTool } from "../tools/web/search.js";
@@ -427,6 +428,7 @@ export async function bootstrap() {
   // rendered by the web client with trusted components (no HTML/JS from the
   // model, no iframe).
   registry.register(createRenderPlotTool());
+  registry.register(createRenderThreeTool());
   registry.register(createRenderDiagramTool());
   registry.register(createRenderChartTool());
   registry.register(createRenderComparisonTool());

@@ -22,25 +22,41 @@ type Memory struct {
 	leases     map[string]model.SandboxLease
 	executions map[string]model.SandboxExecution
 	artifacts  []model.SandboxArtifact
+	workspaces map[int64]model.SandboxWorkspace
 	usage      map[string]model.SandboxUsageDaily
 	audits     []model.SandboxAudit
+
+	// Package layer (smart sandbox): active manifest, async jobs, installed
+	// manifest mirror and missing-dependency telemetry.
+	packageLayer      *model.SandboxPackageLayer
+	packageBuilds     map[string]model.SandboxPackageBuild
+	installedPackages map[string]model.SandboxPackage
+	packageEvents     map[string]model.SandboxPackageEvent
 }
 
 // NewMemory returns an empty in-memory store.
 func NewMemory() *Memory {
 	return &Memory{
-		leases:     make(map[string]model.SandboxLease),
-		executions: make(map[string]model.SandboxExecution),
-		usage:      make(map[string]model.SandboxUsageDaily),
+		leases:            make(map[string]model.SandboxLease),
+		executions:        make(map[string]model.SandboxExecution),
+		artifacts:         make([]model.SandboxArtifact, 0),
+		workspaces:        make(map[int64]model.SandboxWorkspace),
+		usage:             make(map[string]model.SandboxUsageDaily),
+		packageBuilds:     make(map[string]model.SandboxPackageBuild),
+		installedPackages: make(map[string]model.SandboxPackage),
+		packageEvents:     make(map[string]model.SandboxPackageEvent),
 	}
 }
 
 var (
-	_ LeaseRepo     = (*Memory)(nil)
-	_ ExecutionRepo = (*Memory)(nil)
-	_ ArtifactRepo  = (*Memory)(nil)
-	_ UsageRepo     = (*Memory)(nil)
-	_ AuditRepo     = (*Memory)(nil)
+	_ LeaseRepo        = (*Memory)(nil)
+	_ ExecutionRepo    = (*Memory)(nil)
+	_ ArtifactRepo     = (*Memory)(nil)
+	_ UsageRepo        = (*Memory)(nil)
+	_ AuditRepo        = (*Memory)(nil)
+	_ WorkspaceRepo    = (*Memory)(nil)
+	_ PackageRepo      = (*Memory)(nil)
+	_ PackageEventRepo = (*Memory)(nil)
 )
 
 func intPtrCopy(p *int) *int {
@@ -452,6 +468,18 @@ func (m *Memory) ListExecutionsByUID(_ context.Context, uid int64, limit int) ([
 	return truncateExecutions(out, limit), nil
 }
 
+func (m *Memory) CountActiveExecutionsByUID(_ context.Context, uid int64) (int64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var n int64
+	for _, e := range m.executions {
+		if e.UID == uid && inStates(e.Status, model.ExecActiveStates) {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func truncateExecutions(rows []model.SandboxExecution, limit int) []model.SandboxExecution {
 	limit = clampLimit(limit)
 	if len(rows) > limit {
@@ -738,4 +766,447 @@ func paginateExecutions(rows []model.SandboxExecution, page, pageSize int) []mod
 		end = len(rows)
 	}
 	return rows[start:end]
+}
+
+// ── artifacts (lifecycle) ────────────────────────────────────────────
+
+func cloneArtifact(a model.SandboxArtifact) model.SandboxArtifact {
+	a.ExpiresAt = timePtrCopy(a.ExpiresAt)
+	a.LastAccessAt = timePtrCopy(a.LastAccessAt)
+	return a
+}
+
+func (m *Memory) GetArtifact(_ context.Context, id string) (*model.SandboxArtifact, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, a := range m.artifacts {
+		if a.ID == id {
+			out := cloneArtifact(a)
+			return &out, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *Memory) ListArtifactsByUID(_ context.Context, uid int64, order string, limit int) ([]model.SandboxArtifact, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]model.SandboxArtifact, 0)
+	for _, a := range m.artifacts {
+		if a.UID == uid {
+			out = append(out, cloneArtifact(a))
+		}
+	}
+	sortArtifacts(out, order)
+	limit = clampLimit(limit)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *Memory) SumArtifactBytesByUID(_ context.Context, uid int64) (int64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var total int64
+	for _, a := range m.artifacts {
+		if a.UID == uid {
+			total += a.SizeBytes
+		}
+	}
+	return total, nil
+}
+
+func (m *Memory) DeleteArtifacts(_ context.Context, ids []string) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		wanted[id] = struct{}{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	kept := make([]model.SandboxArtifact, 0, len(m.artifacts))
+	var deleted int64
+	for _, a := range m.artifacts {
+		if _, ok := wanted[a.ID]; ok {
+			deleted++
+			continue
+		}
+		kept = append(kept, a)
+	}
+	m.artifacts = kept
+	return deleted, nil
+}
+
+func (m *Memory) TouchArtifactAccess(_ context.Context, ids []string, at time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		wanted[id] = struct{}{}
+	}
+	stamp := at.UTC()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.artifacts {
+		if _, ok := wanted[m.artifacts[i].ID]; ok {
+			m.artifacts[i].LastAccessAt = timePtrCopy(&stamp)
+		}
+	}
+	return nil
+}
+
+func (m *Memory) ListArtifactsMissingExpiry(_ context.Context, limit int) ([]model.SandboxArtifact, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]model.SandboxArtifact, 0)
+	for _, a := range m.artifacts {
+		if a.ExpiresAt != nil {
+			continue
+		}
+		out = append(out, cloneArtifact(a))
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].CreatedAt.IsZero() || out[j].CreatedAt.IsZero() {
+			return out[i].CreatedAt.IsZero()
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *Memory) SetArtifactExpiry(_ context.Context, id string, expiresAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.artifacts {
+		if m.artifacts[i].ID == id && m.artifacts[i].ExpiresAt == nil {
+			expires := expiresAt
+			m.artifacts[i].ExpiresAt = &expires
+			return nil
+		}
+	}
+	return nil
+}
+
+func (m *Memory) ListExpiredArtifacts(_ context.Context, now time.Time, limit int) ([]model.SandboxArtifact, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]model.SandboxArtifact, 0)
+	for _, a := range m.artifacts {
+		if a.Pinned || a.ExpiresAt == nil || a.ExpiresAt.After(now) {
+			continue
+		}
+		out = append(out, cloneArtifact(a))
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].ExpiresAt == nil || out[j].ExpiresAt == nil {
+			return out[i].ExpiresAt == nil
+		}
+		return out[i].ExpiresAt.Before(*out[j].ExpiresAt)
+	})
+	limit = clampLimit(limit)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *Memory) ListArtifactUsageByUID(_ context.Context) ([]ArtifactUsage, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	agg := make(map[int64]ArtifactUsage)
+	for _, a := range m.artifacts {
+		row := agg[a.UID]
+		row.UID = a.UID
+		row.Count++
+		row.Bytes += a.SizeBytes
+		agg[a.UID] = row
+	}
+	out := make([]ArtifactUsage, 0, len(agg))
+	for _, row := range agg {
+		out = append(out, row)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].UID < out[j].UID })
+	return out, nil
+}
+
+func (m *Memory) ListArtifactObjectKeys(_ context.Context, limit int) ([]ArtifactObjectRow, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]ArtifactObjectRow, 0, len(m.artifacts))
+	for _, a := range m.artifacts {
+		out = append(out, ArtifactObjectRow{ID: a.ID, UID: a.UID, ObjectKey: a.ObjectKey, SizeBytes: a.SizeBytes})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	limit = clampLimit(limit)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *Memory) ListArtifactsFiltered(_ context.Context, filter ArtifactFilter) ([]model.SandboxArtifact, int64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]model.SandboxArtifact, 0)
+	for _, a := range m.artifacts {
+		if filter.UID != nil && a.UID != *filter.UID {
+			continue
+		}
+		if filter.Before != nil && a.CreatedAt.After(*filter.Before) {
+			continue
+		}
+		out = append(out, cloneArtifact(a))
+	}
+	sortArtifacts(out, filter.Sort)
+	page, pageSize := NormalizePagination(filter.Page, filter.PageSize)
+	start := PageOffset(page, pageSize)
+	if start > len(out) {
+		return []model.SandboxArtifact{}, int64(len(out)), nil
+	}
+	end := start + pageSize
+	if end > len(out) {
+		end = len(out)
+	}
+	return out[start:end], int64(len(out)), nil
+}
+
+func (m *Memory) ArtifactStorageStats(_ context.Context, now time.Time) (ArtifactStats, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var stats ArtifactStats
+	soon := now.Add(7 * 24 * time.Hour)
+	for _, a := range m.artifacts {
+		stats.Count++
+		stats.Bytes += a.SizeBytes
+		if a.Pinned {
+			stats.Pinned++
+		}
+		if a.ExpiresAt != nil && a.ExpiresAt.After(now) && !a.ExpiresAt.After(soon) {
+			stats.ExpiringSoon++
+		}
+	}
+	return stats, nil
+}
+
+// sortArtifacts applies the shared ordering keys to a slice in place.
+func sortArtifacts(rows []model.SandboxArtifact, order string) {
+	switch order {
+	case ArtifactOrderSizeDesc:
+		sort.SliceStable(rows, func(i, j int) bool { return rows[i].SizeBytes > rows[j].SizeBytes })
+	case ArtifactOrderExpiresAsc:
+		sort.SliceStable(rows, func(i, j int) bool {
+			if rows[i].ExpiresAt == nil || rows[j].ExpiresAt == nil {
+				return rows[j].ExpiresAt == nil && rows[i].ExpiresAt != nil
+			}
+			return rows[i].ExpiresAt.Before(*rows[j].ExpiresAt)
+		})
+	case ArtifactOrderLRUAsc:
+		sort.SliceStable(rows, func(i, j int) bool {
+			if rows[i].LastAccessAt == nil || rows[j].LastAccessAt == nil {
+				return rows[i].LastAccessAt == nil && rows[j].LastAccessAt != nil
+			}
+			return rows[i].LastAccessAt.Before(*rows[j].LastAccessAt)
+		})
+	default:
+		sort.SliceStable(rows, func(i, j int) bool {
+			if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
+				return rows[i].CreatedAt.After(rows[j].CreatedAt)
+			}
+			return rows[i].ID > rows[j].ID
+		})
+	}
+}
+
+// ── workspaces ───────────────────────────────────────────────────────
+
+func cloneWorkspace(w model.SandboxWorkspace) model.SandboxWorkspace {
+	w.LastAccessAt = timePtrCopy(w.LastAccessAt)
+	w.LastWriteAt = timePtrCopy(w.LastWriteAt)
+	w.ExpiresAt = timePtrCopy(w.ExpiresAt)
+	return w
+}
+
+func (m *Memory) GetWorkspace(_ context.Context, uid int64) (*model.SandboxWorkspace, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	w, ok := m.workspaces[uid]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	out := cloneWorkspace(w)
+	return &out, nil
+}
+
+func (m *Memory) SaveWorkspace(_ context.Context, workspace *model.SandboxWorkspace) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.workspaces[workspace.UID] = cloneWorkspace(*workspace)
+	return nil
+}
+
+func (m *Memory) TouchWorkspaceAccess(_ context.Context, uid int64, at, expiresAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w, ok := m.workspaces[uid]
+	if !ok {
+		return ErrNotFound
+	}
+	access := at.UTC()
+	expires := expiresAt.UTC()
+	w.LastAccessAt = &access
+	w.ExpiresAt = &expires
+	w.UpdatedAt = access
+	m.workspaces[uid] = w
+	return nil
+}
+
+func (m *Memory) UpdateWorkspaceUsage(_ context.Context, uid, usedBytes int64, lastWriteAt time.Time, state string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w, ok := m.workspaces[uid]
+	if !ok {
+		return ErrNotFound
+	}
+	stamp := lastWriteAt.UTC()
+	w.UsedBytes = usedBytes
+	w.LastWriteAt = &stamp
+	w.LastAccessAt = &stamp
+	w.UpdatedAt = stamp
+	if state != "" {
+		w.State = state
+	}
+	m.workspaces[uid] = w
+	return nil
+}
+
+func (m *Memory) SetWorkspaceState(_ context.Context, uid int64, state string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w, ok := m.workspaces[uid]
+	if !ok {
+		return ErrNotFound
+	}
+	w.State = state
+	w.UpdatedAt = time.Now().UTC()
+	m.workspaces[uid] = w
+	return nil
+}
+
+func (m *Memory) ListExpiredWorkspaces(_ context.Context, now time.Time, limit int) ([]model.SandboxWorkspace, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]model.SandboxWorkspace, 0)
+	for _, w := range m.workspaces {
+		if w.Pinned || w.ExpiresAt == nil || w.ExpiresAt.After(now) {
+			continue
+		}
+		out = append(out, cloneWorkspace(w))
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].ExpiresAt == nil || out[j].ExpiresAt == nil {
+			return out[i].ExpiresAt == nil
+		}
+		return out[i].ExpiresAt.Before(*out[j].ExpiresAt)
+	})
+	limit = clampLimit(limit)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *Memory) ListOverQuotaWorkspaceCandidates(_ context.Context, minBytes int64, limit int) ([]model.SandboxWorkspace, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]model.SandboxWorkspace, 0)
+	for _, w := range m.workspaces {
+		if w.Pinned || w.UsedBytes <= minBytes {
+			continue
+		}
+		out = append(out, cloneWorkspace(w))
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].LastAccessAt == nil || out[j].LastAccessAt == nil {
+			return out[i].LastAccessAt == nil && out[j].LastAccessAt != nil
+		}
+		return out[i].LastAccessAt.Before(*out[j].LastAccessAt)
+	})
+	limit = clampLimit(limit)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *Memory) ListWorkspacesFiltered(_ context.Context, filter WorkspaceFilter) ([]model.SandboxWorkspace, int64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]model.SandboxWorkspace, 0)
+	for _, w := range m.workspaces {
+		if filter.State != "" && w.State != filter.State {
+			continue
+		}
+		out = append(out, cloneWorkspace(w))
+	}
+	switch filter.Sort {
+	case "last_access_at":
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].LastAccessAt == nil || out[j].LastAccessAt == nil {
+				return out[i].LastAccessAt == nil && out[j].LastAccessAt != nil
+			}
+			return out[i].LastAccessAt.Before(*out[j].LastAccessAt)
+		})
+	case "expires_at":
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].ExpiresAt == nil || out[j].ExpiresAt == nil {
+				return out[j].ExpiresAt == nil && out[i].ExpiresAt != nil
+			}
+			return out[i].ExpiresAt.Before(*out[j].ExpiresAt)
+		})
+	default:
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].UsedBytes != out[j].UsedBytes {
+				return out[i].UsedBytes > out[j].UsedBytes
+			}
+			return out[i].UID < out[j].UID
+		})
+	}
+	page, pageSize := NormalizePagination(filter.Page, filter.PageSize)
+	start := PageOffset(page, pageSize)
+	if start > len(out) {
+		return []model.SandboxWorkspace{}, int64(len(out)), nil
+	}
+	end := start + pageSize
+	if end > len(out) {
+		end = len(out)
+	}
+	return out[start:end], int64(len(out)), nil
+}
+
+func (m *Memory) WorkspaceStats(_ context.Context, now time.Time) (WorkspaceStats, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var stats WorkspaceStats
+	soon := now.Add(7 * 24 * time.Hour)
+	for _, w := range m.workspaces {
+		stats.Count++
+		stats.UsedBytes += w.UsedBytes
+		if w.Pinned {
+			stats.Pinned++
+		}
+		if w.State == model.WorkspaceStateCleanupPending {
+			stats.CleanupPending++
+		}
+		if w.ExpiresAt != nil && w.ExpiresAt.After(now) && !w.ExpiresAt.After(soon) {
+			stats.ExpiringSoon++
+		}
+	}
+	return stats, nil
 }

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 
 	"gorm.io/gorm"
@@ -20,7 +20,7 @@ import (
 // share id does not exist (nothing written, no audit row).
 func ModerationUpdate(adminName string, shareID int64, status string, reason *string, action string, detail string) (found bool, err error) {
 	now := time.Now()
-	txErr := db.DB.Transaction(func(tx *gorm.DB) error {
+	txErr := mysql.DB.Transaction(func(tx *gorm.DB) error {
 		res := tx.Exec(
 			"UPDATE cloud_shares SET moderation_status = ?, moderation_reason = ?, moderation_time = ?, moderation_by = ? WHERE id = ?",
 			status, reason, now, adminName, shareID)

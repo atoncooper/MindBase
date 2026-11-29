@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 )
 
 // RoleBinding is one rbac_user_role row joined with its role display name.
@@ -70,14 +70,14 @@ func ListUsers(q UserQuery, limit, offset int) ([]UserAccount, int64, error) {
 	}
 
 	var total int64
-	if err := db.DB.Raw("SELECT COUNT(*) "+base, args...).Scan(&total).Error; err != nil {
+	if err := mysql.DB.Raw("SELECT COUNT(*) "+base, args...).Scan(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
 	rowsSQL := "SELECT u.uid, u.email, u.phone, u.status, u.created_at, p.nickname " + base +
 		" ORDER BY u.uid LIMIT ? OFFSET ?"
 	args2 := append(append([]any{}, args...), limit, offset)
-	rows, err := db.DB.Raw(rowsSQL, args2...).Rows()
+	rows, err := mysql.DB.Raw(rowsSQL, args2...).Rows()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -86,7 +86,7 @@ func ListUsers(q UserQuery, limit, offset int) ([]UserAccount, int64, error) {
 	var items []UserAccount
 	for rows.Next() {
 		var it UserAccount
-		if err := db.DB.ScanRows(rows, &it); err != nil {
+		if err := mysql.DB.ScanRows(rows, &it); err != nil {
 			return nil, 0, err
 		}
 		items = append(items, it)
@@ -97,7 +97,7 @@ func ListUsers(q UserQuery, limit, offset int) ([]UserAccount, int64, error) {
 // GetUser fetches one account by uid (nil when absent / soft-deleted).
 func GetUser(uid int64) (*UserAccount, error) {
 	var it UserAccount
-	err := db.DB.Raw(
+	err := mysql.DB.Raw(
 		"SELECT u.uid, u.email, u.phone, u.status, u.created_at, p.nickname "+
 			"FROM users u LEFT JOIN user_profile p ON p.uid = u.uid "+
 			"WHERE u.uid = ? AND u.deleted_at IS NULL", uid).Scan(&it).Error
@@ -118,7 +118,7 @@ func ActiveRolesByUids(uids []int64) (map[int64][]RoleBinding, error) {
 	if len(uids) == 0 {
 		return out, nil
 	}
-	rows, err := db.DB.Raw(
+	rows, err := mysql.DB.Raw(
 		"SELECT ur.uid, ur.role_id, COALESCE(r.name, ur.role_id) AS role_name, "+
 			"ur.granted_at, ur.expires_at, ur.is_active "+
 			"FROM rbac_user_role ur LEFT JOIN rbac_role r ON r.role_id = ur.role_id "+
@@ -134,7 +134,7 @@ func ActiveRolesByUids(uids []int64) (map[int64][]RoleBinding, error) {
 	}
 	for rows.Next() {
 		var rw rowWithUID
-		if err := db.DB.ScanRows(rows, &rw); err != nil {
+		if err := mysql.DB.ScanRows(rows, &rw); err != nil {
 			return nil, err
 		}
 		out[rw.UID] = append(out[rw.UID], rw.RoleBinding)
@@ -145,7 +145,7 @@ func ActiveRolesByUids(uids []int64) (map[int64][]RoleBinding, error) {
 // GetUserRoleBindings returns ALL rbac bindings of one user (active or not)
 // for the detail endpoint (granted / expires / isActive shown to the admin).
 func GetUserRoleBindings(uid int64) ([]RoleBinding, error) {
-	rows, err := db.DB.Raw(
+	rows, err := mysql.DB.Raw(
 		"SELECT ur.role_id, COALESCE(r.name, ur.role_id) AS role_name, "+
 			"ur.granted_at, ur.expires_at, ur.is_active "+
 			"FROM rbac_user_role ur LEFT JOIN rbac_role r ON r.role_id = ur.role_id "+
@@ -157,7 +157,7 @@ func GetUserRoleBindings(uid int64) ([]RoleBinding, error) {
 	var items []RoleBinding
 	for rows.Next() {
 		var b RoleBinding
-		if err := db.DB.ScanRows(rows, &b); err != nil {
+		if err := mysql.DB.ScanRows(rows, &b); err != nil {
 			return nil, err
 		}
 		items = append(items, b)

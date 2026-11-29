@@ -586,6 +586,50 @@ upstreams:
           http_statuses: [500, 502, 503, 504]
           http_failures: 3
 
+  # app-admin（统一管理后台 API；Go + Gin，:8016）—— 当前仅承接公开只读
+  # 展品路由（/showcase -> /api/showcase/public）。管理台自身仍只经回环
+  # nginx 同源代理访问，不经 APISIX。服务端 HTTPS（开发证书），与 app-pay
+  # 同姿态：只加密、不校验证书（APISIX 版本限制；换正式 CA 后再收紧）。
+  - id: upstream-app-admin
+    name: app-admin
+    type: roundrobin
+    scheme: https
+    pass_host: pass
+    retries: 2
+    timeout:
+      connect: 5
+      send: 5
+      read: 15
+    keepalive_pool:
+      size: 10
+      idle_timeout: 60
+      requests: 100
+    nodes:
+      "app-admin-api:8016": 1
+    checks:
+      active:
+        type: https
+        http_path: /health
+        https_verify_certificate: false
+        timeout: 1
+        interval: 5
+        healthy:
+          interval: 5
+          successes: 2
+          http_statuses: [200]
+        unhealthy:
+          interval: 5
+          http_failures: 3
+          http_statuses: [404, 500, 502, 503, 504]
+      passive:
+        type: https
+        healthy:
+          http_statuses: [200]
+          successes: 2
+        unhealthy:
+          http_statuses: [500, 502, 503, 504]
+          http_failures: 3
+
 # ============================================================
 # Reusable plugin configs
 # ============================================================
@@ -1273,7 +1317,7 @@ routes:
         key: remote_addr
 
   - id: chat_ts
-    uris: [/chat/ask/agent/stream, /chat/ask/stream, /chat/models, /chat/sessions, /chat/sessions/*, /chat/history, /chat/history/*, /chat/board/complete, /chat/documents, /chat/plans, /chat/plans/*, /chat/sandbox/executions, /chat/sandbox/executions/*, /chat/office/document, /ai-tasks, /ai-tasks/*, /mcp/servers/*, /quota/summary]
+    uris: [/chat/ask/agent/stream, /chat/ask/stream, /chat/models, /chat/sessions, /chat/sessions/*, /chat/history, /chat/history/*, /chat/board/complete, /chat/documents, /chat/plans, /chat/plans/*, /chat/sandbox/executions, /chat/sandbox/executions/*, /chat/office/document, /ai-tasks, /ai-tasks/*, /mcp/servers/*, /quota/summary, /quota/usage/history]
     priority: 60
     labels:
       domain: user
@@ -1731,6 +1775,35 @@ routes:
         upstream_headers: [X-Uid, X-Roles]
         timeout: 5000
         status_code: 401
+
+  # 公开展品（首页 / 登录后首页的 DB 驱动文案）：GET /showcase -> app-admin
+  # /api/showcase/public。公开只读，无 forward-auth（匿名落地页也要读）；后端
+  # 只返回 enabled 且按 sortOrder 排序的展示数据，不含账户信息。限流保守。
+  # 回滚 = 删除本路由（前台自动回退内置静态文案）。
+  - id: showcase_public
+    uri: /showcase
+    methods: [GET]
+    priority: 60
+    labels:
+      domain: public
+    upstream_id: upstream-app-admin
+    timeout:
+      connect: 5
+      send: 5
+      read: 15
+    plugins:
+      request-id:
+        include_in_response: true
+        header_name: X-Request-Id
+      proxy-rewrite:
+        # 边缘已剥离 /mindbase/api/v1；APISIX 收到 /showcase，重写到 app-admin 公开端点。
+        regex_uri: ["^/showcase$", "/api/showcase/public"]
+      limit-req:
+        rate: 10
+        burst: 20
+        rejected_code: 429
+        key_type: var
+        key: remote_addr
 
 # ============================================================
 # Internal TLS termination (9443 listener, rendered by render-config.sh)

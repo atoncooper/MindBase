@@ -278,8 +278,12 @@ export function QuotaSection({ quota }: { quota: QuotaSummary | null }) {
                 />
                 <div className="px-5 pb-5">
                     <div className="rounded-lg bg-[#f8f9fa] px-4 py-4 text-[12px] leading-relaxed text-secondary">
-                        用量统计未启用（quota.enabled=false），当前不限量。
+                        当前未启用额度限制（quota.enabled=false）。token 消费仍按自然日统计，
+                        可在「用量与额度」页或用量统计抽屉查看今日 / 本月消耗。
                     </div>
+                    <GoogleLinkButton href="/quota" variant="outlined" className="mt-3">
+                        查看用量统计
+                    </GoogleLinkButton>
                 </div>
             </AccountCard>
         );

@@ -200,7 +200,10 @@ func corsMiddleware(allowOrigins []string, trusted []*net.IPNet) gin.HandlerFunc
 		origin := c.GetHeader("Origin")
 		method := c.Request.Method
 		if origin == "" {
-			if method == "OPTIONS" || isUnsafeMethod(method) {
+			// The public activation endpoint carries no session / cookie — its
+			// one-time token IS the credential, so CSRF does not apply and a
+			// cross-origin activation page may POST without a preflight.
+			if method == "OPTIONS" || (isUnsafeMethod(method) && !isTokenCredentialPath(c.Request.URL.Path)) {
 				detail(c, http.StatusForbidden, "origin required")
 				c.Abort()
 				return
@@ -250,6 +253,13 @@ func normalizeOrigin(value string) (string, bool) {
 	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), true
 }
 
+// isTokenCredentialPath reports paths whose unsafe methods are authorised by a
+// request-body token instead of the session cookie — the CSRF Origin
+// requirement is unnecessary there.
+func isTokenCredentialPath(path string) bool {
+	return path == "/api/activate"
+}
+
 func isUnsafeMethod(method string) bool {
 	switch method {
 	case "POST", "PUT", "PATCH", "DELETE":
@@ -262,7 +272,7 @@ func isUnsafeMethod(method string) bool {
 func validPreflight(c *gin.Context) bool {
 	requestedMethod := strings.ToUpper(strings.TrimSpace(c.GetHeader("Access-Control-Request-Method")))
 	switch requestedMethod {
-	case "GET", "POST", "PUT", "DELETE": // PUT: /api/pay/products/:id; DELETE: /api/console/users/:id
+	case "GET", "POST", "PUT", "PATCH", "DELETE": // PUT: /api/pay/products/:id; PATCH: /api/console/users/:id; DELETE: /api/console/users/:id
 	default:
 		return false
 	}
@@ -279,7 +289,7 @@ func validPreflight(c *gin.Context) bool {
 func setCORSHeaders(c *gin.Context, origin string) {
 	c.Header("Access-Control-Allow-Origin", origin)
 	c.Header("Access-Control-Allow-Credentials", "true")
-	c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 	c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id, X-Device-Id")
 	c.Header("Access-Control-Max-Age", "600")
 	c.Header("Vary", "Origin")

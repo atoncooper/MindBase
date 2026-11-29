@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -98,8 +99,12 @@ func (s *ExecutionService) run(exec *model.SandboxExecution, req CreateRequest, 
 		return
 	}
 
+	// Dependency telemetry: scan the submitted code before the run and the
+	// stderr + shim log after it. Best effort by contract (never fails a run).
+	s.pipGuard.BeforeExecution(runCtx, exec, req.Language, req.Code)
 	result, execErr := s.execute(runCtx, lease, req, timeout)
 	finished := s.now()
+	s.pipGuard.AfterExecution(runCtx, exec, lease.RuntimeID, result)
 
 	status := model.ExecStatusSucceeded
 	errorCode := ""
@@ -143,6 +148,14 @@ func (s *ExecutionService) run(exec *model.SandboxExecution, req CreateRequest, 
 
 	// Artifacts: only when the runtime actually produced a result.
 	artifactRows, _ := s.collectArtifacts(runCtx, dbCtx, exec, lease, req, result)
+
+	// Workspace usage: measure the persistent volume after the execution. This is
+	// the standing per-uid quota input (and the admin storage usage view).
+	if s.workspace != nil && lease.RuntimeID != "" && errorCode != "runtime_missing" && result != nil {
+		measureCtx, measureCancel := context.WithTimeout(context.WithoutCancel(s.baseCtx), 30*time.Second)
+		s.workspace.AfterExecution(measureCtx, exec.UID, lease.RuntimeID)
+		measureCancel()
+	}
 
 	preview := s.cfg.Execution.PreviewBytes
 	if preview <= 0 {
@@ -241,37 +254,82 @@ func (s *ExecutionService) collectArtifacts(collectCtx, dbCtx context.Context, e
 	if len(globs) == 0 {
 		globs = s.cfg.Artifacts.DefaultGlobs
 	}
-	candidates, err := s.artifactStore.Collect(collectCtx, lease.RuntimeID, globs)
+	candidates, err := s.artifactStore.Collect(collectCtx, lease.RuntimeID, globs, exec.ArtifactPrefix)
 	if err != nil {
 		slog.Warn("[EXEC] artifact collect failed", "execution", exec.ID, "err", err)
 		return nil, 0
 	}
 	var total int64
 	kept := make([]ArtifactCandidate, 0, len(candidates))
+	skipped := make([]ArtifactCandidate, 0)
 	for _, cand := range candidates {
 		if lim := s.cfg.Artifacts.MaxFileBytes; lim > 0 && cand.SizeBytes > lim {
+			skipped = append(skipped, cand)
 			continue
 		}
 		if lim := s.cfg.Artifacts.MaxTotalBytes; lim > 0 && total+cand.SizeBytes > lim {
+			skipped = append(skipped, cand)
 			continue
 		}
 		total += cand.SizeBytes
 		kept = append(kept, cand)
 	}
 	if len(kept) == 0 {
+		s.discardArtifacts(exec, skipped)
 		return nil, 0
 	}
+	// Daily artifact quota (legacy path) — kept for the existing daily ledger.
 	if err := s.quota.CheckArtifact(dbCtx, exec.UID, total); err != nil {
 		if s.metrics != nil {
 			s.metrics.Inc("sandbox_quota_denied_total", map[string]string{"kind": quotaKindOf(err)})
 		}
 		s.auditExec(exec, req, "agent", model.AuditArtifactDeny, "quota_exceeded", err.Error(), 0, nil)
+		s.discardArtifacts(exec, kept)
 		return nil, 0
 	}
+	// Standing per-uid artifact quota: LRU-prune unpinned rows first; when that
+	// is not enough keep only the artifacts that fit. The execution itself always
+	// succeeds — skipping storage is logged and audited, never surfaced as a
+	// failure.
+	allowance := int64(-1)
 	now := s.now()
+	if s.lifecycle != nil {
+		remaining, pruned, qerr := s.lifecycle.CheckAndPrune(dbCtx, exec.UID, total)
+		if qerr != nil {
+			slog.Warn("[EXEC] artifact quota check failed, storing", "execution", exec.ID, "err", qerr)
+		} else {
+			allowance = remaining
+			if pruned > 0 {
+				slog.Info("[EXEC] pruned artifacts to make room", "uid", exec.UID, "pruned", pruned)
+			}
+		}
+	}
+	storable := make([]ArtifactCandidate, 0, len(kept))
+	var stored int64
+	for _, cand := range kept {
+		if allowance >= 0 && stored+cand.SizeBytes > allowance {
+			skipped = append(skipped, cand)
+			continue
+		}
+		stored += cand.SizeBytes
+		storable = append(storable, cand)
+	}
+	if len(storable) < len(kept) {
+		slog.Warn("[EXEC] artifact storage quota skipped files",
+			"execution", exec.ID, "uid", exec.UID, "kept", len(storable), "skipped", len(kept)-len(storable), "allowance", allowance)
+		s.auditExec(exec, req, "agent", model.AuditArtifactDeny, "storage_quota_skipped",
+			fmt.Sprintf("stored=%d skipped=%d allowance=%d", len(storable), len(kept)-len(storable), allowance), 0, nil)
+	}
+	// Objects uploaded during collection but not stored must not become orphans.
+	s.discardArtifacts(exec, skipped)
+	kept = storable
+	total = stored
+	if len(kept) == 0 {
+		return nil, 0
+	}
 	rows := make([]model.SandboxArtifact, 0, len(kept))
 	for _, cand := range kept {
-		rows = append(rows, model.SandboxArtifact{
+		row := model.SandboxArtifact{
 			ID:          uuid.NewString(),
 			ExecutionID: exec.ID,
 			UID:         exec.UID,
@@ -281,7 +339,11 @@ func (s *ExecutionService) collectArtifacts(collectCtx, dbCtx context.Context, e
 			SHA256:      cand.SHA256,
 			ContentType: cand.ContentType,
 			CreatedAt:   now,
-		})
+		}
+		if s.lifecycle != nil {
+			row.ExpiresAt = s.lifecycle.ExpiresAt(dbCtx, exec.UID)
+		}
+		rows = append(rows, row)
 	}
 	if err := s.artifacts.CreateArtifacts(dbCtx, rows); err != nil {
 		slog.Error("[EXEC] persist artifacts failed", "execution", exec.ID, "err", err)
@@ -292,9 +354,30 @@ func (s *ExecutionService) collectArtifacts(collectCtx, dbCtx context.Context, e
 	return rows, total
 }
 
+// artifactObjectKey is the contract key layout
+// sandbox/{uid}/{yyyy}/{mm}/{executionId}/{sha16}-{name}.
 func (s *ExecutionService) artifactObjectKey(exec *model.SandboxExecution, cand ArtifactCandidate) string {
 	if cand.ObjectKey != "" {
 		return cand.ObjectKey
 	}
-	return exec.ArtifactPrefix + "/" + cand.Name
+	return artifactObjectKey(exec.ArtifactPrefix, cand.SHA256, cand.Name)
+}
+
+// discardArtifacts deletes objects that were uploaded during collection but not
+// persisted as rows (over-cap / over-quota files). Best effort.
+func (s *ExecutionService) discardArtifacts(exec *model.SandboxExecution, candidates []ArtifactCandidate) {
+	if s.artifactStore == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.baseCtx), 10*time.Second)
+	defer cancel()
+	for _, cand := range candidates {
+		key := cand.ObjectKey
+		if key == "" {
+			key = s.artifactObjectKey(exec, cand)
+		}
+		if err := s.artifactStore.Delete(ctx, key); err != nil {
+			slog.Warn("[EXEC] discard unwritten artifact failed", "key", key, "err", err)
+		}
+	}
 }

@@ -7,14 +7,14 @@ import (
 	"errors"
 	"time"
 
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 )
 
 // RecordAudit appends one ledger row. Failures surface to the caller instead
 // of being swallowed: an audit gap on a moderation write is unacceptable.
 func RecordAudit(adminName, action, targetType, targetID, detail string) error {
-	if db.DB == nil {
+	if mysql.DB == nil {
 		return errors.New("admin database not initialized")
 	}
 	a := &model.AdminAudit{
@@ -25,7 +25,7 @@ func RecordAudit(adminName, action, targetType, targetID, detail string) error {
 		Detail:     strPtr(truncate(detail, 500)),
 		CreatedAt:  ptrToday(time.Now()),
 	}
-	return db.DB.Create(a).Error
+	return mysql.DB.Create(a).Error
 }
 
 // HasAuditDetail reports whether the ledger already holds an entry for
@@ -33,11 +33,11 @@ func RecordAudit(adminName, action, targetType, targetID, detail string) error {
 // to tell a repeat device / address from a first sighting. Callers pass literal
 // fragments (no wildcard characters), so no LIKE escaping is needed.
 func HasAuditDetail(adminName, action, substring string) (bool, error) {
-	if db.DB == nil {
+	if mysql.DB == nil {
 		return false, errors.New("admin database not initialized")
 	}
 	var n int64
-	err := db.DB.Model(&model.AdminAudit{}).
+	err := mysql.DB.Model(&model.AdminAudit{}).
 		Where("admin_name = ? AND action = ? AND detail LIKE ?", adminName, action, "%"+substring+"%").
 		Count(&n).Error
 	return n > 0, err
@@ -69,11 +69,11 @@ func ListAudits(action, admin string, limit, offset int) ([]AuditItem, int64, er
 	}
 
 	var total int64
-	if err := db.DB.Raw("SELECT COUNT(*) FROM admin_audit"+where, args...).Scan(&total).Error; err != nil {
+	if err := mysql.DB.Raw("SELECT COUNT(*) FROM admin_audit"+where, args...).Scan(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
-	rows, err := db.DB.Raw(
+	rows, err := mysql.DB.Raw(
 		"SELECT id, admin_name, action, target_type, target_id, detail, created_at "+
 			"FROM admin_audit"+where+" ORDER BY id DESC LIMIT ? OFFSET ?",
 		append(append([]any{}, args...), limit, offset)...).Rows()
@@ -85,7 +85,7 @@ func ListAudits(action, admin string, limit, offset int) ([]AuditItem, int64, er
 	var items []AuditItem
 	for rows.Next() {
 		var it AuditItem
-		if err := db.DB.ScanRows(rows, &it); err != nil {
+		if err := mysql.DB.ScanRows(rows, &it); err != nil {
 			return nil, 0, err
 		}
 		items = append(items, it)

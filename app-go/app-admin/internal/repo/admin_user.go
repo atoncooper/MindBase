@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 
 	"golang.org/x/crypto/bcrypt"
@@ -37,7 +37,7 @@ var (
 
 func GetUserByUsername(username string) (*model.AdminUser, error) {
 	var u model.AdminUser
-	err := db.DB.Where("username = ?", username).First(&u).Error
+	err := mysql.DB.Where("username = ?", username).First(&u).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -49,7 +49,7 @@ func GetUserByUsername(username string) (*model.AdminUser, error) {
 
 func GetUserByID(id int64) (*model.AdminUser, error) {
 	var u model.AdminUser
-	err := db.DB.First(&u, id).Error
+	err := mysql.DB.First(&u, id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -62,7 +62,7 @@ func GetUserByID(id int64) (*model.AdminUser, error) {
 // CountAdminUsers reports the number of console accounts (seed guard).
 func CountAdminUsers() (int64, error) {
 	var n int64
-	err := db.DB.Model(&model.AdminUser{}).Count(&n).Error
+	err := mysql.DB.Model(&model.AdminUser{}).Count(&n).Error
 	return n, err
 }
 
@@ -95,8 +95,11 @@ func EnsureSeedAdmin(username, password string) error {
 		PasswordHash:       hash,
 		Role:               RoleAdmin,
 		MustChangePassword: true,
+		DisplayName:        username,
+		Status:             model.AdminStatusActive,
+		CreatedBy:          "system",
 	}
-	return db.DB.Create(u).Error
+	return mysql.DB.Create(u).Error
 }
 
 // SetUserPassword re-hashes and stores a new password, optionally clearing
@@ -110,13 +113,14 @@ func SetUserPassword(id int64, password string, clearMustChange bool) error {
 		return err
 	}
 	updates := map[string]any{
-		"password_hash": hash,
-		"updated_at":    time.Now(),
+		"password_hash":       hash,
+		"password_updated_at": time.Now(),
+		"updated_at":          time.Now(),
 	}
 	if clearMustChange {
 		updates["must_change_password"] = false
 	}
-	res := db.DB.Model(&model.AdminUser{}).Where("id = ?", id).Updates(updates)
+	res := mysql.DB.Model(&model.AdminUser{}).Where("id = ?", id).Updates(updates)
 	if res.Error != nil {
 		return res.Error
 	}
@@ -126,10 +130,15 @@ func SetUserPassword(id int64, password string, clearMustChange bool) error {
 	return nil
 }
 
-// TouchLogin stamps last_login_at after a successful login.
-func TouchLogin(id int64) error {
-	return db.DB.Model(&model.AdminUser{}).Where("id = ?", id).
-		Update("last_login_at", time.Now()).Error
+// TouchLogin stamps the successful-login metadata and clears the failure /
+// lock state: last_login_at, last_login_ip, failed_logins=0, locked_until=NULL.
+func TouchLogin(id int64, ip string) error {
+	return UpdateAdminUserFields(id, map[string]any{
+		"last_login_at": time.Now(),
+		"last_login_ip": truncate(ip, 64),
+		"failed_logins": 0,
+		"locked_until":  nil,
+	})
 }
 
 func containsUniqueViolation(err error) bool {
@@ -146,7 +155,7 @@ func containsUniqueViolation(err error) bool {
 // /api/console/users contract: username ASC).
 func ListAdminUsers() ([]model.AdminUser, error) {
 	var users []model.AdminUser
-	if err := db.DB.Order("username ASC").Find(&users).Error; err != nil {
+	if err := mysql.DB.Order("username ASC").Find(&users).Error; err != nil {
 		return nil, err
 	}
 	return users, nil
@@ -166,10 +175,13 @@ func CreateAdminUser(username, password, role string) (*model.AdminUser, error) 
 		PasswordHash:       hash,
 		Role:               role,
 		MustChangePassword: true,
+		DisplayName:        username,
+		Status:             model.AdminStatusActive,
+		CreatedBy:          "system",
 		CreatedAt:          &now,
 		UpdatedAt:          &now,
 	}
-	if err := db.DB.Create(u).Error; err != nil {
+	if err := mysql.DB.Create(u).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) || containsUniqueViolation(err) {
 			return nil, ErrUserExists
 		}
@@ -189,9 +201,12 @@ func ResetUserPassword(id int64, password string) error {
 	if err != nil {
 		return err
 	}
-	res := db.DB.Model(&model.AdminUser{}).Where("id = ?", id).Updates(map[string]any{
+	res := mysql.DB.Model(&model.AdminUser{}).Where("id = ?", id).Updates(map[string]any{
 		"password_hash":        hash,
 		"must_change_password": true,
+		"password_updated_at":  time.Now(),
+		"failed_logins":        0,
+		"locked_until":         gorm.Expr("NULL"),
 		"updated_at":           time.Now(),
 	})
 	if res.Error != nil {
@@ -206,7 +221,7 @@ func ResetUserPassword(id int64, password string) error {
 // DeleteAdminUser removes one console account (sessions are deleted first by
 // the service so no orphan session can resolve a deleted user).
 func DeleteAdminUser(id int64) error {
-	res := db.DB.Delete(&model.AdminUser{}, id)
+	res := mysql.DB.Delete(&model.AdminUser{}, id)
 	if res.Error != nil {
 		return res.Error
 	}
@@ -219,6 +234,6 @@ func DeleteAdminUser(id int64) error {
 // CountAdminUsersByRole reports how many accounts carry role (last-admin guard).
 func CountAdminUsersByRole(role string) (int64, error) {
 	var n int64
-	err := db.DB.Model(&model.AdminUser{}).Where("role = ?", role).Count(&n).Error
+	err := mysql.DB.Model(&model.AdminUser{}).Where("role = ?", role).Count(&n).Error
 	return n, err
 }

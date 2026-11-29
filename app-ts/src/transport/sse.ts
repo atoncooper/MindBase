@@ -34,8 +34,11 @@ import type { Artifact, InteractionPayload, PlanSnapshot, Source } from "../cont
  * persisted to the message store and no resume protocol (a refresh loses it, same
  * as reasoning). Older clients that ignore unknown frame types degrade silently.
  *
- * usage frame: INTERNAL ONLY — consumed by the chat service for persistence, never
- * forwarded to the HTTP layer.
+ * usage frame: per-turn provider token usage (inputTokens / outputTokens /
+ * totalTokens). The chat service persists it on the assistant message AND
+ * forwards it to the HTTP layer right before `done` so clients can render the
+ * turn's token consumption; it is additive and older clients ignore unknown
+ * frames (the OpenAI-compatible endpoint maps it to `usage`).
  *
  * error frame: may carry `code` ("QUOTA_EXCEEDED" | "COST_GUARD") + `detail`
  * {kind, used, limit, resetAt, tier, upgradeSku} — the frontend renders an

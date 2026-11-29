@@ -245,9 +245,30 @@ services:
       - SANDBOX__RUNTIME__TYPE=opensandbox
       - SANDBOX__RUNTIME__OPENSANDBOX__LIFECYCLE_BASE_URL=http://opensandbox-server:8080/v1
       - SANDBOX__RUNTIME__OPENSANDBOX__API_KEY=${OPENSANDBOX_API_KEY:-}
-      - SANDBOX__RUNTIME__IMAGE=python:3.12
-      - SANDBOX__RUNTIME__RESOURCES__CPU=250m
-      - SANDBOX__RUNTIME__RESOURCES__MEMORY=256Mi
+      # Smart sandbox runtime image: hardened python (no pip/ensurepip, pip shim, read-only
+      # site-packages; see deploy/sandbox/). Build it locally with deploy/sandbox/build.sh;
+      # set SANDBOX_RUNTIME_IMAGE to override (e.g. a registry-pushed tag).
+      - SANDBOX__RUNTIME__IMAGE=${SANDBOX_RUNTIME_IMAGE:-mindbase-sandbox-python:3.12-hardened}
+      # Smart sandbox workloads include numpy/pandas/matplotlib (and pip installs in
+      # the package builder), which need more than the old 250m/256Mi. Override per
+      # deployment when the host is small; values must stay >= builder needs.
+      - SANDBOX__RUNTIME__RESOURCES__CPU=${SANDBOX_RUNTIME_CPU:-1}
+      - SANDBOX__RUNTIME__RESOURCES__MEMORY=${SANDBOX_RUNTIME_MEMORY:-1Gi}
+      # Admin-provisioned package layer (docs/smart-sandbox.md §7). The layer volume is
+      # created by the runtime on first install; user sandboxes mount it read-only.
+      - SANDBOX__PACKAGES__ENABLED=${SANDBOX_PACKAGES_ENABLED:-true}
+      - SANDBOX__PACKAGES__LAYER_VOLUME=${SANDBOX_PACKAGES_LAYER_VOLUME:-sandbox-packages}
+      - SANDBOX__PACKAGES__BUILDER_IMAGE=${SANDBOX_PACKAGES_BUILDER_IMAGE:-python:3.12}
+      - SANDBOX__PACKAGES__PIP_INDEX_URL=${SANDBOX_PACKAGES_PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple}
+      # Optional host proxy for pip downloads in the builder sandbox only
+      # (e.g. http://host.docker.internal:10808 when Docker Desktop forces a proxy).
+      - SANDBOX__PACKAGES__BUILDER_PROXY=${SANDBOX_PACKAGES_BUILDER_PROXY:-}
+      # Optional proxy for the admin package-search index / version lookups.
+      - SANDBOX__PACKAGES__SEARCH_PROXY=${SANDBOX_PACKAGES_SEARCH_PROXY:-}
+      # Runtime install blocking: telemetry events + package-index egress deny for user
+      # sandboxes (builder sandboxes are always exempt and need network access).
+      - SANDBOX__PIP_GUARD__ENABLED=${SANDBOX_PIP_GUARD_ENABLED:-true}
+      - SANDBOX__PIP_GUARD__BLOCK_PACKAGE_INDEX_EGRESS=${SANDBOX_PIP_GUARD_BLOCK_EGRESS:-true}
       - MINIO__ENDPOINT=https://minio:9000
       - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:-minioadmin}
       - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin}

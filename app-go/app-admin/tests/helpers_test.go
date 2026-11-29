@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"app-admin/internal/config"
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 	"app-admin/internal/repo"
 	"app-admin/internal/router"
@@ -38,13 +38,14 @@ import (
 // the Java Flyway schema). Previous handles are restored on cleanup.
 func setupTestDBs(t *testing.T) {
 	t.Helper()
-	prevMain, prevPay := db.DB, db.PayDB
-	db.DB = openTestSQLite(t, &model.AdminUser{}, &model.AdminSession{}, &model.AdminAudit{})
-	db.PayDB = openTestSQLite(t,
+	prevMain, prevPay := mysql.DB, mysql.PayDB
+	mysql.DB = openTestSQLite(t, &model.AdminUser{}, &model.AdminSession{}, &model.AdminAudit{},
+		&model.AdminInvite{}, &model.ShowcaseItem{})
+	mysql.PayDB = openTestSQLite(t,
 		&model.PayOrder{}, &model.PayMembership{}, &model.PayMembershipEvent{},
 		&model.PayCallbackLog{}, &model.PayProduct{}, &model.PayRefundApproval{},
 	)
-	t.Cleanup(func() { db.DB, db.PayDB = prevMain, prevPay })
+	t.Cleanup(func() { mysql.DB, mysql.PayDB = prevMain, prevPay })
 }
 
 func openTestSQLite(t *testing.T, models ...any) *gorm.DB {
@@ -84,6 +85,21 @@ func apiDo(e http.Handler, method, path, body string, headers map[string]string)
 	return rec
 }
 
+// sessionCookieOf extracts the admin_session value from a login response.
+func sessionCookieOf(w *httptest.ResponseRecorder) string {
+	const prefix = "admin_session="
+	ck := w.Header().Get("Set-Cookie")
+	i := strings.Index(ck, prefix)
+	if i < 0 {
+		return ""
+	}
+	rest := ck[i+len(prefix):]
+	if j := strings.IndexByte(rest, ';'); j >= 0 {
+		rest = rest[:j]
+	}
+	return rest
+}
+
 // loginAs logs in and returns the Cookie header for later requests.
 func loginAs(t *testing.T, e http.Handler, username, password string) map[string]string {
 	t.Helper()
@@ -92,20 +108,17 @@ func loginAs(t *testing.T, e http.Handler, username, password string) map[string
 	if w.Code != http.StatusOK {
 		t.Fatalf("login %s: got %d, body %s", username, w.Code, w.Body.String())
 	}
-	const prefix = "admin_session="
-	ck := w.Header().Get("Set-Cookie")
-	i := strings.Index(ck, prefix)
-	if i < 0 {
-		t.Fatalf("login %s returned no session cookie", username)
+	token := sessionCookieOf(w)
+	if token == "" {
+		t.Fatalf("login %s returned an empty/no session cookie", username)
 	}
-	rest := ck[i+len(prefix):]
-	if j := strings.IndexByte(rest, ';'); j >= 0 {
-		rest = rest[:j]
-	}
-	if rest == "" {
-		t.Fatalf("login %s returned an empty session cookie", username)
-	}
-	return map[string]string{"Cookie": "admin_session=" + rest}
+	return map[string]string{"Cookie": "admin_session=" + token}
+}
+
+// loginAsAdmin logs in as the seeded default console admin.
+func loginAsAdmin(t *testing.T, e http.Handler) map[string]string {
+	t.Helper()
+	return loginAs(t, e, "admin", "app-admin")
 }
 
 func decodeJSON(t *testing.T, body string, v any) {
@@ -161,11 +174,11 @@ func newProductEnvOptions(t *testing.T, payDisabled bool) *productEnv {
 	}
 	// One viewer account for the authorization tests.
 	w := apiDo(e, http.MethodPost, "/api/console/users",
-		`{"username":"viewer","password":"viewer-pass-123","role":"viewer"}`, env.admin)
+		`{"username":"viewer","mode":"password","password":"Viewer-Pass-123","role":"viewer"}`, env.admin)
 	if w.Code != http.StatusOK {
 		t.Fatalf("seed viewer: got %d, body %s", w.Code, w.Body.String())
 	}
-	env.viewer = loginAs(t, e, "viewer", "viewer-pass-123")
+	env.viewer = loginAs(t, e, "viewer", "Viewer-Pass-123")
 	return env
 }
 
@@ -209,7 +222,7 @@ func seedProduct(t *testing.T, p model.PayProduct) *model.PayProduct {
 		p.PriceCents = 1800
 	}
 	p.CreatedAt, p.UpdatedAt = now, now
-	if err := db.PayDB.Create(&p).Error; err != nil {
+	if err := mysql.PayDB.Create(&p).Error; err != nil {
 		t.Fatalf("seed product %s: %v", p.Code, err)
 	}
 	return &p
@@ -233,7 +246,7 @@ func seedOrder(t *testing.T, orderNo, skuCode string) {
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if err := db.PayDB.Create(o).Error; err != nil {
+	if err := mysql.PayDB.Create(o).Error; err != nil {
 		t.Fatalf("seed order %s: %v", orderNo, err)
 	}
 }

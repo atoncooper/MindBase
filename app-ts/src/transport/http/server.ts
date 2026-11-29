@@ -304,7 +304,7 @@ export async function buildServer(opts: BuildServerOptions) {
   registerAiUsageRoutes(app, { ledger: opts.ledger ?? null });
   if (opts.userMcp) registerUserMcpRoutes(app, { service: opts.userMcp });
   if (opts.quota) {
-    registerQuotaRoutes(app, { quota: opts.quota });
+    registerQuotaRoutes(app, { quota: opts.quota, ledger: opts.ledger ?? null });
   }
   registerChatRoutes(app, { chat: opts.chat, sessionDocs: opts.sessionDocs, chatImages: opts.chatImages, ocr: opts.ocr, limiter, capabilities: opts.capabilities, resolveFolderScope: opts.resolveFolderScope, rag: opts.rag, chatModels: opts.chatModels });
   if (opts.plans) registerPlanRoutes(app, opts.plans);

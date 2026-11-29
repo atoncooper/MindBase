@@ -71,6 +71,7 @@ func (s *ExecutionService) artifactViews(ctx context.Context, executionID string
 	}
 	ttl := time.Duration(s.cfg.Artifacts.PresignTTLSeconds) * time.Second
 	views := make([]ArtifactView, 0, len(rows))
+	ids := make([]string, 0, len(rows))
 	for _, a := range rows {
 		url := ""
 		if s.artifactStore != nil {
@@ -78,7 +79,13 @@ func (s *ExecutionService) artifactViews(ctx context.Context, executionID string
 				url = presigned
 			}
 		}
+		ids = append(ids, a.ID)
 		views = append(views, ArtifactView{Name: a.Name, SizeBytes: a.SizeBytes, SHA256: a.SHA256, ContentType: a.ContentType, URL: url})
+	}
+	// A presigned URL is an access: refresh LRU order so a recently used artifact
+	// survives an over-quota sweep.
+	if s.lifecycle != nil {
+		s.lifecycle.Touch(ctx, ids)
 	}
 	return views
 }

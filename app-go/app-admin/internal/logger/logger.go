@@ -41,7 +41,7 @@ type FileOptions struct {
 }
 
 // Init configures the default slog logger from opts. Call once at startup,
-// before db.Init so NewGORMLogger picks up the configured handler via
+// before mysql.Init so NewGORMLogger picks up the configured handler via
 // slog.Default().
 func Init(opts Options) {
 	var lvl slog.Level

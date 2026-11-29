@@ -1,6 +1,7 @@
 // Package model maps app-admin's OWN tables (admin_user / admin_session /
-// admin_audit - the only three this service migrates, see internal/db) plus
-// read-only row mappings of the shared bilirag tables it moderates.
+// admin_audit / admin_invite / admin_showcase_item - the only tables this
+// service migrates, see internal/infra/mysql) plus read-only row mappings of
+// the shared bilirag tables it moderates.
 //
 // RED LINES (the guard test pins the Migrate side):
 //   - cloud_shares / cloud_files / cloud_folders / users / rbac_role /
@@ -14,20 +15,46 @@ package model
 
 import "time"
 
-// ` own tables (migrated by db.Migrate - CREATE TABLE IF NOT EXISTS) `
+// Console account status values (admin_user.status). "invited" accounts cannot
+// log in until the public activation flow sets a password.
+const (
+	AdminStatusActive   = "active"
+	AdminStatusDisabled = "disabled"
+	AdminStatusInvited  = "invited"
+)
+
+// ` own tables (migrated by internal/infra/mysql.Migrate - CREATE TABLE IF NOT EXISTS + additive AutoMigrate) `
 
 // AdminUser is the console account store (bcrypt password hash). Seeded with
 // admin / app-admin (env-overridable), must_change_password forced to 1 so the
 // first login must POST /api/me/password.
+//
+// The lifecycle fields below (displayName / email / phone / department / title
+// / status / password_updated_at / failed_logins / locked_until / created_by /
+// last_login_ip / remark) are additive: infra/mysql.Migrate AutoMigrates this
+// model so pre-existing deployments grow the columns in place.
 type AdminUser struct {
 	ID                 int64      `gorm:"column:id;primaryKey;autoIncrement" json:"-"`
-	Username           string     `gorm:"column:username;type:varchar(64);not null;uniqueIndex"`
+	Username           string     `gorm:"column:username;type:varchar(64);not null;uniqueIndex:uq_admin_user_username"`
 	PasswordHash       string     `gorm:"column:password_hash;type:varchar(100);not null" json:"-"`
 	Role               string     `gorm:"column:role;type:varchar(20);not null;default:viewer"` // admin / viewer
 	MustChangePassword bool       `gorm:"column:must_change_password;not null;default:true"`
 	LastLoginAt        *time.Time `gorm:"column:last_login_at"`
 	CreatedAt          *time.Time `gorm:"column:created_at"`
 	UpdatedAt          *time.Time `gorm:"column:updated_at"`
+
+	DisplayName       string     `gorm:"column:display_name;type:varchar(64);not null;default:''"`
+	Email             *string    `gorm:"column:email;type:varchar(255);uniqueIndex:uq_admin_user_email"`
+	Phone             string     `gorm:"column:phone;type:varchar(32);not null;default:''"`
+	Department        string     `gorm:"column:department;type:varchar(64);not null;default:''"`
+	Title             string     `gorm:"column:title;type:varchar(64);not null;default:''"`
+	Status            string     `gorm:"column:status;type:varchar(16);not null;default:active"`
+	PasswordUpdatedAt *time.Time `gorm:"column:password_updated_at"`
+	FailedLogins      int        `gorm:"column:failed_logins;not null;default:0"`
+	LockedUntil       *time.Time `gorm:"column:locked_until"`
+	CreatedBy         string     `gorm:"column:created_by;type:varchar(64);not null;default:''"`
+	LastLoginIP       string     `gorm:"column:last_login_ip;type:varchar(64);not null;default:''"`
+	Remark            string     `gorm:"column:remark;type:varchar(255);not null;default:''"`
 }
 
 func (AdminUser) TableName() string { return "admin_user" }

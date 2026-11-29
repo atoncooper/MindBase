@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"app-admin/internal/db"
+	"app-admin/internal/infra/mysql"
 	"app-admin/internal/model"
 	"app-admin/internal/repo"
 )
@@ -28,7 +28,7 @@ func readAuditJSONL(t *testing.T, path string) string {
 func auditsFor(t *testing.T, action string) []model.AdminAudit {
 	t.Helper()
 	var rows []model.AdminAudit
-	if err := db.DB.Where("action = ?", action).Find(&rows).Error; err != nil {
+	if err := mysql.DB.Where("action = ?", action).Find(&rows).Error; err != nil {
 		t.Fatalf("query admin_audit action=%s: %v", action, err)
 	}
 	return rows
@@ -37,7 +37,7 @@ func auditsFor(t *testing.T, action string) []model.AdminAudit {
 func countProducts(t *testing.T) int64 {
 	t.Helper()
 	var n int64
-	if err := db.PayDB.Model(&model.PayProduct{}).Count(&n).Error; err != nil {
+	if err := mysql.PayDB.Model(&model.PayProduct{}).Count(&n).Error; err != nil {
 		t.Fatalf("count products: %v", err)
 	}
 	return n
@@ -387,7 +387,7 @@ func TestProductDeleteDisablesWhenReferencedByOrder(t *testing.T) {
 		t.Fatalf("referenced SKU must become DISABLED, got %s", row.Status)
 	}
 	var orders int64
-	if err := db.PayDB.Model(&model.PayOrder{}).Where("sku_code = ?", "VIP_MONTHLY").Count(&orders).Error; err != nil || orders != 1 {
+	if err := mysql.PayDB.Model(&model.PayOrder{}).Where("sku_code = ?", "VIP_MONTHLY").Count(&orders).Error; err != nil || orders != 1 {
 		t.Fatalf("order history must survive: n=%d err=%v", orders, err)
 	}
 	audits := auditsFor(t, "pay_product_disable")

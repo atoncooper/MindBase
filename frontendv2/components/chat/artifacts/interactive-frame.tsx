@@ -8,13 +8,14 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Braces, Maximize2, Minimize2 } from "lucide-react";
 
-export type InteractiveArtifactKind = "plot" | "diagram" | "chart" | "comparison";
+export type InteractiveArtifactKind = "plot" | "diagram" | "chart" | "comparison" | "three";
 
 const KIND_META: Record<InteractiveArtifactKind, { badge: string; label: string }> = {
   plot: { badge: "ƒ", label: "交互函数图像" },
   diagram: { badge: "◇", label: "交互流程图" },
   chart: { badge: "▥", label: "数据图表" },
   comparison: { badge: "⇄", label: "方案对比" },
+  three: { badge: "◈", label: "三维数学图形" },
 };
 
 export function InteractiveArtifactFrame({

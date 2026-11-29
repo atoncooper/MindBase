@@ -116,7 +116,21 @@ func main() {
 	}
 
 	quota := service.NewQuotaService(cfg, store, m)
+	workspace := service.NewWorkspaceManager(cfg, rt, store, store, store, store, quota, m)
+	packages := service.NewPackageService(service.PackageDeps{
+		Config:   cfg,
+		Runtime:  rt,
+		Packages: store,
+		Events:   store,
+		Audit:    store,
+		Metrics:  m,
+	})
+	pipGuard := service.NewPipGuard(cfg, rt, store, m)
 	leases := service.NewLeaseManager(cfg, rt, store, store, store, quota, m)
+	leases.SetWorkspaceManager(workspace)
+	// The active package layer is part of the lease identity: user sandboxes
+	// mount it read-only and new leases pick up an activation immediately.
+	leases.SetPackageLayerProvider(packages)
 	admission := service.NewAdmission(cfg, m)
 	m.AddGauge("sandbox_admission_memory_in_use", nil, func() int64 {
 		inUse, _ := admission.MemoryStats()
@@ -138,6 +152,7 @@ func main() {
 		slog.Warn("[ARTIFACTS] fake store enabled: collected files will not be uploaded")
 		artifactStore = service.NewFakeArtifactStore()
 	}
+	lifecycle := service.NewArtifactLifecycle(cfg, store, artifactStore, store, quota, m)
 	executions := service.NewExecutionService(service.ExecutionDeps{
 		Config:        cfg,
 		Executions:    store,
@@ -149,24 +164,33 @@ func main() {
 		Admission:     admission,
 		Runtime:       rt,
 		ArtifactStore: artifactStore,
+		Workspace:     workspace,
+		Lifecycle:     lifecycle,
+		PipGuard:      pipGuard,
 		Metrics:       m,
 	})
 	leases.SetCanceler(executions)
 	files := service.NewFileService(leases, rt)
 	sweeper := service.NewSweeper(cfg, store, leases, executions, store, rt, m)
+	sweeper.SetStorage(workspace, lifecycle)
 	// Internal admin API: read-only queries over the sandbox_* tables
 	// plus cancel/release delegating to the live services.
 	admin := service.NewAdminService(service.AdminDeps{
-		Config:       cfg,
-		Leases:       store,
-		Executions:   store,
-		Artifacts:    store,
-		Usage:        store,
-		Audit:        store,
-		Queries:      store,
-		ExecService:  executions,
-		LeaseManager: leases,
-		Quota:        quota,
+		Config:        cfg,
+		Leases:        store,
+		Executions:    store,
+		Artifacts:     store,
+		Usage:         store,
+		Audit:         store,
+		Queries:       store,
+		Workspaces:    store,
+		ExecService:   executions,
+		LeaseManager:  leases,
+		Quota:         quota,
+		Workspace:     workspace,
+		Lifecycle:     lifecycle,
+		ArtifactStore: artifactStore,
+		Packages:      packages,
 	})
 
 	engine := router.New(router.Deps{
@@ -215,6 +239,12 @@ func main() {
 	defer stopSweeper()
 	go sweeper.Run(sweepCtx)
 
+	// Package job workers: a restart marks leftover queued/running jobs failed
+	// (their builder sandbox died with the previous process).
+	packageCtx, stopPackages := context.WithCancel(context.Background())
+	defer stopPackages()
+	packages.Start(packageCtx)
+
 	go func() {
 		slog.Info("app-sandbox listening", "addr", addr)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -228,6 +258,7 @@ func main() {
 	<-quit
 	slog.Info("shutting down")
 	stopSweeper()
+	stopPackages()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(),
 		durationOr(cfg.Server.ShutdownTimeoutMS, 15*time.Second))
 	defer cancel()
@@ -235,6 +266,7 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Error("http shutdown error", "err", err)
 	}
+	packages.Shutdown(shutdownCtx)
 	executions.Shutdown(shutdownCtx)
 	slog.Info("app-sandbox stopped")
 }

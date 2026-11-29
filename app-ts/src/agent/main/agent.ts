@@ -79,6 +79,7 @@ export function createMainAgent(
       "ask_user",
       "plan",
       "render_plot",
+      "render_three",
       "render_diagram",
       "render_chart",
       "render_comparison",
@@ -128,11 +129,16 @@ export function createMainAgent(
         KG_SEARCH_SECTION: includeKgTool ? KG_SEARCH_SECTION : "",
         SKILLS_SECTION: skillsSection,
       });
+      // Math / 3D visualization playbooks live in prompts/render/*.md and are
+      // appended here so they are active for every main-agent turn (the roster
+      // prompt above stays short and tool-focused).
+      const renderGuides = `${prompts.render("render/math", {})}\n\n${prompts.render("render/threejs", {})}`;
+      const withRenderGuides = `${base}\n\n${renderGuides}`;
       const mcpSection =
         mcpCatalog && input.uid !== undefined
           ? await mcpCatalog(input.uid).catch(() => "")
           : "";
-      const withMcp = mcpSection ? `${base}\n\n${mcpSection}` : base;
+      const withMcp = mcpSection ? `${withRenderGuides}\n\n${mcpSection}` : withRenderGuides;
       // client-supplied system directives (OpenAI-compat endpoint) ride below our own prompt
       return input.extraSystem ? `${withMcp}\n\n# 用户附加指令\n${input.extraSystem}` : withMcp;
     },

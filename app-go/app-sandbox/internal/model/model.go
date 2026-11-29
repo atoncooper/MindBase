@@ -1,4 +1,4 @@
-// Package model holds the five GORM tables owned by app-sandbox. The runtime
+// Package model holds the six GORM tables owned by app-sandbox. The runtime
 // (container/execd) is the source of truth for a sandbox; the database only
 // stores leases, executions, artifact metadata, daily usage counters and the
 // audit trail. AutoMigrate touches these tables only (see internal/db).
@@ -43,19 +43,63 @@ var ExecTerminalStates = []string{ExecStatusSucceeded, ExecStatusFailed, ExecSta
 // ExecActiveStates are the non-terminal states.
 var ExecActiveStates = []string{ExecStatusQueued, ExecStatusRunning}
 
-// Audit actions.
+// Workspace states (sandbox_workspace.state).
 const (
-	AuditExecutionCreate = "execution.create"
-	AuditExecutionStart  = "execution.start"
-	AuditExecutionFinish = "execution.finish"
-	AuditExecutionCancel = "execution.cancel"
-	AuditExecutionDeny   = "execution.deny"
-	AuditLeaseCreate     = "lease.create"
-	AuditLeaseReuse      = "lease.reuse"
-	AuditLeaseRelease    = "lease.release"
-	AuditArtifactUpload  = "artifact.upload"
-	AuditArtifactDeny    = "artifact.deny"
+	WorkspaceStateActive         = "active"
+	WorkspaceStateCleanupPending = "cleanup_pending"
+	WorkspaceStateEmpty          = "empty"
+	WorkspaceStateFailed         = "failed"
 )
+
+// WorkspaceBackend values (sandbox_workspace.backend).
+const (
+	WorkspaceBackendPVC  = "pvc"
+	WorkspaceBackendHost = "host"
+)
+
+// Audit actions. The storage.* names are the admin-triggered storage
+// operations; workspace.init records the one-time directory bootstrap.
+const (
+	AuditExecutionCreate       = "execution.create"
+	AuditExecutionStart        = "execution.start"
+	AuditExecutionFinish       = "execution.finish"
+	AuditExecutionCancel       = "execution.cancel"
+	AuditExecutionDeny         = "execution.deny"
+	AuditLeaseCreate           = "lease.create"
+	AuditLeaseReuse            = "lease.reuse"
+	AuditLeaseRelease          = "lease.release"
+	AuditArtifactUpload        = "artifact.upload"
+	AuditArtifactDeny          = "artifact.deny"
+	AuditWorkspaceInit         = "workspace.init"
+	AuditStorageWorkspacePurge = "storage.workspace.purge"
+	AuditStorageWorkspaceSweep = "storage.workspace.sweep"
+	AuditStorageArtifactPurge  = "storage.artifact.purge"
+	AuditStorageArtifactSweep  = "storage.artifact.sweep"
+	AuditStorageArtifactPrune  = "storage.artifact.prune"
+	AuditStorageReconcile      = "storage.reconcile"
+	AuditPackageResolve        = "package.resolve"
+	AuditPackageInstall        = "package.install"
+	AuditPackageRollback       = "package.rollback"
+)
+
+// SandboxWorkspace is the per-uid persistent workspace (one row per uid, uid is
+// the primary key). The bytes live on a Docker named volume / Kubernetes PVC
+// that survives lease deletion; this row tracks usage, TTL and lifecycle state.
+type SandboxWorkspace struct {
+	UID          int64      `gorm:"column:uid;primaryKey;autoIncrement:false" json:"uid"`
+	VolumeName   string     `gorm:"column:volume_name;type:varchar(63);not null;default:''" json:"volumeName"`
+	Backend      string     `gorm:"column:backend;type:varchar(16);not null;default:''" json:"backend"`
+	State        string     `gorm:"column:state;type:varchar(16);not null;default:'active';index:idx_workspace_state" json:"state"`
+	UsedBytes    int64      `gorm:"column:used_bytes;not null;default:0" json:"usedBytes"`
+	LastAccessAt *time.Time `gorm:"column:last_access_at;index:idx_workspace_last_access" json:"lastAccessAt,omitempty"`
+	LastWriteAt  *time.Time `gorm:"column:last_write_at" json:"lastWriteAt,omitempty"`
+	ExpiresAt    *time.Time `gorm:"column:expires_at;index:idx_workspace_expires" json:"expiresAt,omitempty"`
+	Pinned       bool       `gorm:"column:pinned;not null;default:false" json:"pinned"`
+	CreatedAt    time.Time  `gorm:"column:created_at" json:"createdAt"`
+	UpdatedAt    time.Time  `gorm:"column:updated_at" json:"updatedAt"`
+}
+
+func (SandboxWorkspace) TableName() string { return "sandbox_workspace" }
 
 // SandboxLease is one reusable sandbox instance tied to a spec identity.
 // Unique identity for reuse: (uid, project_id, purpose, spec_hash).
@@ -112,15 +156,21 @@ func (SandboxExecution) TableName() string { return "sandbox_execution" }
 // SandboxArtifact is the metadata row of one collected output file. The bytes
 // live in object storage (MinIO); object_key is the storage key.
 type SandboxArtifact struct {
-	ID          string    `gorm:"column:id;type:varchar(36);primaryKey" json:"id"`
-	ExecutionID string    `gorm:"column:execution_id;type:varchar(36);not null;index:idx_artifact_execution" json:"executionId"`
-	UID         int64     `gorm:"column:uid;index:idx_artifact_uid" json:"uid"`
-	Name        string    `gorm:"column:name;type:varchar(255);not null;default:''" json:"name"`
-	ObjectKey   string    `gorm:"column:object_key;type:varchar(512);not null;default:''" json:"objectKey"`
-	SizeBytes   int64     `gorm:"column:size_bytes;not null;default:0" json:"sizeBytes"`
-	SHA256      string    `gorm:"column:sha256;type:char(64);not null;default:''" json:"sha256"`
-	ContentType string    `gorm:"column:content_type;type:varchar(128);not null;default:''" json:"contentType"`
-	CreatedAt   time.Time `gorm:"column:created_at" json:"createdAt"`
+	ID          string `gorm:"column:id;type:varchar(36);primaryKey" json:"id"`
+	ExecutionID string `gorm:"column:execution_id;type:varchar(36);not null;index:idx_artifact_execution" json:"executionId"`
+	UID         int64  `gorm:"column:uid;index:idx_artifact_uid" json:"uid"`
+	Name        string `gorm:"column:name;type:varchar(255);not null;default:''" json:"name"`
+	ObjectKey   string `gorm:"column:object_key;type:varchar(512);not null;default:''" json:"objectKey"`
+	SizeBytes   int64  `gorm:"column:size_bytes;not null;default:0" json:"sizeBytes"`
+	SHA256      string `gorm:"column:sha256;type:char(64);not null;default:''" json:"sha256"`
+	ContentType string `gorm:"column:content_type;type:varchar(128);not null;default:''" json:"contentType"`
+	// Lifecycle columns (additive AutoMigrate; pre-existing rows keep NULLs).
+	// ExpiresAt is now + the tier TTL; Pinned artifacts are never auto-evicted;
+	// LastAccessAt drives LRU eviction and is refreshed on reads/presigns.
+	ExpiresAt    *time.Time `gorm:"column:expires_at;index:idx_artifact_expires" json:"expiresAt,omitempty"`
+	Pinned       bool       `gorm:"column:pinned;not null;default:false" json:"pinned"`
+	LastAccessAt *time.Time `gorm:"column:last_access_at;index:idx_artifact_last_access" json:"lastAccessAt,omitempty"`
+	CreatedAt    time.Time  `gorm:"column:created_at" json:"createdAt"`
 }
 
 func (SandboxArtifact) TableName() string { return "sandbox_artifact" }

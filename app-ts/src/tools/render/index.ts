@@ -5,17 +5,19 @@ import {
   buildComparisonArtifact,
   buildDiagramArtifact,
   buildPlotArtifact,
+  buildThreeArtifact,
   chartArgsSchema,
   comparisonArgsSchema,
   diagramArgsSchema,
   plotArgsSchema,
+  threeArgsSchema,
 } from "../../artifacts/interactive.js";
 
 /**
  * Interactive artifacts: the model emits a declarative spec (plot / diagram /
- * chart / comparison) instead of asking a sub-agent to write HTML. The web
- * client renders the spec with trusted components, so nothing executable ever
- * reaches the chat page.
+ * chart / comparison / three) instead of asking a sub-agent to write HTML. The
+ * web client renders the spec with trusted components (canvas / SVG / three.js),
+ * so nothing executable ever reaches the chat page.
  *
  * Cross-field validation (expression identifiers, edge endpoints, payload size)
  * happens here; invalid input returns a readable error so the ReAct loop can
@@ -35,6 +37,24 @@ export function createRenderPlotTool() {
       const curveCount = args.curves.length;
       return {
         content: `已生成可交互函数图像《${args.title}》：${curveCount} 条曲线${paramCount > 0 ? `、${paramCount} 个参数滑块` : ""}。请先用一两句话说明每条曲线代表什么、拖动参数会怎样变化，不要重复贴公式代码。`,
+        artifacts: [result.artifact],
+      };
+    },
+  });
+}
+
+export function createRenderThreeTool() {
+  return defineTool({
+    name: "render_three",
+    description:
+      "生成一个可旋转/缩放/拖拽查看的三维数学图形产物（Three.js 声明式场景：曲面 z=f(x,y)、参数曲线 (x(t),y(t),z(t))、三维折线、点云、箭头向量场）。当用户想「看三维曲面/函数图像的三维版本/空间曲线/向量场/三维几何」时调用。只用于数学与几何可视化，不用于统计数据图表（统计图用 render_chart，二维函数图像用 render_plot）。图形是数据描述的，不是可执行代码；用户可在前端用鼠标拖动旋转、滚轮缩放。表达式只能含变量（曲面 x,y；参数曲线 t）、常数与白名单函数（sin/cos/tan/sqrt/abs/exp/log/ln/pow…）。同类图元最多 8 个，曲面采样 ≤48×48、参数曲线采样 ≤600、点 ≤2000、向量 ≤64。如果用户明确要「Three.js 源码/代码」，把自包含代码放进 html 或 js 代码块作为文本给出（聊天里不会执行），并可同时调用本工具给一张可交互图。",
+    inputSchema: threeArgsSchema,
+    async execute(args) {
+      const result = buildThreeArtifact(args);
+      if (!result.ok) return `无法渲染：${result.error}。请修正表达式 / 范围 / 图元后重试。`;
+      const kinds = new Set(args.meshes.map((mesh) => mesh.type));
+      return {
+        content: `已生成可交互三维图形《${args.title}》：${args.meshes.length} 个图元（${kinds.size} 类），用户可以拖动旋转、滚轮缩放查看。请先用一两句话说明这个三维图形展示了什么（曲面形状/曲线走向/向量方向），不要贴表达式代码，也不要逐点描述。`,
         artifacts: [result.artifact],
       };
     },

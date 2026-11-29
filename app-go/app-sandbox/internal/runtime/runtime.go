@@ -34,6 +34,24 @@ type NetworkPolicy struct {
 	DefaultAction string
 }
 
+// VolumeMount is one persistent volume attached to a sandbox. The OpenSandbox
+// payload carries it as {"name","pvc":{"claimName","createIfNotExists"},
+// "mountPath","readOnly"}; on Docker the claim name is a named volume, on
+// Kubernetes a PVC. SubPath selects a directory inside a shared volume (the
+// package layer).
+type VolumeMount struct {
+	Name      string
+	ClaimName string
+	SubPath   string
+	MountPath string
+	ReadOnly  bool
+	// DeleteOnTermination asks the runtime to remove the named volume when the
+	// sandbox is deleted. Only safe for volumes created for this sandbox (e.g.
+	// the builder's ephemeral /workspace); user workspaces/package layers are
+	// shared and must keep the default false.
+	DeleteOnTermination bool
+}
+
 // CreateSpec describes one sandbox creation request.
 type CreateSpec struct {
 	UID       int64
@@ -49,6 +67,9 @@ type CreateSpec struct {
 	Timeout time.Duration
 	// NetworkPolicy enforces FQDN egress rules when the runtime supports it.
 	NetworkPolicy *NetworkPolicy
+	// Volumes are persistent mounts (per-uid workspace, shared package layer).
+	// The fake runtime ignores them; OpenSandbox sends them on create.
+	Volumes []VolumeMount
 }
 
 // Sandbox is the runtime view of one sandbox instance.

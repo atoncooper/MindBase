@@ -46,6 +46,8 @@ import {
 } from "../api/sandbox";
 import { useAuth } from "../auth";
 import { formatSize, formatTime } from "../components/format";
+import PackagesTab from "./sandbox/PackagesTab";
+import StorageTab from "./sandbox/StorageTab";
 
 const { RangePicker } = DatePicker;
 
@@ -138,6 +140,16 @@ const AUDIT_ACTION: Record<string, string> = {
   "lease.release": "回收租约",
   "artifact.upload": "产物上传",
   "artifact.deny": "产物拒绝",
+  // 智能沙箱：依赖供应链 / 工作区与产物生命周期（控制层审计）
+  "package.resolve": "解析依赖",
+  "package.install": "安装依赖",
+  "package.rollback": "回滚包层",
+  "storage.workspace.purge": "清空工作区",
+  "storage.workspace.sweep": "工作区巡检回收",
+  "storage.artifact.purge": "清理产物",
+  "storage.artifact.sweep": "产物巡检回收",
+  "storage.artifact.prune": "产物配额驱逐",
+  "storage.reconcile": "孤儿对账",
 };
 
 const AUDIT_ACTION_OPTIONS = [
@@ -1228,7 +1240,7 @@ export default function Sandbox() {
         showIcon
         style={{ marginBottom: 16 }}
         message="沙箱控制层运维视图"
-        description="执行记录、租约与配额为只读查询；取消执行 / 强制回收仅 admin 可操作，且写操作同时记入本后台与沙箱控制层双审计。不展示完整代码正文，stdout/stderr 为截断预览，产物仅展示元数据（无下载）。"
+        description="执行记录、租约、配额、依赖与存储用量为只读查询；取消执行 / 强制回收 / 依赖安装回滚 / 工作区与产物清理仅 admin 可操作，且写操作同时记入本后台与沙箱控制层双审计。不展示完整代码正文，stdout/stderr 为截断预览，产物仅展示元数据（无下载）。"
       />
       {!isAdmin && (
         <Alert
@@ -1245,6 +1257,8 @@ export default function Sandbox() {
           { key: "overview", label: "概览", children: <OverviewTab /> },
           { key: "executions", label: "执行", children: <ExecutionsTab isAdmin={isAdmin} /> },
           { key: "leases", label: "租约", children: <LeasesTab isAdmin={isAdmin} /> },
+          { key: "packages", label: "依赖管理", children: <PackagesTab isAdmin={isAdmin} /> },
+          { key: "storage", label: "存储管理", children: <StorageTab isAdmin={isAdmin} /> },
           { key: "quota", label: "配额", children: <QuotaTab /> },
           { key: "audit", label: "审计", children: <AuditTab /> },
         ]}

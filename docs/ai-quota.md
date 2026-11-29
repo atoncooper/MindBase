@@ -327,3 +327,40 @@ npm test
 ```
 
 覆盖：三层窗口与重置边界、5h 滚动、模型权重、成本整数运算、fail-open/fail-closed、匿名桶、图片批量、非聊天估算、coding_plan 次数例外、stock cap、summary 契约，以及 Coding Plan 实际 token 独立计量（不占平台窗口/成本、估算兜底、零/非法 usage、5h 滚动、按模型拆分、quota 关闭仍统计）。
+
+
+## 12. 用量历史与可视化（2026-11-28）
+
+- **接口**：`GET /quota/usage/history?days=14`（默认 14，钳制 1..90）。按业务时区（Asia/Shanghai）返回最近 N 天
+  的逐日聚合、按模型/按用途聚合与区间合计：`days[]`（input_tokens / output_tokens / calls / cost_micro_yuan）、
+  `models[]`、`purposes[]`、`totals{}`、`unit:"token"`、`enabled`。匿名/无 uid、账本未接入或查询异常时返回
+  200 空数据（前端降级为「仅当前额度」视图），不影响 `/quota/summary`。
+- **数据源**：`ai_usage_daily`（Mongo）按 `{uid, day}` 现有索引读取已聚合日行，在 app-ts 内二次汇总；
+  无 schema/索引变更；memory 实现用于离线测试。
+- **前端**：聊天额度角标与账户「今日用量」卡片提供「用量统计」入口，打开右侧抽屉：14 天输入/输出/合计折线、
+  模型环形图（>6 类转条形）、用途条形、今日 token/成本、5h/日/月窗口百分比与 Coding Plan 卡片；
+  手写 SVG，无新增图表依赖；Esc/遮罩关闭、焦点圈定、summary-only 降级。
+- **网关**：`/quota/usage/history` 已加入 APISIX `chat_ts` 路由白名单（`apisix/apisix.yaml.template`）。
+
+## 13. 用户可见消费展示（2026-11-29）
+
+目标：token 消费是一等公民，**始终对用户可见**；`quota.enabled=false` 只表示不限额、不门禁，
+消费统计照常展示。前端不显示任何假的额度百分比。
+
+- **每轮消耗角标**：app-ts 的 `usage` SSE 帧不再被 chat 服务吞掉，改为在 `done` 之前转发给客户端
+  （仍是追加帧，老客户端忽略即可）；同时照旧持久化到 assistant 消息。前端 `lib/chat-stream.ts`
+  新增 `onUsage` 回调，聊天视图把它写到本轮 assistant 消息上，消息底部渲染
+  「本次 1,234 tokens」角标（tooltip 显示输入/输出拆分）。历史消息通过
+  `GET /chat/history` 的 `tokens_used` + 新增 `input_tokens`/`output_tokens` 字段展示同样的角标。
+- **聊天输入栏**：始终显示 `今日 12.3k tokens · 本月 456k`（数据来自 `GET /quota/usage/history?days=31`，
+  挂载时与每轮结束后刷新），并保留「用量统计」抽屉入口；历史接口不可用时回退到
+  `/quota/summary` 的 `codingPlan` 实际 token，仍不可用则只保留入口、不显示数字。
+  `enabled=false` 时不显示额度百分比。
+- **账户「今日用量」卡片**：`quota.enabled=false` 时拉取 31 天历史，展示今日/本月消耗与主要模型
+  （近 31 天），保留「用量统计」入口；额度开启时行为不变。
+- **`/quota` 页**：额度关闭时不再显示「未启用」死胡同，改为今日 / 本月 / 近 31 天真实消耗、
+  手写 SVG 每日柱状趋势、主要模型列表，并提供「用量统计」抽屉入口。
+- **用量统计抽屉**：确认 `summary.enabled=false` 时历史图表照常渲染（折线 / 模型环形 / 用途条形），
+  窗口卡片改为「不限」而不是 0% 假额度。
+- **验证**：`app-ts/test/chat-usage-visibility.test.ts` 断言 usage 帧出现在 SSE 流（done 之前）且
+  history 携带 `tokens_used` 与拆分；前端 `npx tsc --noEmit` + `npx eslint`（改动文件）。

@@ -1,43 +1,116 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   App as AntApp,
   Button,
+  Drawer,
+  Dropdown,
   Form,
   Input,
   Modal,
   Select,
   Space,
+  Switch,
   Table,
+  Tabs,
   Tag,
   Tooltip,
+  Typography,
 } from "antd";
-import { PlusOutlined, ReloadOutlined } from "@ant-design/icons";
+import type { MenuProps } from "antd";
+import { DownOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
-import type { ConsoleUserItem } from "../api/accounts";
-import { accountsApi } from "../api/accounts";
+import {
+  accountsApi,
+  isInviteResult,
+  type ConsoleUserCreateBody,
+  type ConsoleUserUpdateBody,
+  type ConsoleUserInviteResult,
+  type ConsoleUserItem,
+  type ConsoleUserStatus,
+} from "../api/accounts";
 import type { AdminRole } from "../api/types";
 import { useAuth } from "../auth";
 import { formatTime } from "../components/format";
+import { PASSWORD_HINT, passwordPolicyValidator } from "../components/password-policy";
 
 const ROLE_META: Record<AdminRole, { label: string; color: string }> = {
   admin: { label: "管理员", color: "blue" },
   viewer: { label: "只读", color: "default" },
 };
 
-const ROLE_OPTIONS = [
+const ROLE_OPTIONS: { value: AdminRole; label: string }[] = [
   { value: "viewer", label: "只读（viewer）" },
   { value: "admin", label: "管理员（admin）" },
 ];
 
+const STATUS_META: Record<ConsoleUserStatus, { label: string; color: string }> = {
+  active: { label: "正常", color: "green" },
+  invited: { label: "待激活", color: "orange" },
+  disabled: { label: "已禁用", color: "default" },
+  locked: { label: "已锁定", color: "red" },
+};
+
+const STATUS_FILTER_OPTIONS: { value: ConsoleUserStatus; label: string }[] = [
+  { value: "active", label: "正常" },
+  { value: "invited", label: "待激活" },
+  { value: "disabled", label: "已禁用" },
+  { value: "locked", label: "已锁定" },
+];
+
+/** 邀请响应里的 activationPath 是相对路径；展示时补全为当前控制台 origin 的完整 URL。 */
+function fullActivationUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const prefix = path.startsWith("/") ? "" : "/";
+  return `${window.location.origin}${prefix}${path}`;
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
+}
+
+/**
+ * 后端 status 只有 active / invited / disabled；「锁定」由 failed_logins +
+ * locked_until 表达。这里派生展示状态，供状态标签与筛选使用。
+ */
+function effectiveStatus(row: ConsoleUserItem): ConsoleUserStatus {
+  if (row.lockedUntil) {
+    const until = new Date(row.lockedUntil).getTime();
+    if (Number.isFinite(until) && until > Date.now()) return "locked";
+  }
+  return row.status;
+}
+
 interface CreateFormValues {
   username: string;
-  password: string;
+  displayName: string;
+  email?: string;
+  phone?: string;
+  department?: string;
+  title?: string;
   role: AdminRole;
+  password?: string;
+  remark?: string;
+}
+
+interface EditFormValues {
+  displayName: string;
+  email?: string;
+  phone?: string;
+  department?: string;
+  title?: string;
+  role: AdminRole;
+  remark?: string;
 }
 
 interface PasswordFormValues {
   password: string;
+}
+
+/** 账户状态操作（启用 / 禁用需二次确认并填写原因）。 */
+interface StatusTarget {
+  item: ConsoleUserItem;
+  next: "active" | "disabled";
 }
 
 export default function Accounts() {
@@ -50,20 +123,39 @@ export default function Accounts() {
   const [reloadToken, setReloadToken] = useState(0);
   const [saving, setSaving] = useState(false);
 
+  // 筛选
+  const [keyword, setKeyword] = useState("");
+  const [roleFilter, setRoleFilter] = useState<AdminRole | undefined>(undefined);
+  const [statusFilter, setStatusFilter] = useState<ConsoleUserStatus | undefined>(undefined);
+
+  // 新建
   const [createOpen, setCreateOpen] = useState(false);
+  const [createMode, setCreateMode] = useState<"invite" | "password">("invite");
+  const [activationResult, setActivationResult] = useState<ConsoleUserInviteResult | null>(null);
+
+  // 编辑
+  const [editTarget, setEditTarget] = useState<ConsoleUserItem | null>(null);
+
+  // 状态切换
+  const [statusTarget, setStatusTarget] = useState<StatusTarget | null>(null);
+  const [statusReason, setStatusReason] = useState("");
+
+  // 重置密码
   const [resetTarget, setResetTarget] = useState<ConsoleUserItem | null>(null);
+
   const [createForm] = Form.useForm<CreateFormValues>();
+  const [editForm] = Form.useForm<EditFormValues>();
   const [passwordForm] = Form.useForm<PasswordFormValues>();
 
   const load = useCallback(async () => {
-    // viewer 不请求任何接口（页面主体也会直接给 403）
+    // viewer 不请求任何接口（页面主体直接给 403）
     if (!isAdmin) return;
     setLoading(true);
     try {
       const res = await accountsApi.list();
       setItems(res.items ?? []);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : "加载控制台账户失败");
+      message.error(errorMessage(err, "加载控制台账户失败"));
     } finally {
       setLoading(false);
     }
@@ -73,19 +165,121 @@ export default function Accounts() {
     void load();
   }, [load, reloadToken]);
 
+  // 打开编辑抽屉时回填表单（Form 已随 Drawer 挂载）。
+  useEffect(() => {
+    if (!editTarget) return;
+    editForm.setFieldsValue({
+      displayName: editTarget.displayName ?? "",
+      email: editTarget.email ?? "",
+      phone: editTarget.phone ?? "",
+      department: editTarget.department ?? "",
+      title: editTarget.title ?? "",
+      role: editTarget.role,
+      remark: editTarget.remark ?? "",
+    });
+  }, [editTarget, editForm]);
+
+  const filtered = useMemo(() => {
+    const kw = keyword.trim().toLowerCase();
+    return items.filter((item) => {
+      if (roleFilter && item.role !== roleFilter) return false;
+      if (statusFilter && effectiveStatus(item) !== statusFilter) return false;
+      if (!kw) return true;
+      return [item.username, item.displayName, item.email, item.department]
+        .filter((v): v is string => typeof v === "string" && v.length > 0)
+        .some((v) => v.toLowerCase().includes(kw));
+    });
+  }, [items, keyword, roleFilter, statusFilter]);
+
+  const resetFilters = () => {
+    setKeyword("");
+    setRoleFilter(undefined);
+    setStatusFilter(undefined);
+  };
+
+  const openCreate = () => {
+    createForm.resetFields();
+    setCreateMode("invite");
+    setCreateOpen(true);
+  };
+
   const submitCreate = async () => {
     const values = await createForm.validateFields().catch(() => null);
     if (!values) return;
+    const body: ConsoleUserCreateBody = {
+      username: values.username.trim(),
+      displayName: values.displayName.trim(),
+      email: values.email?.trim() || undefined,
+      phone: values.phone?.trim() || undefined,
+      department: values.department?.trim() || undefined,
+      title: values.title?.trim() || undefined,
+      role: values.role,
+      mode: createMode,
+      remark: values.remark?.trim() || undefined,
+    };
+    if (createMode === "password") body.password = values.password;
     setSaving(true);
     try {
-      const created = await accountsApi.create(values);
-      message.success(`账户 ${created.username} 已创建（${ROLE_META[created.role]?.label ?? created.role}）`);
+      const result = await accountsApi.create(body);
       setCreateOpen(false);
-      createForm.resetFields();
+      setReloadToken((t) => t + 1);
+      if (isInviteResult(result)) {
+        setActivationResult(result);
+        message.success(`账户 ${result.username} 已创建，激活链接已生成`);
+      } else {
+        message.success(`账户 ${result.username} 已创建（${ROLE_META[result.role]?.label ?? result.role}）`);
+      }
+    } catch (err) {
+      // 409 = 用户名已存在；400 = 参数校验，均透传后端 detail（保持弹窗打开）
+      message.error(errorMessage(err, "创建账户失败"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitEdit = async () => {
+    if (!editTarget) return;
+    const values = await editForm.validateFields().catch(() => null);
+    if (!values) return;
+    setSaving(true);
+    try {
+      const body: ConsoleUserUpdateBody = {
+        displayName: values.displayName?.trim() ?? "",
+        email: values.email?.trim() ?? "",
+        phone: values.phone?.trim() ?? "",
+        department: values.department?.trim() ?? "",
+        title: values.title?.trim() ?? "",
+        remark: values.remark?.trim() ?? "",
+      };
+      // 后端对「修改自己的角色」直接 400（即使值没变），编辑自己时省略 role。
+      if (editTarget.username !== me?.username) body.role = values.role;
+      await accountsApi.update(editTarget.id, body);
+      message.success(`账户 ${editTarget.username} 已更新`);
+      setEditTarget(null);
       setReloadToken((t) => t + 1);
     } catch (err) {
-      // 409 = 用户名已存在；400 = 参数校验，均透传后端 detail
-      message.error(err instanceof Error ? err.message : "创建账户失败");
+      message.error(errorMessage(err, "更新账户失败"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitStatus = async () => {
+    if (!statusTarget) return;
+    const reason = statusReason.trim();
+    if (statusTarget.next === "disabled" && !reason) {
+      message.warning("请填写禁用原因");
+      return;
+    }
+    setSaving(true);
+    try {
+      await accountsApi.setStatus(statusTarget.item.id, statusTarget.next, reason || undefined);
+      message.success(`账户 ${statusTarget.item.username} 已${statusTarget.next === "disabled" ? "禁用" : "启用"}`);
+      setStatusTarget(null);
+      setStatusReason("");
+      setReloadToken((t) => t + 1);
+    } catch (err) {
+      message.error(errorMessage(err, "切换账户状态失败"));
     } finally {
       setSaving(false);
     }
@@ -103,86 +297,265 @@ export default function Accounts() {
       passwordForm.resetFields();
       setReloadToken((t) => t + 1);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : "重置密码失败");
+      message.error(errorMessage(err, "重置密码失败"));
     } finally {
       setSaving(false);
     }
   };
 
-  const confirmDelete = (item: ConsoleUserItem) => {
+  const regenerateInvite = (row: ConsoleUserItem) => {
     modal.confirm({
-      title: `确认删除账户 ${item.username}？`,
-      content: "删除后该账户的所有会话立即失效。不能删除当前登录账户，也不能删除最后一个管理员（后端会拦截）。",
-      okText: "确认删除",
-      okButtonProps: { danger: true },
+      title: `重新生成 ${row.username} 的激活链接？`,
+      content: "旧激活链接会立即失效，新链接展示后请复制发送给该账户。",
+      okText: "生成",
       cancelText: "取消",
       onOk: async () => {
         try {
-          await accountsApi.remove(item.id);
-          message.success(`账户 ${item.username} 已删除`);
+          const result = await accountsApi.invite(row.id);
+          setActivationResult(result);
           setReloadToken((t) => t + 1);
         } catch (err) {
-          message.error(err instanceof Error ? err.message : "删除账户失败");
-          // 抛出让 antd 保持弹窗打开，便于确认原因
+          message.error(errorMessage(err, "生成邀请链接失败"));
           throw err;
         }
       },
     });
   };
 
+  const revokeSessions = (row: ConsoleUserItem) => {
+    modal.confirm({
+      title: `撤销 ${row.username} 的全部会话？`,
+      content: "该账户当前所有登录设备会立即失效，需要重新登录。",
+      okText: "撤销会话",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: async () => {
+        try {
+          await accountsApi.revokeSessions(row.id);
+          message.success(`已撤销 ${row.username} 的全部会话`);
+          setReloadToken((t) => t + 1);
+        } catch (err) {
+          message.error(errorMessage(err, "撤销会话失败"));
+          throw err;
+        }
+      },
+    });
+  };
+
+  const unlock = (row: ConsoleUserItem) => {
+    modal.confirm({
+      title: `解锁账户 ${row.username}？`,
+      content: "解锁后该账户可以再次尝试登录，失败次数会被重置。",
+      okText: "解锁",
+      cancelText: "取消",
+      onOk: async () => {
+        try {
+          await accountsApi.unlock(row.id);
+          message.success(`账户 ${row.username} 已解锁`);
+          setReloadToken((t) => t + 1);
+        } catch (err) {
+          message.error(errorMessage(err, "解锁账户失败"));
+          throw err;
+        }
+      },
+    });
+  };
+
+  const confirmDelete = (row: ConsoleUserItem) => {
+    modal.confirm({
+      title: `确认删除账户 ${row.username}？`,
+      content: "删除后该账户的所有会话立即失效。不能删除当前登录账户，也不能删除最后一个管理员（后端会拦截）。",
+      okText: "确认删除",
+      okButtonProps: { danger: true },
+      cancelText: "取消",
+      onOk: async () => {
+        try {
+          await accountsApi.remove(row.id);
+          message.success(`账户 ${row.username} 已删除`);
+          setReloadToken((t) => t + 1);
+        } catch (err) {
+          message.error(errorMessage(err, "删除账户失败"));
+          throw err;
+        }
+      },
+    });
+  };
+
+  const actionMenu = (row: ConsoleUserItem): MenuProps => {
+    const isSelf = row.username === me?.username;
+    const items: MenuProps["items"] = [
+      { key: "invite", label: "重新邀请" },
+      { key: "reset-password", label: "重置密码" },
+      { key: "revoke-sessions", label: "撤销全部会话" },
+      ...(effectiveStatus(row) === "locked" ? [{ key: "unlock", label: "解锁账户" }] : []),
+      { type: "divider" as const },
+      { key: "delete", label: "删除账户", danger: true, disabled: isSelf },
+    ];
+    return {
+      items,
+      onClick: ({ key, domEvent }) => {
+        domEvent.stopPropagation();
+        if (key === "invite") regenerateInvite(row);
+        if (key === "reset-password") {
+          setResetTarget(row);
+          passwordForm.resetFields();
+        }
+        if (key === "revoke-sessions") revokeSessions(row);
+        if (key === "unlock") unlock(row);
+        if (key === "delete") confirmDelete(row);
+      },
+    };
+  };
+
   const columns: ColumnsType<ConsoleUserItem> = [
-    { title: "ID", dataIndex: "id", width: 70, align: "right" },
     {
-      title: "用户名",
-      dataIndex: "username",
-      width: 200,
-      render: (v: string) => (
-        <Space size={6}>
-          <span>{v}</span>
-          {v === me?.username ? <Tag color="processing">当前账户</Tag> : null}
-        </Space>
+      title: "账户",
+      key: "account",
+      width: 220,
+      render: (_, row) => (
+        <div>
+          <Space size={6} wrap>
+            <Typography.Text strong>{row.displayName || row.username}</Typography.Text>
+            {row.username === me?.username ? <Tag color="processing">当前账户</Tag> : null}
+          </Space>
+          <div>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {row.username}
+            </Typography.Text>
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: "部门 / 职位",
+      key: "org",
+      width: 170,
+      render: (_, row) => (
+        <div style={{ fontSize: 13 }}>
+          <div>{row.department || "-"}</div>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {row.title || "-"}
+          </Typography.Text>
+        </div>
       ),
     },
     {
       title: "角色",
       dataIndex: "role",
-      width: 110,
-      render: (v: AdminRole) => <Tag color={ROLE_META[v]?.color ?? "default"}>{ROLE_META[v]?.label ?? v}</Tag>,
+      width: 100,
+      render: (v: AdminRole) => (
+        <Tag color={ROLE_META[v]?.color ?? "default"}>{ROLE_META[v]?.label ?? v}</Tag>
+      ),
     },
     {
-      title: "密码状态",
-      dataIndex: "mustChangePassword",
-      width: 120,
-      render: (v: boolean) => (v ? <Tag color="orange">需改密</Tag> : <Tag>正常</Tag>),
-    },
-    { title: "最近登录", dataIndex: "lastLoginAt", width: 170, render: (v: string | null) => formatTime(v) },
-    { title: "创建时间", dataIndex: "createdAt", width: 170, render: (v: string | null) => formatTime(v) },
-    {
-      title: "操作",
-      key: "action",
-      width: 180,
-      render: (_, row: ConsoleUserItem) => {
-        const isSelf = row.username === me?.username;
-        const deleteButton = (
-          <Button size="small" danger disabled={isSelf} onClick={() => confirmDelete(row)}>
-            删除
-          </Button>
-        );
+      title: "状态",
+      key: "status",
+      width: 130,
+      render: (_, row) => {
+        const status = effectiveStatus(row);
+        const meta = STATUS_META[status] ?? { label: status, color: "default" };
         return (
-          <Space size={4}>
-            <Button
-              size="small"
-              onClick={() => {
-                setResetTarget(row);
-                passwordForm.resetFields();
-              }}
-            >
-              重置密码
-            </Button>
-            {isSelf ? (<Tooltip title="不能删除当前登录账户"><span>{deleteButton}</span></Tooltip>) : (deleteButton)}
+          <Space size={4} direction="vertical">
+            <Tag color={meta.color}>{meta.label}</Tag>
+            {status === "invited" && row.inviteExpiresAt ? (
+              <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                邀请至 {formatTime(row.inviteExpiresAt)}
+              </Typography.Text>
+            ) : null}
+            {status === "locked" ? (
+              <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                锁定至 {formatTime(row.lockedUntil)}
+              </Typography.Text>
+            ) : null}
           </Space>
         );
       },
+    },
+    {
+      title: "最近登录",
+      key: "lastLogin",
+      width: 190,
+      render: (_, row) => (
+        <div style={{ fontSize: 13 }}>
+          <div>{formatTime(row.lastLoginAt)}</div>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {row.lastLoginIp || "-"}
+          </Typography.Text>
+        </div>
+      ),
+    },
+    {
+      title: "失败登录",
+      dataIndex: "failedLogins",
+      width: 90,
+      align: "center",
+      render: (v: number) => (v > 0 ? <Tag color="red">{v}</Tag> : <span>-</span>),
+    },
+    {
+      title: "创建",
+      key: "created",
+      width: 190,
+      render: (_, row) => (
+        <div style={{ fontSize: 13 }}>
+          <div>{formatTime(row.createdAt)}</div>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            创建人：{row.createdBy || "-"}
+          </Typography.Text>
+        </div>
+      ),
+    },
+    {
+      title: "启用",
+      key: "enabled",
+      width: 80,
+      align: "center",
+      render: (_, row) => {
+        const status = effectiveStatus(row);
+        const toggleable = status === "active" || status === "disabled";
+        const isSelf = row.username === me?.username;
+        return (
+          <Tooltip
+            title={
+              isSelf
+                ? "不能禁用当前登录账户"
+                : toggleable
+                  ? status === "active"
+                    ? "点击禁用（需填写原因）"
+                    : "点击启用"
+                  : status === "locked"
+                    ? "账户已锁定，请先解锁"
+                    : "邀请尚未激活"
+            }
+          >
+            <Switch
+              size="small"
+              checked={status === "active"}
+              disabled={!isAdmin || !toggleable || isSelf}
+              onChange={(checked) =>
+                setStatusTarget({ item: row, next: checked ? "active" : "disabled" })
+              }
+            />
+          </Tooltip>
+        );
+      },
+    },
+    {
+      title: "操作",
+      key: "action",
+      width: 150,
+      fixed: "right",
+      render: (_, row) => (
+        <Space size={4}>
+          <Button size="small" onClick={() => setEditTarget(row)}>
+            编辑
+          </Button>
+          <Dropdown menu={actionMenu(row)} trigger={["click"]}>
+            <Button size="small">
+              更多 <DownOutlined />
+            </Button>
+          </Dropdown>
+        </Space>
+      ),
     },
   ];
 
@@ -204,12 +577,36 @@ export default function Accounts() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="控制台账户"
-        description="用于登录本管理后台的唯一账户体系（admin 可写 / viewer 只读）。重置密码会强制该账户下次登录改密并使其现有会话全部失效；新建、重置、删除都会记入审计日志。"
+        message="控制台账户（企业版）"
+        description="邀请激活 / 直接设密码两种开户方式；支持档案与角色维护、启用停用（原因入审计）、失败登录解锁、会话吊销、邀请重发与密码重置。不能删除当前登录账户或最后一个管理员。"
       />
 
       <Space wrap style={{ marginBottom: 16 }}>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+        <Input
+          allowClear
+          placeholder="搜索用户名 / 姓名 / 邮箱 / 部门"
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+          style={{ width: 280 }}
+        />
+        <Select
+          allowClear
+          placeholder="角色"
+          value={roleFilter}
+          onChange={(v: AdminRole | undefined) => setRoleFilter(v)}
+          options={ROLE_OPTIONS}
+          style={{ width: 150 }}
+        />
+        <Select
+          allowClear
+          placeholder="状态"
+          value={statusFilter}
+          onChange={(v: ConsoleUserStatus | undefined) => setStatusFilter(v)}
+          options={STATUS_FILTER_OPTIONS}
+          style={{ width: 150 }}
+        />
+        <Button onClick={resetFilters}>重置筛选</Button>
+        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
           新建账户
         </Button>
         <Button icon={<ReloadOutlined />} onClick={() => setReloadToken((t) => t + 1)}>
@@ -220,53 +617,247 @@ export default function Accounts() {
       <Table<ConsoleUserItem>
         rowKey="id"
         columns={columns}
-        dataSource={items}
+        dataSource={filtered}
         loading={loading}
-        scroll={{ x: 1000 }}
-        locale={{ emptyText: "暂无控制台账户" }}
-        pagination={false}
+        scroll={{ x: 1320 }}
+        locale={{ emptyText: items.length ? "没有符合筛选条件的账户" : "暂无控制台账户" }}
+        pagination={{ pageSize: 20, showSizeChanger: true, showTotal: (t) => `共 ${t} 个账户` }}
       />
 
+      {/* 新建账户：邀请激活（默认）/ 直接设密码 */}
       <Modal
         title="新建控制台账户"
         open={createOpen}
+        width={640}
         onOk={() => void submitCreate()}
         onCancel={() => {
           setCreateOpen(false);
           createForm.resetFields();
         }}
-        okText="创建"
+        okText={createMode === "invite" ? "创建并生成邀请" : "创建账户"}
         cancelText="取消"
         confirmLoading={saving}
-        destroyOnClose
       >
-        <Form<CreateFormValues> form={createForm} layout="vertical" initialValues={{ role: "viewer" }} preserve={false}>
-          <Form.Item
-            name="username"
-            label="用户名"
-            rules={[
-              { required: true, message: "用户名必填" },
-              { min: 2, max: 64, message: "用户名长度需为 2..64 个字符" },
-            ]}
-          >
-            <Input placeholder="2..64 个字符" autoComplete="off" />
-          </Form.Item>
-          <Form.Item
-            name="password"
-            label="初始密码"
-            rules={[
-              { required: true, message: "初始密码必填" },
-              { min: 8, max: 128, message: "密码长度需为 8..128 个字符" },
-            ]}
-          >
-            <Input.Password placeholder="8..128 个字符" autoComplete="new-password" />
-          </Form.Item>
-          <Form.Item name="role" label="角色" rules={[{ required: true, message: "请选择角色" }]}>
-            <Select options={ROLE_OPTIONS} />
+        <Tabs
+          activeKey={createMode}
+          onChange={(key) => {
+            setCreateMode(key as "invite" | "password");
+            createForm.setFieldsValue({ password: undefined });
+          }}
+          items={[
+            { key: "invite", label: "邀请激活" },
+            { key: "password", label: "直接设密码" },
+          ]}
+        />
+        <Form<CreateFormValues>
+          form={createForm}
+          layout="vertical"
+          initialValues={{ role: "viewer" }}
+          autoComplete="off"
+        >
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 12px" }}>
+            <Form.Item
+              name="username"
+              label="用户名"
+              rules={[
+                { required: true, message: "用户名必填" },
+                { pattern: /^\S{2,64}$/, message: "2..64 个字符，不能包含空白" },
+              ]}
+            >
+              <Input placeholder="登录用户名（创建后不可修改）" autoComplete="off" />
+            </Form.Item>
+            <Form.Item
+              name="displayName"
+              label="显示名"
+              rules={[{ max: 64, message: "显示名不能超过 64 个字符" }]}
+            >
+              <Input placeholder="姓名 / 昵称（留空默认用户名）" autoComplete="off" />
+            </Form.Item>
+            <Form.Item
+              name="email"
+              label="邮箱"
+              rules={[
+                { type: "email", message: "邮箱格式不正确" },
+                { max: 254, message: "邮箱不能超过 254 个字符" },
+              ]}
+            >
+              <Input placeholder="选填，用于通知" autoComplete="off" />
+            </Form.Item>
+            <Form.Item name="phone" label="手机号" rules={[{ max: 32, message: "手机号不能超过 32 个字符" }]}>
+              <Input placeholder="选填" autoComplete="off" />
+            </Form.Item>
+            <Form.Item name="department" label="部门" rules={[{ max: 64, message: "部门不能超过 64 个字符" }]}>
+              <Input placeholder="选填" autoComplete="off" />
+            </Form.Item>
+            <Form.Item name="title" label="职位" rules={[{ max: 64, message: "职位不能超过 64 个字符" }]}>
+              <Input placeholder="选填" autoComplete="off" />
+            </Form.Item>
+            <Form.Item name="role" label="角色" rules={[{ required: true, message: "请选择角色" }]}>
+              <Select options={ROLE_OPTIONS} />
+            </Form.Item>
+          </div>
+          {createMode === "password" ? (
+            <Form.Item
+              name="password"
+              label="初始密码"
+              preserve={false}
+              extra={<span style={{ fontSize: 12 }}>{PASSWORD_HINT}</span>}
+              rules={[
+                { required: true, message: "请输入初始密码" },
+                { validator: passwordPolicyValidator(() => createForm.getFieldValue("username")) },
+              ]}
+            >
+              <Input.Password placeholder="至少 10 位，含 3 类以上字符" autoComplete="new-password" />
+            </Form.Item>
+          ) : (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message="邀请激活"
+              description="创建后生成一次性激活链接，由该账户自行设置密码；链接有有效期，过期可用「重新邀请」重发。"
+            />
+          )}
+          <Form.Item name="remark" label="备注" rules={[{ max: 255, message: "备注不能超过 255 个字符" }]}>
+            <Input.TextArea rows={2} showCount maxLength={255} placeholder="选填，例如入职批次 / 使用范围" />
           </Form.Item>
         </Form>
       </Modal>
 
+      {/* 邀请链接结果 */}
+      <Modal
+        title="激活链接已生成"
+        open={activationResult !== null}
+        onCancel={() => setActivationResult(null)}
+        footer={
+          <Button type="primary" onClick={() => setActivationResult(null)}>
+            完成
+          </Button>
+        }
+      >
+        {activationResult ? (
+          <>
+            <Alert
+              type="success"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message={`账户 ${activationResult.username} 已就绪（待激活）`}
+            />
+            <Typography.Text>激活链接（复制后发送给该账户，打开后设置密码）：</Typography.Text>
+            <Typography.Paragraph
+              copyable={{ text: fullActivationUrl(activationResult.activationPath), tooltips: ["复制链接", "已复制"] }}
+              code
+              style={{ marginTop: 8, wordBreak: "break-all", whiteSpace: "pre-wrap" }}
+            >
+              {fullActivationUrl(activationResult.activationPath)}
+            </Typography.Paragraph>
+            <Typography.Text type="secondary">
+              链接有效期至：{formatTime(activationResult.expiresAt)}（一次性，激活后立即失效）
+            </Typography.Text>
+          </>
+        ) : null}
+      </Modal>
+
+      {/* 编辑档案 / 角色 */}
+      <Drawer
+        title={editTarget ? `编辑账户 · ${editTarget.username}` : ""}
+        width={520}
+        open={editTarget !== null}
+        onClose={() => setEditTarget(null)}
+        footer={
+          <Space style={{ display: "flex", justifyContent: "flex-end" }}>
+            <Button onClick={() => setEditTarget(null)}>取消</Button>
+            <Button type="primary" loading={saving} onClick={() => void submitEdit()}>
+              保存
+            </Button>
+          </Space>
+        }
+      >
+        {editTarget ? (
+          <Form<EditFormValues> form={editForm} layout="vertical">
+            <Form.Item label="用户名">
+              <Input value={editTarget.username} disabled />
+            </Form.Item>
+            <Form.Item
+              name="displayName"
+              label="显示名"
+              rules={[{ max: 64, message: "显示名不能超过 64 个字符" }]}
+            >
+              <Input placeholder="留空则使用用户名" />
+            </Form.Item>
+            <Form.Item
+              name="email"
+              label="邮箱"
+              rules={[
+                { type: "email", message: "邮箱格式不正确" },
+                { max: 254, message: "邮箱不能超过 254 个字符" },
+              ]}
+            >
+              <Input placeholder="留空表示清除邮箱" />
+            </Form.Item>
+            <Form.Item name="phone" label="手机号" rules={[{ max: 32, message: "手机号不能超过 32 个字符" }]}>
+              <Input />
+            </Form.Item>
+            <Form.Item name="department" label="部门" rules={[{ max: 64, message: "部门不能超过 64 个字符" }]}>
+              <Input />
+            </Form.Item>
+            <Form.Item name="title" label="职位" rules={[{ max: 64, message: "职位不能超过 64 个字符" }]}>
+              <Input />
+            </Form.Item>
+            <Form.Item
+              name="role"
+              label="角色"
+              extra={editTarget?.username === me?.username ? "不能修改自己的角色" : undefined}
+              rules={[{ required: true, message: "请选择角色" }]}
+            >
+              <Select options={ROLE_OPTIONS} disabled={editTarget?.username === me?.username} />
+            </Form.Item>
+            <Form.Item name="remark" label="备注" rules={[{ max: 255, message: "备注不能超过 255 个字符" }]}>
+              <Input.TextArea rows={3} showCount maxLength={255} />
+            </Form.Item>
+          </Form>
+        ) : null}
+      </Drawer>
+
+      {/* 启用 / 禁用确认 */}
+      <Modal
+        title={
+          statusTarget
+            ? `${statusTarget.next === "disabled" ? "禁用" : "启用"}账户 · ${statusTarget.item.username}`
+            : ""
+        }
+        open={statusTarget !== null}
+        onOk={() => void submitStatus()}
+        onCancel={() => {
+          setStatusTarget(null);
+          setStatusReason("");
+        }}
+        okText={statusTarget?.next === "disabled" ? "确认禁用" : "确认启用"}
+        okButtonProps={{ danger: statusTarget?.next === "disabled" }}
+        cancelText="取消"
+        confirmLoading={saving}
+      >
+        {statusTarget?.next === "disabled" ? (
+          <>
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="禁用后该账户无法登录，现有会话会立即失效；操作会记入审计日志。"
+            />
+            <Input.TextArea
+              rows={3}
+              value={statusReason}
+              onChange={(e) => setStatusReason(e.target.value)}
+              placeholder="禁用原因（必填，将记入审计）"
+            />
+          </>
+        ) : (
+          <Alert type="info" showIcon message="启用后该账户可重新登录管理后台。" />
+        )}
+      </Modal>
+
+      {/* 重置密码 */}
       <Modal
         title={resetTarget ? `重置密码 · ${resetTarget.username}` : "重置密码"}
         open={resetTarget !== null}
@@ -278,7 +869,6 @@ export default function Accounts() {
         okText="确认重置"
         cancelText="取消"
         confirmLoading={saving}
-        destroyOnClose
       >
         <Alert
           type="warning"
@@ -290,12 +880,13 @@ export default function Accounts() {
           <Form.Item
             name="password"
             label="新密码"
+            extra={<span style={{ fontSize: 12 }}>{PASSWORD_HINT}</span>}
             rules={[
               { required: true, message: "新密码必填" },
-              { min: 8, max: 128, message: "密码长度需为 8..128 个字符" },
+              { validator: passwordPolicyValidator(resetTarget?.username) },
             ]}
           >
-            <Input.Password placeholder="8..128 个字符" autoComplete="new-password" />
+            <Input.Password placeholder="至少 10 位，含 3 类以上字符" autoComplete="new-password" />
           </Form.Item>
         </Form>
       </Modal>

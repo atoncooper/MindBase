@@ -2,8 +2,11 @@
 //
 // Deliberately separate from GET /api/users (the read-only BUSINESS user
 // lookup) — these accounts are the admin console's own admin_user rows. All
-// four routes are admin-only; the module never touches the payment database,
-// so it keeps working when app_pay is disabled.
+// routes are admin-only; the module never touches the payment database, so it
+// keeps working when app_pay is disabled.
+//
+// Every error speaks the {"detail": ...} contract; account error messages are
+// Chinese (enterprise console contract).
 package router
 
 import (
@@ -11,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"app-admin/internal/dto"
 	"app-admin/internal/repo"
 	"app-admin/internal/service"
 
@@ -22,6 +26,11 @@ func (r *Router) registerConsoleUserRoutes(api *gin.RouterGroup) {
 	group := api.Group("/console/users", requireAdmin())
 	group.GET("", r.apiConsoleListUsers)
 	group.POST("", r.apiConsoleCreateUser)
+	group.PATCH("/:id", r.apiConsoleUpdateUser)
+	group.POST("/:id/status", r.apiConsoleSetStatus)
+	group.POST("/:id/unlock", r.apiConsoleUnlock)
+	group.POST("/:id/invite", r.apiConsoleInvite)
+	group.POST("/:id/sessions", r.apiConsoleRevokeSessions)
 	group.POST("/:id/password", r.apiConsoleResetPassword)
 	group.DELETE("/:id", r.apiConsoleDeleteUser)
 }
@@ -36,40 +45,117 @@ func (r *Router) apiConsoleListUsers(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
-// apiConsoleCreateUser POST /api/console/users
-// body {"username":2..64,"password":8..128,"role"?:"admin"|"viewer"}.
+// apiConsoleCreateUser POST /api/console/users.
 func (r *Router) apiConsoleCreateUser(c *gin.Context) {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Role     string `json:"role"`
-	}
+	var req dto.ConsoleUserCreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		detail(c, http.StatusBadRequest, "json body with username/password required")
+		detail(c, http.StatusBadRequest, "请求体格式不正确")
 		return
 	}
-	actor := operatorOf(c)
-	result, err := r.console.Create(actor, req.Username, req.Password, req.Role)
+	result, err := r.console.Create(operatorOf(c), req)
 	if err != nil {
-		switch {
-		case errors.Is(err, repo.ErrUserExists):
-			detail(c, http.StatusConflict, "username already exists")
-		case errors.Is(err, service.ErrConsoleInvalidUsername),
-			errors.Is(err, service.ErrConsoleInvalidPassword),
-			errors.Is(err, service.ErrConsolePasswordTooLong),
-			errors.Is(err, service.ErrConsoleInvalidRole):
-			detail(c, http.StatusBadRequest, err.Error())
-		default:
-			serverError(c, err, "console user create")
-		}
+		consoleUserError(c, err, "console user create")
 		return
 	}
 	c.JSON(http.StatusOK, result)
 }
 
+// apiConsoleUpdateUser PATCH /api/console/users/:id — profile / role update.
+func (r *Router) apiConsoleUpdateUser(c *gin.Context) {
+	id, ok := consoleUserID(c)
+	if !ok {
+		return
+	}
+	me, ok := identityOf(c)
+	if !ok {
+		detail(c, http.StatusUnauthorized, "login required")
+		return
+	}
+	var req dto.ConsoleUserUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "请求体格式不正确")
+		return
+	}
+	if err := r.console.Update(me.Username, me.UserID, id, req); err != nil {
+		consoleUserError(c, err, "console user update")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// apiConsoleSetStatus POST /api/console/users/:id/status
+// body {"status":"active"|"disabled","reason"?}.
+func (r *Router) apiConsoleSetStatus(c *gin.Context) {
+	id, ok := consoleUserID(c)
+	if !ok {
+		return
+	}
+	me, ok := identityOf(c)
+	if !ok {
+		detail(c, http.StatusUnauthorized, "login required")
+		return
+	}
+	var req struct {
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "请求体格式不正确")
+		return
+	}
+	if err := r.console.SetStatus(me.Username, me.UserID, id, req.Status, req.Reason); err != nil {
+		consoleUserError(c, err, "console user status")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// apiConsoleUnlock POST /api/console/users/:id/unlock — clears failed_logins
+// and locked_until after an account lockout.
+func (r *Router) apiConsoleUnlock(c *gin.Context) {
+	id, ok := consoleUserID(c)
+	if !ok {
+		return
+	}
+	if err := r.console.Unlock(operatorOf(c), id); err != nil {
+		consoleUserError(c, err, "console user unlock")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// apiConsoleInvite POST /api/console/users/:id/invite — rotates the activation
+// link and returns the raw token exactly once.
+func (r *Router) apiConsoleInvite(c *gin.Context) {
+	id, ok := consoleUserID(c)
+	if !ok {
+		return
+	}
+	result, err := r.console.Invite(operatorOf(c), id)
+	if err != nil {
+		consoleUserError(c, err, "console user invite")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// apiConsoleRevokeSessions POST /api/console/users/:id/sessions — logout
+// everywhere for that account.
+func (r *Router) apiConsoleRevokeSessions(c *gin.Context) {
+	id, ok := consoleUserID(c)
+	if !ok {
+		return
+	}
+	if err := r.console.RevokeSessions(operatorOf(c), id); err != nil {
+		consoleUserError(c, err, "console user sessions")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
 // apiConsoleResetPassword POST /api/console/users/:id/password
-// body {"password":8..128}. Forces a password change on next login and drops
-// every session of that account.
+// body {"password": <policy-compliant>}. Forces a change on next login, clears
+// any lock and drops every session of that account.
 func (r *Router) apiConsoleResetPassword(c *gin.Context) {
 	id, ok := consoleUserID(c)
 	if !ok {
@@ -79,26 +165,18 @@ func (r *Router) apiConsoleResetPassword(c *gin.Context) {
 		Password string `json:"password"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		detail(c, http.StatusBadRequest, "json body with password required")
+		detail(c, http.StatusBadRequest, "请求体格式不正确")
 		return
 	}
 	if err := r.console.ResetPassword(operatorOf(c), id, req.Password); err != nil {
-		switch {
-		case errors.Is(err, repo.ErrUserNotFound):
-			detail(c, http.StatusNotFound, "user not found")
-		case errors.Is(err, service.ErrConsoleInvalidPassword),
-			errors.Is(err, service.ErrConsolePasswordTooLong):
-			detail(c, http.StatusBadRequest, err.Error())
-		default:
-			serverError(c, err, "console user password reset")
-		}
+		consoleUserError(c, err, "console user password reset")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 // apiConsoleDeleteUser DELETE /api/console/users/:id — refuses self-deletion
-// and deletion of the last admin; also drops the target's sessions.
+// and deletion of the last active admin; also drops the target's sessions.
 func (r *Router) apiConsoleDeleteUser(c *gin.Context) {
 	id, ok := consoleUserID(c)
 	if !ok {
@@ -110,25 +188,55 @@ func (r *Router) apiConsoleDeleteUser(c *gin.Context) {
 		return
 	}
 	if err := r.console.Delete(me.UserID, me.Username, id); err != nil {
-		switch {
-		case errors.Is(err, repo.ErrUserNotFound):
-			detail(c, http.StatusNotFound, "user not found")
-		case errors.Is(err, service.ErrCannotDeleteSelf),
-			errors.Is(err, service.ErrLastAdmin):
-			detail(c, http.StatusBadRequest, err.Error())
-		default:
-			serverError(c, err, "console user delete")
-		}
+		consoleUserError(c, err, "console user delete")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// consoleUserError maps account-service errors onto the HTTP contract.
+func consoleUserError(c *gin.Context, err error, what string) {
+	var invalid *service.ValidationError
+	switch {
+	case errors.As(err, &invalid):
+		detail(c, http.StatusBadRequest, invalid.Msg)
+	case errors.Is(err, repo.ErrUserNotFound):
+		detail(c, http.StatusNotFound, "账户不存在")
+	case errors.Is(err, repo.ErrUserExists):
+		detail(c, http.StatusConflict, "用户名已存在")
+	case errors.Is(err, repo.ErrEmailExists):
+		detail(c, http.StatusConflict, "邮箱已被使用")
+	case errors.Is(err, service.ErrConsoleInvalidUsername),
+		errors.Is(err, service.ErrConsoleInvalidEmail),
+		errors.Is(err, service.ErrConsoleInvalidRole),
+		errors.Is(err, service.ErrConsoleInvalidStatus),
+		errors.Is(err, service.ErrConsoleInvalidMode),
+		errors.Is(err, service.ErrConsolePasswordRequired),
+		errors.Is(err, service.ErrPasswordLength),
+		errors.Is(err, service.ErrPasswordClasses),
+		errors.Is(err, service.ErrPasswordSameAsUser),
+		errors.Is(err, service.ErrCannotDeleteSelf),
+		errors.Is(err, service.ErrCannotDisableSelf),
+		errors.Is(err, service.ErrCannotChangeOwnRole),
+		errors.Is(err, service.ErrLastAdmin),
+		errors.Is(err, service.ErrAccountDisabled),
+		errors.Is(err, service.ErrAccountInvited):
+		detail(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, service.ErrConsoleInviteInvalid):
+		detail(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, service.ErrConsoleInviteExpired),
+		errors.Is(err, service.ErrConsoleInviteUsed):
+		detail(c, http.StatusGone, err.Error())
+	default:
+		serverError(c, err, what)
+	}
 }
 
 // consoleUserID parses the :id path segment (admin_user auto-increment id).
 func consoleUserID(c *gin.Context) (int64, bool) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
-		detail(c, http.StatusBadRequest, "invalid user id")
+		detail(c, http.StatusBadRequest, "无效的用户 ID")
 		return 0, false
 	}
 	return id, true
