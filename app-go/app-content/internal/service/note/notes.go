@@ -91,7 +91,9 @@ func (s *NoteService) SetClock(f func() time.Time) { s.now = f }
 // failure the Mongo doc is removed (orphan cleanup) and the error propagates.
 func (s *NoteService) CreateNote(ctx context.Context, uid int64,
 	title, targetType, targetID, contentMD string) (*NoteDetail, error) {
-	if targetType != "video" && targetType != "cloud_file" {
+	// conversation = 会话笔记（target_id = chat_session_id）。它和视频/云盘笔记
+	// 一样是用户笔记，只是来源不同；MCP save_note 默认写这一类。
+	if targetType != "video" && targetType != "cloud_file" && targetType != "conversation" {
 		return nil, validationErr(fmt.Sprintf("invalid target_type: %s", targetType))
 	}
 	if len(contentMD) > MaxContentBytes {

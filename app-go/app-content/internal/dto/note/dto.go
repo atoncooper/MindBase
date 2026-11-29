@@ -6,7 +6,7 @@ package note
 // CreateRequest is POST /notes.
 type CreateRequest struct {
 	Title      string `json:"title" binding:"max=500"`
-	TargetType string `json:"target_type" binding:"required,oneof=video cloud_file"`
+	TargetType string `json:"target_type" binding:"required,oneof=video cloud_file conversation"`
 	TargetID   string `json:"target_id" binding:"required,max=100"`
 	ContentMD  string `json:"content_md" binding:"max=262144"`
 }
@@ -40,7 +40,7 @@ type ListQuery struct {
 
 // Normalize applies target_type/target_id/page bounds.
 func (q *ListQuery) Normalize() bool {
-	if q.TargetType != "" && q.TargetType != "video" && q.TargetType != "cloud_file" {
+	if q.TargetType != "" && q.TargetType != "video" && q.TargetType != "cloud_file" && q.TargetType != "conversation" {
 		return false
 	}
 	if len(q.TargetID) > 100 {

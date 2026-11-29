@@ -5,8 +5,8 @@ import type { McpToolsClient } from "../../mcp/index.js";
 /**
  * save_note: saves a markdown note (uid from ToolRunContext). 红线（§2.15）：
  * 笔记落库一律经 app-content-mcp（save_note），本层绝不直连 note 表或任何仓储。
- * 会话笔记语义：target_type="conversation"、target_id=当前会话 id（AGENTS.md
- * 枚举的 conversation 类型）。tags 不再支持——Go app-note 模型无该字段。
+ * 会话笔记语义：target_type="conversation"、target_id=当前会话 id（app-content
+ * 已支持 conversation 目标）。tags 不再支持——Go app-note 模型无该字段。
  */
 export function createSaveNoteTool(client: McpToolsClient) {
   return defineTool({
@@ -50,7 +50,7 @@ export function createListNotesTool(client: McpToolsClient) {
       "列出用户的笔记（仅元数据：标题、uuid、关联对象、更新时间，不含正文）。用于查找要阅读、补全或修改的笔记；拿到 note_uuid 后再用 get_note 读正文。",
     inputSchema: z.object({
       target_type: z
-        .enum(["video", "cloud_file"])
+        .enum(["video", "cloud_file", "conversation"])
         .optional()
         .describe("按关联类型过滤；省略返回全部（含会话笔记）"),
     }),
