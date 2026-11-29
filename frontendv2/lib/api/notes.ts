@@ -8,7 +8,7 @@ import { sanitizeError } from "@/lib/error-utils";
 export interface NoteMeta {
     uuid: string;
     title: string;
-    targetType: "video" | "cloud_file";
+    targetType: "video" | "cloud_file" | "conversation";
     targetId: string;
     contentLength: number;
     isPinned: boolean;
@@ -34,7 +34,7 @@ export interface NoteDetail extends NoteMeta {
 
 export interface NoteCreateParams {
     title?: string;
-    targetType: "video" | "cloud_file";
+    targetType: "video" | "cloud_file" | "conversation";
     targetId: string;
     contentMd?: string;
 }

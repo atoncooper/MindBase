@@ -36,6 +36,7 @@ function targetDot(note: NoteMeta): string {
     if (note.targetId.startsWith("scratch:")) return "bg-tertiary";
     if (note.targetType === "video") return "bg-accent";
     if (note.targetType === "cloud_file") return "bg-success";
+    if (note.targetType === "conversation") return "bg-[#7c3aed]";
     return "bg-tertiary";
 }
 
@@ -43,6 +44,7 @@ function targetLabel(note: NoteMeta): string {
     if (note.targetId.startsWith("scratch:")) return "速记";
     if (note.targetType === "video") return "视频";
     if (note.targetType === "cloud_file") return "云盘";
+    if (note.targetType === "conversation") return "会话";
     return "笔记";
 }
 
