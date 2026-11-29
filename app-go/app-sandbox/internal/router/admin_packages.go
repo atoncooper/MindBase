@@ -7,6 +7,7 @@ import (
 
 	"app-sandbox/internal/dto"
 	"app-sandbox/internal/repo"
+	"app-sandbox/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -139,6 +140,50 @@ func adminPackageRollback(c *gin.Context, d Deps) {
 		return
 	}
 	c.JSON(http.StatusOK, dto.NewPackageRollbackResponse(layer, tree))
+}
+
+// ── PyPI search + versions (admin "安装依赖" picker) ──────────────────
+
+// adminPackageSearch — GET /internal/admin/packages/search?q=&limit=: filters
+// the cached PyPI project names. q is trimmed and bounded here so the console
+// reads a precise Chinese detail; the service re-validates defensively.
+func adminPackageSearch(c *gin.Context, d Deps) {
+	query := strings.TrimSpace(c.Query("q"))
+	if runes := len([]rune(query)); runes < 2 || runes > 64 {
+		apiErr(c, http.StatusBadRequest, "q 必须是 2..64 字符的搜索关键词")
+		return
+	}
+	limit := 20
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 20 {
+			apiErr(c, http.StatusBadRequest, "limit 必须是 1..20 的整数")
+			return
+		}
+		limit = parsed
+	}
+	hits, err := d.Admin.SearchPackages(c.Request.Context(), query, limit)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, dto.NewPackageSearchResponse(query, hits))
+}
+
+// adminPackageVersions — GET /internal/admin/packages/versions?name=: the
+// installable release list of one distribution (newest first).
+func adminPackageVersions(c *gin.Context, d Deps) {
+	name := strings.TrimSpace(c.Query("name"))
+	if !service.ValidPackageName(name) {
+		apiErr(c, http.StatusBadRequest, "name 必须是合法包名（1..128 位字母/数字/./_/-，且以字母或数字开头）")
+		return
+	}
+	info, err := d.Admin.PackageVersions(c.Request.Context(), name)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, dto.NewPackageVersionsResponse(info))
 }
 
 // adminActor is the console operator recorded on package.* audit rows (the

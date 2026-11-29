@@ -364,8 +364,11 @@ cd frontend-admin && pnpm i && pnpm dev   # http://localhost:3001，/api 代理�
 | POST | `/api/sandbox/packages/resolve` | admin | `POST /internal/admin/packages/resolve` | dry-run 依赖解析（依赖树/体积/冲突），返回 jobId |
 | POST | `/api/sandbox/packages/install` | admin | `POST /internal/admin/packages/install` | 构建新包层并激活 |
 | GET | `/api/sandbox/packages/jobs/{id}`、`/api/sandbox/packages/jobs?limit=` | viewer+ | `GET /internal/admin/packages/jobs*` | 任务状态/阶段/日志/解析结果、最近任务 |
+| GET | `/api/sandbox/packages/search?q=&limit=` | viewer+ | `GET /internal/admin/packages/search` | PyPI 包名搜索（安装弹窗；前缀优先、再子串，大小写不敏感，q 2..64 字符，limit 1..20）→ `{items:[{name}], query, total, index_ready}` |
+| GET | `/api/sandbox/packages/versions?name=` | viewer+ | `GET /internal/admin/packages/versions` | 可安装版本列表（版本倒序、非预发布优先、最多 100 条；返回 `{name, latest_version, summary, versions}`） |
 | POST | `/api/sandbox/packages/rollback` | admin | `POST /internal/admin/packages/rollback` | 回滚到历史 build |
 
+- **搜索与版本（安装弹窗）**：`search` / `versions` 只读代理，proxy 不重复校验 q/limit/name（app-sandbox 的 400 `{detail}` 原样回显）。包名索引由 app-sandbox 从 PEP 691 JSON simple 索引拉取，内存 + `packages.searchCachePath`（一行一个包名，mtime 为 TTL 锚点）双层缓存；索引不可用时返回 503 与可操作中文提示。版本 API 地址从 `packages.searchIndexUrl` 推导；出口可经 `packages.searchProxy`（语义同 `builderProxy`，空=直连）。详见 [smart-sandbox.md](smart-sandbox.md) §11。
 - **生效方式**：安装成功后**新 lease** 挂载新只读包层立即生效；旧 lease 不变（管理台可另行回收旧 lease）。
 - **审计**：解析/安装/回滚均落 app-sandbox `sandbox_audit`（`package.*`）与 app-admin `admin_audit`；actor = 登录管理员。
 - **角色**：viewer 只读（列表/日志/统计），安装/回滚/resolve 仅 admin；写操作 403 由 `requireAdmin()` 兜底。

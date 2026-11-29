@@ -175,6 +175,18 @@ func (s *SandboxService) PackageJobs(ctx context.Context, query url.Values) (jso
 	return s.client.PackageJobs(ctx, query)
 }
 
+// PackageSearch searches the PyPI project index for the console install dialog.
+// q/limit are forwarded untouched: app-sandbox owns the validation window and
+// its Chinese 400 {detail} is the single authority.
+func (s *SandboxService) PackageSearch(ctx context.Context, query url.Values) (json.RawMessage, error) {
+	return s.client.PackageSearch(ctx, query)
+}
+
+// PackageVersions lists the installable releases of one distribution.
+func (s *SandboxService) PackageVersions(ctx context.Context, name string) (json.RawMessage, error) {
+	return s.client.PackageVersions(ctx, name)
+}
+
 // RollbackPackages re-activates a historical build and audits the action.
 func (s *SandboxService) RollbackPackages(ctx context.Context, adminName, buildID, reason string) (json.RawMessage, error) {
 	body, err := s.client.RollbackPackages(ctx, buildID)

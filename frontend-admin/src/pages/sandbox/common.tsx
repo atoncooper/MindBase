@@ -4,7 +4,7 @@
 // viewer 的写操作一律包在 AdminGate 里禁用（后端仍是 403 的最终防线）。
 
 import type { ReactNode } from "react";
-import { Tooltip } from "antd";
+import { Tag, Tooltip } from "antd";
 import { ApiError } from "../../api/client";
 
 /** 错误文案：client 已把 {detail} 转成 ApiError.message。 */
@@ -37,19 +37,20 @@ export function AdminGate({ isAdmin, children }: { isAdmin: boolean; children: R
   );
 }
 
-/** 日志/预览块（与 Sandbox.tsx 的 PRE_STYLE 一致）。 */
-export const LOG_STYLE = {
-  maxHeight: 320,
-  overflow: "auto",
-  whiteSpace: "pre-wrap",
-  wordBreak: "break-word",
-  background: "#f5f5f7",
-  padding: 12,
-  borderRadius: 8,
-  margin: 0,
-  fontSize: 12,
-  lineHeight: 1.6,
-} as const;
+/** 构建任务状态（resolve/install 共用）。 */
+const JOB_STATUS: Record<string, { label: string; color: string }> = {
+  queued: { label: "排队中", color: "gold" },
+  resolving: { label: "解析中", color: "processing" },
+  installing: { label: "构建中", color: "processing" },
+  published: { label: "已生效", color: "green" },
+  failed: { label: "失败", color: "red" },
+};
+
+/** 构建任务状态 Tag（未知状态原样显示）。 */
+export function statusTag(status: string | undefined) {
+  const meta = status ? JOB_STATUS[status] : undefined;
+  return <Tag color={meta?.color ?? "default"}>{meta?.label ?? status ?? "-"}</Tag>;
+}
 
 /** 秒 → "N 天" / "N 小时"（保留策略卡片用）。 */
 export function formatSeconds(seconds: number | null | undefined): string {

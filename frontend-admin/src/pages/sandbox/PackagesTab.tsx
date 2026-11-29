@@ -2,8 +2,9 @@
 //
 // 页面只消费 app-admin 代理的 /api/sandbox/packages*：active 包层、已安装包、
 // 缺失依赖榜单、解析预览（依赖树/冲突/体积）、一键安装（进度轮询 + 构建日志）、
-// 历史任务与回滚。输入只接受包名/版本约束（spec 字符串），依赖由后端解析——
-// 这里没有任何 shell 命令输入。
+// 历史任务与回滚。依赖输入走 PackagePicker（后端包索引搜索 + 版本选择），并保留
+// 「手动输入 spec」兜底；依赖树与最终 spec 一律由后端解析，这里没有任何 shell 输入。
+// 日志统一用 PackageLogView（ANSI 清洗 / 自动滚动 / 复制 / .log 下载）。
 //
 // viewer 只读：解析/安装/回滚/加入安装都包在 AdminGate 内禁用（后端 403 兜底）。
 // app-sandbox 尚未实现 /packages 路由时（本仓库首次落地阶段的真实状态），代理
@@ -46,21 +47,20 @@ import {
   type SandboxPackageEvent,
   type SandboxPackageJob,
   type SandboxPackagesView,
+  type SandboxResolvedPackage,
   type SandboxResolvedTree,
 } from "../../api/sandbox";
 import { formatSize, formatTime } from "../../components/format";
-import { AdminGate, errStatus, errText, isFeatureUnavailable, LOG_STYLE } from "./common";
+import { AdminGate, errStatus, errText, isFeatureUnavailable, statusTag } from "./common";
+import PackageLogView from "./PackageLogView";
+import PackagePicker, {
+  MAX_PACKAGE_SELECTIONS,
+  mergePackageSpecs,
+  type PackageSelection,
+} from "./PackagePicker";
 
 /** 任务终态。 */
 const TERMINAL_STATUS = new Set(["published", "failed"]);
-
-const JOB_STATUS: Record<string, { label: string; color: string }> = {
-  queued: { label: "排队中", color: "gold" },
-  resolving: { label: "解析中", color: "processing" },
-  installing: { label: "构建中", color: "processing" },
-  published: { label: "已生效", color: "green" },
-  failed: { label: "失败", color: "red" },
-};
 
 const JOB_KIND_LABEL: Record<string, string> = {
   resolve: "解析",
@@ -90,17 +90,22 @@ function jobPercent(status: string | undefined): number {
   }
 }
 
-/** 换行/逗号分隔的 spec 输入 → 去空去重的 spec 列表（不做任何 shell 解释）。 */
-function parseSpecs(text: string): string[] {
+/** 解析结果的 packages → 选择卡片（按名称去重，保留解析器给出的版本）。 */
+function selectionsFromResolved(packages: SandboxResolvedPackage[]): PackageSelection[] {
   const seen = new Set<string>();
-  const specs: string[] = [];
-  for (const part of text.split(/[\n,，;；]+/)) {
-    const spec = part.trim();
-    if (!spec || seen.has(spec)) continue;
-    seen.add(spec);
-    specs.push(spec);
+  const selections: PackageSelection[] = [];
+  for (const pkg of packages) {
+    const key = pkg.name.toLowerCase();
+    if (!pkg.name || seen.has(key)) continue;
+    seen.add(key);
+    selections.push({ name: pkg.name, version: pkg.version || undefined });
   }
-  return specs;
+  return selections;
+}
+
+/** 安装/解析请求的最终 spec 列表（选择卡片 + 手动 spec 兜底，已去重）。 */
+function collectSpecs(selections: PackageSelection[], manualSpecs: string): string[] {
+  return mergePackageSpecs(selections, manualSpecs);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -129,11 +134,6 @@ async function pollJob(
     }
   }
   throw new Error("任务轮询超时（5 分钟），请到「历史任务」查看最终状态");
-}
-
-function statusTag(status: string | undefined) {
-  const meta = status ? JOB_STATUS[status] : undefined;
-  return <Tag color={meta?.color ?? "default"}>{meta?.label ?? status ?? "-"}</Tag>;
 }
 
 function activeLayerVolumePercent(layer: SandboxPackagesView["layer"] | undefined): number {
@@ -216,27 +216,32 @@ function JobProgress({
   error: string | null;
   title: string;
 }) {
-  if (error) {
+  if (!job) {
+    if (!error) return null;
     return <Alert type="error" showIcon message={title + "失败"} description={error} style={{ marginTop: 16 }} />;
   }
-  if (!job) return null;
-  const failed = job.status === "failed";
   return (
     <div style={{ marginTop: 16 }}>
-      <Space wrap size={8}>
-        <Typography.Text strong>{title}</Typography.Text>
-        {statusTag(job.status)}
-        {job.stage ? <Tag color="blue">{job.stage}</Tag> : null}
-        {job.id ? <Typography.Text type="secondary">任务 {job.id}</Typography.Text> : null}
-      </Space>
+      {error ? (
+        <Alert type="error" showIcon message={title + "失败"} description={error} style={{ marginBottom: 12 }} />
+      ) : null}
       <Progress
         percent={jobPercent(job.status)}
-        status={failed ? "exception" : job.status === "published" ? "success" : "active"}
-        style={{ marginTop: 8 }}
+        status={job.status === "failed" ? "exception" : job.status === "published" ? "success" : "active"}
       />
-      {job.error ? <Alert type="error" showIcon message={job.error} style={{ marginTop: 8 }} /> : null}
-      <div style={{ marginTop: 12, fontWeight: 600 }}>构建日志</div>
-      <pre style={LOG_STYLE}>{job.log || "（暂无日志输出）"}</pre>
+      {job.error ? <Alert type="error" showIcon message={job.error} style={{ marginTop: 8, marginBottom: 12 }} /> : null}
+      <div style={{ marginTop: 12 }}>
+        <PackageLogView
+          title={title + "日志"}
+          log={job.log}
+          status={job.status}
+          stage={job.stage}
+          jobId={job.id}
+          createdAt={job.created_at}
+          startedAt={job.started_at}
+          finishedAt={job.finished_at}
+        />
+      </div>
     </div>
   );
 }
@@ -308,7 +313,8 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
 
   // —— 解析预览 ——
   const [resolveOpen, setResolveOpen] = useState(false);
-  const [resolveSpecs, setResolveSpecs] = useState("");
+  const [resolveSelections, setResolveSelections] = useState<PackageSelection[]>([]);
+  const [resolveManualSpecs, setResolveManualSpecs] = useState("");
   const [resolvePython, setResolvePython] = useState("3.12");
   const [resolveBusy, setResolveBusy] = useState(false);
   const [resolveJob, setResolveJob] = useState<SandboxPackageJob | null>(null);
@@ -317,15 +323,21 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
 
   const openResolve = () => {
     setResolveOpen(true);
+    setResolveSelections([]);
+    setResolveManualSpecs("");
     setResolveJob(null);
     setResolveTree(null);
     setResolveError(null);
   };
 
   const runResolve = async () => {
-    const specs = parseSpecs(resolveSpecs);
+    const specs = collectSpecs(resolveSelections, resolveManualSpecs);
     if (specs.length === 0) {
-      message.warning("请输入至少一个依赖，例如 requests==2.32.3");
+      message.warning("请选择或输入至少一个依赖，例如 requests==2.32.3");
+      return;
+    }
+    if (specs.length > 30) {
+      message.warning("一次最多解析 30 个依赖（后端限制），当前 " + specs.length + " 个");
       return;
     }
     setResolveBusy(true);
@@ -358,29 +370,69 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
     }
   };
 
-  /** 解析结果一键转安装：关闭解析弹窗，打开安装弹窗并预填 spec。 */
+  /**
+   * 解析结果一键转安装：把解析树里的精确 name/version 回填为安装选择卡片。
+   * 解析树包含传递依赖，可能超过选择器 20 个上限：21..30 个时前 20 个做卡片、
+   * 其余进「手动 spec」；超过后端单次 30 个上限时回退到本次解析的直接依赖。
+   */
   const installFromResolve = () => {
+    const resolved = resolveTree?.packages ?? resolveJob?.resolved?.packages ?? [];
     setResolveOpen(false);
-    openInstall(parseSpecs(resolveSpecs).join("\n"));
+    const selections = selectionsFromResolved(resolved);
+    const directPreset = { selections: resolveSelections, manualSpecs: resolveManualSpecs };
+    if (selections.length === 0) {
+      openInstall(directPreset);
+      return;
+    }
+    if (selections.length <= MAX_PACKAGE_SELECTIONS) {
+      openInstall({ selections });
+      return;
+    }
+    if (selections.length <= 30) {
+      const cards = selections.slice(0, MAX_PACKAGE_SELECTIONS);
+      const rest = selections
+        .slice(MAX_PACKAGE_SELECTIONS)
+        .map((item) => (item.version ? item.name + "==" + item.version : item.name))
+        .join("\n");
+      openInstall({ selections: cards, manualSpecs: rest });
+      message.info(
+        "解析结果共 " + selections.length + " 个依赖：前 " + MAX_PACKAGE_SELECTIONS + " 个显示为卡片，其余已填入手动 spec",
+      );
+      return;
+    }
+    // 整棵依赖树超过后端单次 30 个 spec 上限，回填直接依赖交由后端重新解析，避免不可提交。
+    openInstall(directPreset);
+    message.warning(
+      "解析结果共 " + selections.length + " 个依赖，超过单次安装上限 30 个；已回填本次解析的直接依赖，请确认后再安装",
+    );
   };
 
   // —— 安装 ——
   const [installOpen, setInstallOpen] = useState(false);
-  const [installSpecsText, setInstallSpecsText] = useState("");
+  const [installSelections, setInstallSelections] = useState<PackageSelection[]>([]);
+  const [installManualSpecs, setInstallManualSpecs] = useState("");
   const [installNote, setInstallNote] = useState("");
   const [installBusy, setInstallBusy] = useState(false);
   const [installJob, setInstallJob] = useState<SandboxPackageJob | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
   const installToken = useRef(0);
 
-  function openInstall(specsText: string) {
+  /** 打开安装弹窗，可预填选择卡片 / 手动 spec（缺失依赖「加入安装」也走这里）。 */
+  function openInstall(preset: { selections?: PackageSelection[]; manualSpecs?: string } = {}) {
     setInstallOpen(true);
-    setInstallSpecsText(specsText);
+    setInstallSelections(preset.selections ?? []);
+    setInstallManualSpecs(preset.manualSpecs ?? "");
     setInstallNote("");
     setInstallJob(null);
     setInstallError(null);
     setInstallBusy(false);
   }
+
+  /** 安装请求的最终 spec（选择卡片 + 手动 spec），用于确认摘要与实际提交。 */
+  const installSpecsPreview = useMemo(
+    () => collectSpecs(installSelections, installManualSpecs),
+    [installManualSpecs, installSelections],
+  );
 
   const closeInstall = () => {
     if (installBusy) return; // 构建中不允许关闭，避免丢失进度
@@ -389,13 +441,13 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
   };
 
   const runInstall = async () => {
-    const specs = parseSpecs(installSpecsText);
+    const specs = installSpecsPreview;
     if (specs.length === 0) {
-      message.warning("请输入至少一个依赖，例如 requests==2.32.3");
+      message.warning("请选择或填写至少一个依赖，例如 requests==2.32.3");
       return;
     }
-    if (specs.length > 20) {
-      message.warning("一次最多安装 20 个依赖");
+    if (specs.length > 30) {
+      message.warning("一次最多安装 30 个依赖（后端限制），当前 " + specs.length + " 个，请从手动 spec 中删减");
       return;
     }
     setInstallBusy(true);
@@ -529,7 +581,7 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
               type="link"
               icon={<PlusOutlined />}
               disabled={!isAdmin || !spec}
-              onClick={() => openInstall(spec)}
+              onClick={() => openInstall({ selections: [{ name: spec }] })}
             >
               加入安装
             </Button>
@@ -627,7 +679,7 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
           </Button>
         </AdminGate>
         <AdminGate isAdmin={isAdmin}>
-          <Button icon={<PlusOutlined />} disabled={!isAdmin} onClick={() => openInstall("")}>
+          <Button icon={<PlusOutlined />} disabled={!isAdmin} onClick={() => openInstall()}>
             安装依赖
           </Button>
         </AdminGate>
@@ -777,15 +829,15 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
           type="info"
           showIcon
           style={{ marginBottom: 12 }}
-          message="只输入包名与版本约束（pip spec），不支持 shell 命令"
-          description="例如 requests==2.32.3、numpy>=1.26 或 pandas[excel]==2.2.3；依赖树、冲突与体积由 app-sandbox 后端解析。"
+          message="搜索并选择要解析的依赖；只接受包名与版本约束，不支持 shell 命令"
+          description="依赖树、冲突与体积由 app-sandbox 后端解析；搜索索引不可用时可使用「手动输入 spec」兜底。"
         />
-        <div style={{ fontWeight: 600, marginBottom: 6 }}>依赖 spec（每行一个，或逗号分隔）</div>
-        <Input.TextArea
-          rows={5}
-          value={resolveSpecs}
-          onChange={(e) => setResolveSpecs(e.target.value)}
-          placeholder={"requests==2.32.3\nnumpy>=1.26"}
+        <PackagePicker
+          key={resolveOpen ? "resolve-open" : "resolve-closed"}
+          value={resolveSelections}
+          onChange={setResolveSelections}
+          manualSpecs={resolveManualSpecs}
+          onManualSpecsChange={setResolveManualSpecs}
           disabled={resolveBusy}
         />
         <Space style={{ marginTop: 12 }}>
@@ -847,22 +899,39 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
         open={installOpen}
         title="安装依赖（构建新包层）"
         width={860}
-        okText="开始安装"
         cancelText="关闭"
-        okButtonProps={{ disabled: !isAdmin || installBusy }}
         cancelButtonProps={{ disabled: installBusy }}
-        onOk={() => void runInstall()}
         onCancel={closeInstall}
         maskClosable={!installBusy}
-        footer={(_, { OkBtn, CancelBtn }) => (
+        footer={(_, { CancelBtn }) => (
           <>
             <CancelBtn />
             {!installBusy && installJob?.status === "published" ? (
               <Button type="primary" onClick={closeInstall}>
                 完成
               </Button>
+            ) : installSpecsPreview.length === 0 ? (
+              <Button type="primary" disabled>
+                开始安装
+              </Button>
             ) : (
-              <OkBtn />
+              <Popconfirm
+                title={"确认安装 " + installSpecsPreview.length + " 个依赖？"}
+                description={
+                  <span style={{ display: "inline-block", maxWidth: 360, wordBreak: "break-all" }}>
+                    {installSpecsPreview.slice(0, 6).join("、")}
+                    {installSpecsPreview.length > 6 ? " 等" : ""}
+                  </span>
+                }
+                okText="确认安装"
+                cancelText="返回"
+                disabled={!isAdmin || installBusy}
+                onConfirm={() => void runInstall()}
+              >
+                <Button type="primary" disabled={!isAdmin} loading={installBusy}>
+                  开始安装
+                </Button>
+              </Popconfirm>
             )}
           </>
         )}
@@ -874,14 +943,35 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
           message="将构建新的全局包层并立即生效"
           description="新 lease 挂载新包层；已在运行/空闲的旧 lease 保持原挂载。构建失败不会影响当前生效包层。"
         />
-        <div style={{ fontWeight: 600, marginBottom: 6 }}>依赖 spec（每行一个，或逗号分隔，最多 20 个）</div>
-        <Input.TextArea
-          rows={5}
-          value={installSpecsText}
-          onChange={(e) => setInstallSpecsText(e.target.value)}
-          placeholder={"requests==2.32.3\nnumpy>=1.26"}
+        <PackagePicker
+          key={installOpen ? "install-open" : "install-closed"}
+          value={installSelections}
+          onChange={setInstallSelections}
+          manualSpecs={installManualSpecs}
+          onManualSpecsChange={setInstallManualSpecs}
           disabled={installBusy}
         />
+        {installSpecsPreview.length > 0 ? (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginTop: 12 }}
+            message={
+              "将安装 " +
+              installSpecsPreview.length +
+              " 个依赖：" +
+              installSpecsPreview.slice(0, 5).join("、") +
+              (installSpecsPreview.length > 5 ? " 等" : "")
+            }
+            description={
+              <Space wrap size={4}>
+                {installSpecsPreview.map((spec) => (
+                  <Tag key={spec}>{spec}</Tag>
+                ))}
+              </Space>
+            }
+          />
+        ) : null}
         <div style={{ fontWeight: 600, margin: "12px 0 6px" }}>备注（可选，仅后台审计）</div>
         <Input
           value={installNote}
@@ -968,8 +1058,17 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
                 />
               </>
             )}
-            <div style={{ fontWeight: 600, margin: "16px 0 8px" }}>构建日志</div>
-            <pre style={LOG_STYLE}>{jobDetail.log || "（暂无日志输出）"}</pre>
+            <div style={{ margin: "16px 0 8px" }}>
+              <PackageLogView
+                log={jobDetail.log}
+                status={jobDetail.status}
+                stage={jobDetail.stage}
+                jobId={jobDetail.id}
+                createdAt={jobDetail.created_at}
+                startedAt={jobDetail.started_at}
+                finishedAt={jobDetail.finished_at}
+              />
+            </div>
             {isAdmin && jobDetail.status === "published" ? (
               <Popconfirm
                 title="回滚到该构建？"

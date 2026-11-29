@@ -182,6 +182,17 @@ packages:
     jwt: pyjwt
     dotenv: python-dotenv
   activeSubpath: ""          # legacy static fallback; the DB layer row wins
+  # Admin "安装依赖" search box (docs/smart-sandbox.md §4/§11): the project-name
+  # index is downloaded from the PEP 691 JSON simple endpoint, cached in memory
+  # and persisted as one name per line (file mtime = TTL anchor). The PyPI JSON
+  # version API is derived from this host (/pypi/{name}/json).
+  searchIndexUrl: https://pypi.org/simple/
+  searchCachePath: /tmp/mindbase-pypi-index.txt
+  searchIndexTtlSeconds: 86400 # 24h; stale index is refetched on the next search
+  searchTimeoutSeconds: 120    # one index download / version lookup ceiling
+  # Optional HTTP(S) proxy for these outbound calls (same semantics as
+  # builderProxy); typical laptop setup http://host.docker.internal:10808.
+  searchProxy: ""
 
 pipGuard:                    # runtime install blocking (hardened image shim + egress)
   enabled: true

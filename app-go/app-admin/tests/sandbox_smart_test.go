@@ -29,6 +29,8 @@ func TestSmartSandboxViewerCanReadButNotWrite(t *testing.T) {
 
 	reads := []string{
 		"/api/sandbox/packages",
+		"/api/sandbox/packages/search?q=num&limit=10",
+		"/api/sandbox/packages/versions?name=numpy",
 		"/api/sandbox/packages/events?limit=10",
 		"/api/sandbox/packages/jobs?limit=10",
 		"/api/sandbox/packages/jobs/job-1",

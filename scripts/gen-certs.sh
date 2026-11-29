@@ -176,10 +176,16 @@ ensure_ca() {
 # NODE_EXTRA_CA_CERTS) so internal TLS and public HTTPS are both trusted.
 ensure_ca_bundle() {
 	_out="$BUNDLE_DIR/ca-bundle.crt"
-	_sys="/etc/ssl/certs/ca-certificates.crt"
+	_sys="${MB_CERT_SYSTEM_CA:-/etc/ssl/certs/ca-certificates.crt}"
 	mkdir -p "$(dirname "$_out")"
 	if [ -s "$_sys" ]; then
 		cat "$_sys" "$CA_CERT" > "$_out.tmp"
+	elif [ -s "$_out" ] && [ "$(grep -c 'BEGIN CERTIFICATE' "$_out" 2>/dev/null || echo 0)" -gt 1 ]; then
+		# Running on a host without a system CA bundle (e.g. Git Bash on
+		# Windows): never regress a previously complete bundle to dev-CA-only.
+		warn "system CA bundle missing ($_sys); keeping the existing multi-root bundle"
+		cat "$CA_CERT" >> "$_out"
+		cat "$_out" > "$_out.tmp"
 	else
 		warn "system CA bundle missing ($_sys); ca-bundle.crt holds the dev CA only"
 		cat "$CA_CERT" > "$_out.tmp"

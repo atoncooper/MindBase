@@ -9,6 +9,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -253,6 +254,22 @@ type PackagesConfig struct {
 	// (v-<buildId>). The database layer row wins whenever the package service is
 	// wired; the field is kept so older config files still parse.
 	ActiveSubPath string `yaml:"activeSubpath"`
+	// SearchIndexURL is the PEP 691 JSON simple index fetched by the admin
+	// "安装依赖" search box (default https://pypi.org/simple/). The PyPI JSON
+	// version API is derived from this host, so a mirror must still expose
+	// /pypi/{name}/json.
+	SearchIndexURL string `yaml:"searchIndexUrl"`
+	// SearchCachePath persists the fetched project names (one per line). The
+	// file mtime drives searchIndexTtlSeconds, so a restart reuses a fresh cache
+	// instead of downloading the whole index again.
+	SearchCachePath string `yaml:"searchCachePath"`
+	// SearchIndexTTLSeconds is how long an in-memory / on-disk index stays fresh.
+	SearchIndexTTLSeconds int `yaml:"searchIndexTtlSeconds"`
+	// SearchTimeoutSeconds bounds one index download or PyPI JSON request.
+	SearchTimeoutSeconds int `yaml:"searchTimeoutSeconds"`
+	// SearchProxy is the optional HTTP(S) proxy for these outbound calls; it
+	// follows the same semantics as builderProxy (empty = direct egress).
+	SearchProxy string `yaml:"searchProxy"`
 }
 
 // PipGuardConfig holds the runtime install-blocking switches: the hardened
@@ -509,6 +526,11 @@ func applyEnvOverrides(cfg *Config) {
 	setInt("SANDBOX__PACKAGES__BUILDER_TIMEOUT_SECONDS", &cfg.Packages.BuilderTimeoutSeconds)
 	setInt("SANDBOX__PACKAGES__WORKER_COUNT", &cfg.Packages.WorkerCount)
 	setStr("SANDBOX__PACKAGES__ACTIVE_SUBPATH", &cfg.Packages.ActiveSubPath)
+	setStr("SANDBOX__PACKAGES__SEARCH_INDEX_URL", &cfg.Packages.SearchIndexURL)
+	setStr("SANDBOX__PACKAGES__SEARCH_CACHE_PATH", &cfg.Packages.SearchCachePath)
+	setInt("SANDBOX__PACKAGES__SEARCH_INDEX_TTL_SECONDS", &cfg.Packages.SearchIndexTTLSeconds)
+	setInt("SANDBOX__PACKAGES__SEARCH_TIMEOUT_SECONDS", &cfg.Packages.SearchTimeoutSeconds)
+	setStr("SANDBOX__PACKAGES__SEARCH_PROXY", &cfg.Packages.SearchProxy)
 	// SANDBOX__PACKAGES__MODULE_ALIASES="docx=python-docx,PIL=pillow"
 	if raw := strings.TrimSpace(os.Getenv("SANDBOX__PACKAGES__MODULE_ALIASES")); raw != "" {
 		aliases := make(map[string]string)
@@ -672,6 +694,19 @@ func Validate(cfg *Config) error {
 	if cfg.Packages.WorkerCount <= 0 {
 		cfg.Packages.WorkerCount = 2
 	}
+	// ── admin package search defaults (additive; empty config stays opt-in) ──
+	if cfg.Packages.SearchIndexURL == "" {
+		cfg.Packages.SearchIndexURL = "https://pypi.org/simple/"
+	}
+	if cfg.Packages.SearchCachePath == "" {
+		cfg.Packages.SearchCachePath = "/tmp/mindbase-pypi-index.txt"
+	}
+	if cfg.Packages.SearchIndexTTLSeconds <= 0 {
+		cfg.Packages.SearchIndexTTLSeconds = 86400
+	}
+	if cfg.Packages.SearchTimeoutSeconds <= 0 {
+		cfg.Packages.SearchTimeoutSeconds = 120
+	}
 	return nil
 }
 
@@ -834,6 +869,40 @@ func (c *Config) PackageBuilderTimeout() time.Duration {
 		seconds = 600
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+// PackageSearchTimeout bounds one simple-index download or PyPI JSON request.
+func (c *Config) PackageSearchTimeout() time.Duration {
+	seconds := c.Packages.SearchTimeoutSeconds
+	if seconds <= 0 {
+		seconds = 120
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// PackageSearchIndexTTL is how long the cached project index stays fresh.
+func (c *Config) PackageSearchIndexTTL() time.Duration {
+	seconds := c.Packages.SearchIndexTTLSeconds
+	if seconds <= 0 {
+		seconds = 86400
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// PackageVersionsBaseURL derives the PyPI JSON API base from searchIndexUrl:
+// https://pypi.org/simple/ -> https://pypi.org/pypi. Deriving it keeps one
+// switch for both calls (a mirror/test server serves /simple/ and /pypi/), and
+// falls back to the official host when the configured URL is unusable.
+func (c *Config) PackageVersionsBaseURL() string {
+	raw := strings.TrimSpace(c.Packages.SearchIndexURL)
+	if raw == "" {
+		return "https://pypi.org/pypi"
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "https://pypi.org/pypi"
+	}
+	return parsed.Scheme + "://" + parsed.Host + "/pypi"
 }
 
 // PackageWorkerCount clamps the job worker pool to a safe range.

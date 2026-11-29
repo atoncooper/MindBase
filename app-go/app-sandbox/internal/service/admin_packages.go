@@ -58,6 +58,23 @@ func (s *AdminService) PackageJob(ctx context.Context, id string) (*model.Sandbo
 	return s.packages.Job(ctx, id)
 }
 
+// SearchPackages filters the cached PyPI project-name index for the admin
+// "安装依赖" search box (docs/smart-sandbox.md §4).
+func (s *AdminService) SearchPackages(ctx context.Context, query string, limit int) ([]PackageSearchHit, error) {
+	if s.packages == nil {
+		return nil, packageSearchError(ErrPackageIndexUnavailable, "包索引不可用，请检查沙箱出口网络/代理")
+	}
+	return s.packages.SearchPackages(ctx, query, limit)
+}
+
+// PackageVersions lists the installable releases of one distribution.
+func (s *AdminService) PackageVersions(ctx context.Context, name string) (*PackageVersionInfo, error) {
+	if s.packages == nil {
+		return nil, packageSearchError(ErrPackageIndexUnavailable, "PyPI 版本接口不可用，请检查沙箱出口网络/代理")
+	}
+	return s.packages.PackageVersions(ctx, name)
+}
+
 // RollbackPackages re-activates a published build and returns its manifest.
 func (s *AdminService) RollbackPackages(ctx context.Context, buildID, actor, requestID string) (*model.SandboxPackageLayer, ResolvedTree, error) {
 	if s.packages == nil {

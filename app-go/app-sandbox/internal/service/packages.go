@@ -101,6 +101,10 @@ type PackageService struct {
 	// active-layer row (the last writer would silently win).
 	installMu sync.Mutex
 
+	// search is the lazily loaded PyPI project index + version cache used by the
+	// admin "安装依赖" search box (packages_search.go).
+	search packageSearchState
+
 	queue   chan string
 	baseCtx context.Context
 	cancel  context.CancelFunc

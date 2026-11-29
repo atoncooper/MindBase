@@ -17,6 +17,8 @@ func registerAdmin(e *gin.Engine, d Deps) {
 	g.GET("/audit", func(c *gin.Context) { adminAudit(c, d) })
 	g.GET("/config", func(c *gin.Context) { adminConfig(c, d) })
 	g.GET("/packages", func(c *gin.Context) { adminPackages(c, d) })
+	g.GET("/packages/search", func(c *gin.Context) { adminPackageSearch(c, d) })
+	g.GET("/packages/versions", func(c *gin.Context) { adminPackageVersions(c, d) })
 	g.GET("/packages/events", func(c *gin.Context) { adminPackageEvents(c, d) })
 	g.GET("/packages/jobs", func(c *gin.Context) { adminPackageJobs(c, d) })
 	g.GET("/packages/jobs/:id", func(c *gin.Context) { adminPackageJob(c, d) })

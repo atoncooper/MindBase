@@ -44,6 +44,10 @@ func (r *Router) registerSandboxRoutes(api *gin.RouterGroup) {
 	// read-only inventory/events/jobs for viewers, resolve/install/rollback for
 	// admins only.
 	read.GET("/packages", r.apiSandboxPackages)
+	// PyPI search + version picker for the install dialog: discovery reads are
+	// viewer-visible like the rest of the package inventory.
+	read.GET("/packages/search", r.apiSandboxPackageSearch)
+	read.GET("/packages/versions", r.apiSandboxPackageVersions)
 	read.GET("/packages/events", r.apiSandboxPackageEvents)
 	read.GET("/packages/jobs", r.apiSandboxPackageJobs)
 	read.GET("/packages/jobs/:id", r.apiSandboxPackageJob)
@@ -153,6 +157,22 @@ func (r *Router) apiSandboxConfig(c *gin.Context) {
 func (r *Router) apiSandboxPackages(c *gin.Context) {
 	body, err := r.sandbox.Packages(c.Request.Context())
 	respondSandbox(c, body, err, "sandbox packages")
+}
+
+// apiSandboxPackageSearch — GET /api/sandbox/packages/search?q=&limit= (viewer+).
+// app-sandbox validates q (2..64) and limit (1..20); the proxy forwards both
+// verbatim and echoes the upstream 400 {detail} so the console shows the exact
+// reason.
+func (r *Router) apiSandboxPackageSearch(c *gin.Context) {
+	body, err := r.sandbox.PackageSearch(c.Request.Context(), sandboxQuery(c, "q", "limit"))
+	respondSandbox(c, body, err, "sandbox package search")
+}
+
+// apiSandboxPackageVersions — GET /api/sandbox/packages/versions?name=
+// (viewer+): the installable release list of one distribution.
+func (r *Router) apiSandboxPackageVersions(c *gin.Context) {
+	body, err := r.sandbox.PackageVersions(c.Request.Context(), c.Query("name"))
+	respondSandbox(c, body, err, "sandbox package versions")
 }
 
 func (r *Router) apiSandboxPackageEvents(c *gin.Context) {

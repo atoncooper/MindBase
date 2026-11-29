@@ -36,6 +36,19 @@ func TestPackagesConfigDefaults(t *testing.T) {
 	if cfg.Packages.ModuleAliases["docx"] != "python-docx" || cfg.Packages.ModuleAliases["PIL"] != "pillow" {
 		t.Fatalf("moduleAliases = %+v", cfg.Packages.ModuleAliases)
 	}
+	// Admin "安装依赖" search defaults (docs/smart-sandbox.md §4/§11).
+	if cfg.Packages.SearchIndexURL != "https://pypi.org/simple/" || cfg.Packages.SearchCachePath != "/tmp/mindbase-pypi-index.txt" {
+		t.Fatalf("search index defaults = %+v", cfg.Packages)
+	}
+	if cfg.Packages.SearchIndexTTLSeconds != 86400 || cfg.Packages.SearchTimeoutSeconds != 120 || cfg.Packages.SearchProxy != "" {
+		t.Fatalf("search TTL/timeout/proxy defaults = %+v", cfg.Packages)
+	}
+	if cfg.PackageSearchIndexTTL().Hours() != 24 || cfg.PackageSearchTimeout().Seconds() != 120 {
+		t.Fatalf("search helper durations = %v/%v", cfg.PackageSearchIndexTTL(), cfg.PackageSearchTimeout())
+	}
+	if got := cfg.PackageVersionsBaseURL(); got != "https://pypi.org/pypi" {
+		t.Fatalf("version API base = %q", got)
+	}
 	aliases := cfg.PackageModuleAliases()
 	if aliases["docx"] != "python-docx" || aliases["pil"] != "pillow" || aliases["cv2"] != "opencv-python" {
 		t.Fatalf("merged aliases = %+v", aliases)
@@ -69,6 +82,11 @@ func TestPackagesConfigEnvOverrides(t *testing.T) {
 	t.Setenv("SANDBOX__PACKAGES__BUILDER_TIMEOUT_SECONDS", "42")
 	t.Setenv("SANDBOX__PACKAGES__WORKER_COUNT", "3")
 	t.Setenv("SANDBOX__PACKAGES__MODULE_ALIASES", "docx=python-docx,mymod=my-dist")
+	t.Setenv("SANDBOX__PACKAGES__SEARCH_INDEX_URL", "https://mirror.internal/simple/")
+	t.Setenv("SANDBOX__PACKAGES__SEARCH_CACHE_PATH", "/tmp/custom-pypi-index.txt")
+	t.Setenv("SANDBOX__PACKAGES__SEARCH_INDEX_TTL_SECONDS", "60")
+	t.Setenv("SANDBOX__PACKAGES__SEARCH_TIMEOUT_SECONDS", "7")
+	t.Setenv("SANDBOX__PACKAGES__SEARCH_PROXY", "http://host.docker.internal:10808")
 	t.Setenv("SANDBOX__PIP_GUARD__ENABLED", "false")
 	t.Setenv("SANDBOX__PIP_GUARD__BLOCK_PACKAGE_INDEX_EGRESS", "false")
 	t.Setenv("SANDBOX__RUNTIME__VOLUMES__PACKAGE_LAYER", "false")
@@ -90,6 +108,20 @@ func TestPackagesConfigEnvOverrides(t *testing.T) {
 	}
 	if cfg.Packages.ModuleAliases["mymod"] != "my-dist" || cfg.Packages.ModuleAliases["docx"] != "python-docx" {
 		t.Fatalf("alias override = %+v", cfg.Packages.ModuleAliases)
+	}
+	if cfg.Packages.SearchIndexURL != "https://mirror.internal/simple/" ||
+		cfg.Packages.SearchCachePath != "/tmp/custom-pypi-index.txt" {
+		t.Fatalf("search index overrides = %+v", cfg.Packages)
+	}
+	if cfg.Packages.SearchIndexTTLSeconds != 60 || cfg.Packages.SearchTimeoutSeconds != 7 ||
+		cfg.Packages.SearchProxy != "http://host.docker.internal:10808" {
+		t.Fatalf("search TTL/timeout/proxy overrides = %+v", cfg.Packages)
+	}
+	if cfg.PackageSearchIndexTTL().Minutes() != 1 || cfg.PackageSearchTimeout().Seconds() != 7 {
+		t.Fatalf("search helper overrides = %v/%v", cfg.PackageSearchIndexTTL(), cfg.PackageSearchTimeout())
+	}
+	if got := cfg.PackageVersionsBaseURL(); got != "https://mirror.internal/pypi" {
+		t.Fatalf("version API base from mirror = %q", got)
 	}
 	if cfg.PipGuard.Enabled || cfg.PipGuard.BlockPackageIndexEgress {
 		t.Fatalf("pipGuard overrides = %+v", cfg.PipGuard)
@@ -131,6 +163,11 @@ func TestValidatePackagesDefaults(t *testing.T) {
 	}
 	if cfg.Packages.BuilderImage != "python:3.12" || cfg.Packages.MaxLayerBytes != 2<<30 {
 		t.Fatalf("normalized builder = %+v", cfg.Packages)
+	}
+	if cfg.Packages.SearchIndexURL != "https://pypi.org/simple/" ||
+		cfg.Packages.SearchCachePath != "/tmp/mindbase-pypi-index.txt" ||
+		cfg.Packages.SearchIndexTTLSeconds != 86400 || cfg.Packages.SearchTimeoutSeconds != 120 {
+		t.Fatalf("normalized search config = %+v", cfg.Packages)
 	}
 	if cfg.PackageBuilderTimeout().Seconds() != 600 || cfg.PackageWorkerCount() != 2 {
 		t.Fatalf("normalized builder timeout/workers = %v/%d", cfg.PackageBuilderTimeout(), cfg.PackageWorkerCount())

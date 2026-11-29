@@ -123,6 +123,29 @@ type PackageRollbackResponse struct {
 	Active *PackageActiveLayerView `json:"active"`
 }
 
+// PackageSearchItemView is one PyPI project-name search hit.
+type PackageSearchItemView struct {
+	Name string `json:"name"`
+}
+
+// PackageSearchResponse is GET /internal/admin/packages/search. IndexReady is
+// true whenever the answer comes from a loaded index (the endpoint answers 503
+// instead of a partial result when the index cannot be loaded).
+type PackageSearchResponse struct {
+	Items      []PackageSearchItemView `json:"items"`
+	Query      string                  `json:"query"`
+	Total      int                     `json:"total"`
+	IndexReady bool                    `json:"index_ready"`
+}
+
+// PackageVersionsResponse is GET /internal/admin/packages/versions.
+type PackageVersionsResponse struct {
+	Name          string   `json:"name"`
+	LatestVersion string   `json:"latest_version"`
+	Summary       string   `json:"summary"`
+	Versions      []string `json:"versions"`
+}
+
 // NewPackageJobStarted maps a freshly queued job onto the response.
 func NewPackageJobStarted(build *model.SandboxPackageBuild) PackageJobStarted {
 	if build == nil {
@@ -257,6 +280,30 @@ func NewPackageRollbackResponse(layer *model.SandboxPackageLayer, active service
 		view.UpdatedAt = &stamp
 	}
 	return PackageRollbackResponse{Active: view}
+}
+
+// NewPackageSearchResponse maps the search hits onto the wire contract.
+func NewPackageSearchResponse(query string, hits []service.PackageSearchHit) PackageSearchResponse {
+	items := make([]PackageSearchItemView, 0, len(hits))
+	for _, hit := range hits {
+		items = append(items, PackageSearchItemView{Name: hit.Name})
+	}
+	return PackageSearchResponse{Items: items, Query: query, Total: len(items), IndexReady: true}
+}
+
+// NewPackageVersionsResponse maps a version listing onto the wire contract.
+func NewPackageVersionsResponse(info *service.PackageVersionInfo) PackageVersionsResponse {
+	if info == nil {
+		return PackageVersionsResponse{Versions: []string{}}
+	}
+	versions := info.Versions
+	if versions == nil {
+		versions = []string{}
+	}
+	return PackageVersionsResponse{
+		Name: info.Name, LatestVersion: info.LatestVersion,
+		Summary: info.Summary, Versions: versions,
+	}
 }
 
 func newResolvedViews(packages []service.ResolvedPackage) []PackageResolvedView {

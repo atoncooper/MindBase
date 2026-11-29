@@ -263,6 +263,8 @@ services:
       # Optional host proxy for pip downloads in the builder sandbox only
       # (e.g. http://host.docker.internal:10808 when Docker Desktop forces a proxy).
       - SANDBOX__PACKAGES__BUILDER_PROXY=${SANDBOX_PACKAGES_BUILDER_PROXY:-}
+      # Optional proxy for the admin package-search index / version lookups.
+      - SANDBOX__PACKAGES__SEARCH_PROXY=${SANDBOX_PACKAGES_SEARCH_PROXY:-}
       # Runtime install blocking: telemetry events + package-index egress deny for user
       # sandboxes (builder sandboxes are always exempt and need network access).
       - SANDBOX__PIP_GUARD__ENABLED=${SANDBOX_PIP_GUARD_ENABLED:-true}

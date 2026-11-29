@@ -320,6 +320,32 @@ export interface SandboxPackageJobStarted {
   jobId?: string;
 }
 
+/** 包搜索命中（GET /api/sandbox/packages/search）。 */
+export interface SandboxPackageSearchHit {
+  name: string;
+  /** 上游若顺带返回摘要则展示；契约只保证 name 必填。 */
+  summary?: string;
+}
+
+/** 包搜索响应：index_ready=false 表示索引尚未就绪（可降级手填 spec）。 */
+export interface SandboxPackageSearchResult {
+  items: SandboxPackageSearchHit[];
+  /** 实际生效的查询词（后端可能做归一化）。 */
+  query: string;
+  total: number;
+  /** 搜索索引是否可用；false 时仍可能返回缓存/空结果。 */
+  index_ready: boolean;
+}
+
+/** 包版本响应（GET /api/sandbox/packages/versions）。 */
+export interface SandboxPackageVersions {
+  name: string;
+  /** 最新版本（"最新（自动）"的展示值；为空表示上游未知）。 */
+  latest_version?: string;
+  summary?: string;
+  versions?: string[];
+}
+
 /** 解析预览请求：只接受包名/版本约束，依赖由后端解析。 */
 export interface SandboxPackageResolveRequest {
   specs: string[];
@@ -462,6 +488,12 @@ export const sandboxApi = {
 
   // —— 依赖管理（viewer 可读；resolve/install/rollback 仅 admin） ——
   packages: () => request<SandboxPackagesView>("/api/sandbox/packages"),
+  /** 包名搜索（min 2 字符由调用方保证；5xx/502/503 = 搜索索引加载失败/不可用）。 */
+  packageSearch: (params: { q: string; limit?: number }) =>
+    request<SandboxPackageSearchResult>(`/api/sandbox/packages/search${qs(params)}`),
+  /** 包版本列表（名称即 PyPI 包名，如 python-docx）。 */
+  packageVersions: (name: string) =>
+    request<SandboxPackageVersions>(`/api/sandbox/packages/versions${qs({ name })}`),
   packageEvents: (params: { limit?: number; source?: string }) =>
     request<SandboxPackageEventList>(`/api/sandbox/packages/events${qs(params)}`),
   packageJobs: (params: { limit?: number }) =>

@@ -90,6 +90,8 @@ app-admin 经 `/api/sandbox/*` 透传）：
 | POST | /internal/admin/packages/install | admin | body {specs:[string], note?} → {job_id}；构建新包层并激活 |
 | GET | /internal/admin/packages/jobs/{id} | viewer+ | 任务状态/阶段/日志/解析结果 |
 | GET | /internal/admin/packages/jobs?limit= | viewer+ | 最近任务 |
+| GET | /internal/admin/packages/search?q=&limit= | viewer+ | PyPI 包名搜索（安装弹窗）：前缀优先→子串，大小写不敏感，剔除含 `--` 的名字；q 2..64 字符，limit 1..20 → `{items:[{name}], query, total, index_ready}` |
+| GET | /internal/admin/packages/versions?name= | viewer+ | 可安装版本（PyPI JSON API）：`{name, latest_version, summary, versions}`，版本倒序（非预发布优先）、跳过无文件 release、最多 100 条 |
 | POST | /internal/admin/packages/rollback | admin | body {build_id}（兼容前端 `buildId`）→ 激活历史 build，返回 {active} |
 | GET | /internal/admin/storage/overview | viewer+ | 工作区+产物汇总（总量/配额/临期/驱逐） |
 | GET | /internal/admin/storage/workspaces?limit=&sort= | viewer+ | 每 uid 工作区用量/最后访问/过期时间 |
@@ -103,6 +105,8 @@ app-admin 经 `/api/sandbox/*` 透传）：
 
 - app-admin 新增 `sandbox` 代理方法（client.go）与路由：`/api/sandbox/packages*`、
   `/api/sandbox/storage*`；viewer 只读，admin 写；操作审计 `admin_audit`。
+  依赖安装弹窗走 `GET /api/sandbox/packages/search?q=` → `GET /api/sandbox/packages/versions?name=` →
+  resolve/install；代理只透传 q/limit/name 白名单参数与上游 4xx `{detail}`，不重复校验。
 - frontend-admin 新增「沙箱」页（或扩展已有 /sandbox 页）两个 Tab：
   - 依赖管理：active 包列表、缺失依赖榜单（次数/来源/样例）、解析预览（依赖树/体积/冲突）、
     一键安装（进度/日志）、历史任务、回滚。
@@ -156,6 +160,12 @@ app-admin 经 `/api/sandbox/*` 透传）：
     workerCount: 2             # install 任务另有串行锁
     moduleAliases: { docx: python-docx, PIL: pillow, yaml: pyyaml, cv2: opencv-python,
                      sklearn: scikit-learn, bs4: beautifulsoup4, pptx: python-pptx }
+    # 管理台「安装依赖」搜索（§11）：PEP 691 JSON simple 索引 + 版本 API。
+    searchIndexUrl: https://pypi.org/simple/
+    searchCachePath: /tmp/mindbase-pypi-index.txt   # 一行一个包名，mtime=TTL 锚点
+    searchIndexTtlSeconds: 86400
+    searchTimeoutSeconds: 120
+    searchProxy: ""            # 语义同 builderProxy（空=直连）
   pipGuard:
     enabled: true
     blockPackageIndexEgress: true   # 用户沙箱 deny pypi/files.pythonhosted/npm registry
@@ -226,3 +236,31 @@ app-admin 经 `/api/sandbox/*` 透传）：
 - **单包体积**：安装完成后按每个发行版 `dist-info/RECORD` 汇总文件字节数，写入已安装包清单与
   active layer manifest（不依赖 `du` 的整层值）。
 
+## 11. 管理台依赖搜索索引与出口（2026-11-29）
+
+管理台「安装依赖」不再要求管理员手敲 pip spec：输入关键字 → 选包 → 选版本 → resolve/install。搜索与版本查询由 app-sandbox 提供，管理前端不直接出网。
+
+- **索引来源与格式**：`packages.searchIndexUrl`（默认 `https://pypi.org/simple/`）以
+  `Accept: application/vnd.pypi.simple.v1+json`（PEP 691）拉取，流式解析
+  `{"projects":[{"name":"..."}]}`，只保留合法包名；单个索引下载上限 64 MiB / 200 万个项目。
+- **缓存**：内存一份 + `packages.searchCachePath` 持久化（一行一个包名，临时文件 + rename 原子写）。
+  文件 mtime 即 TTL 锚点（`searchIndexTtlSeconds`，默认 24h）；重启后若缓存仍新鲜则直接复用，不再下载。
+  首次搜索同步加载（受 `searchTimeoutSeconds` 约束），并发搜索共享同一次加载（正在加载则等待；
+  请求 ctx 结束则返回可读错误）。
+- **过滤规则**：大小写不敏感；前缀命中排在前、子串命中在后，组内按字典序；按 PEP 503 归一化去重；
+  剔除含 `--` 的名字；`limit` 1..20（默认 20）。搜索本身不再逐条请求 PyPI。
+- **版本查询**：`GET {searchIndexUrl 的 scheme://host}/pypi/{url.PathEscape(name)}/json`
+  （默认即 `https://pypi.org/pypi/{name}/json`；从 searchIndexUrl 推导，便于镜像/测试同源）；
+  解析 `info.name/version/summary` 与 `releases` 键，跳过无文件的 release，按类 semver 比较器倒序
+  （数字段逐段比较；同数字段时 正式版 > rc > beta > alpha > dev，post 版最高），最多返回 100 条；
+  成功结果进程内缓存 5 分钟。包名校验 `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`。
+- **出口与错误**：`packages.searchProxy` 复刻 `builderProxy` 语义（显式 HTTP(S) 代理，空=直连，不读环境变量）；
+  索引/版本接口不可达、超时、非 2xx 或响应不可解析时，`search` 返回 503 + 中文可操作提示
+  （「包索引不可用，请检查沙箱出口网络/代理」等），`versions` 对未知包返回 404「包 X 不存在」；
+  路由层错误仍是 `{detail}` 中文。环境变量：
+  `SANDBOX__PACKAGES__SEARCH_INDEX_URL` / `SANDBOX__PACKAGES__SEARCH_CACHE_PATH` /
+  `SANDBOX__PACKAGES__SEARCH_INDEX_TTL_SECONDS` / `SANDBOX__PACKAGES__SEARCH_TIMEOUT_SECONDS` /
+  `SANDBOX__PACKAGES__SEARCH_PROXY`。
+- **测试**：`app-go/app-sandbox/tests/packages_search_test.go`（httptest 伪造 PEP 691 索引与 PyPI JSON，
+  覆盖过滤/前缀/limit/去重、磁盘缓存复用、版本排序、非法输入与 5xx 映射）；
+  `app-go/app-admin/tests/sandbox_package_search_test.go`（代理参数白名单、body 透传、400 回显、5xx→502）。

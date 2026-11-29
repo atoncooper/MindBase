@@ -197,6 +197,19 @@ func (c *Client) PackageJobs(ctx context.Context, query url.Values) (json.RawMes
 	return c.do(ctx, http.MethodGet, "/packages/jobs", query)
 }
 
+// PackageSearch — GET /internal/admin/packages/search?q=&limit=: PyPI project
+// name search over the control plane's cached simple index (prefix matches
+// first, then substring, case-insensitive).
+func (c *Client) PackageSearch(ctx context.Context, query url.Values) (json.RawMessage, error) {
+	return c.do(ctx, http.MethodGet, "/packages/search", query)
+}
+
+// PackageVersions — GET /internal/admin/packages/versions?name=: the installable
+// release list of one distribution (newest first) from the PyPI JSON API.
+func (c *Client) PackageVersions(ctx context.Context, name string) (json.RawMessage, error) {
+	return c.do(ctx, http.MethodGet, "/packages/versions", url.Values{"name": {strings.TrimSpace(name)}})
+}
+
 // RollbackPackages — POST /internal/admin/packages/rollback: re-activate a
 // historical build as the live package layer.
 func (c *Client) RollbackPackages(ctx context.Context, buildID string) (json.RawMessage, error) {
