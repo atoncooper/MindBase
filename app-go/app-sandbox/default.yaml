@@ -157,6 +157,11 @@ packages:
   layerVolume: sandbox-packages
   mountPath: /opt/sandbox-packages
   builderImage: python:3.12 # MUST ship pip (stock python works; the runtime image is hardened)
+  # Optional proxy for the builder sandbox only (pip downloads). Typical laptop
+  # setup: Docker Desktop forces container egress through a host proxy, e.g.
+  # http://host.docker.internal:10808; empty = direct egress. User sandboxes are
+  # unaffected (they never download packages).
+  builderProxy: ""
   pipIndexUrl: https://pypi.tuna.tsinghua.edu.cn/simple
   maxLayerBytes: 2147483648  # 2 GiB hard cap (du -sb of the layer); exceeding fails the build
   builderTimeoutSeconds: 600 # one resolve/install job end to end

@@ -411,7 +411,7 @@ func (s *PackageService) runResolve(ctx context.Context, build *model.SandboxPac
 
 	s.setStage(ctx, build, "resolving")
 	command := s.pipInstallCommand("", true, decodeSpecs(build.SpecsJSON))
-	if !s.execBuilderStep(ctx, build, builder.ID, command, timeout, "依赖解析") {
+	if !s.execBuilderLong(ctx, build, builder.ID, command, timeout, "依赖解析") {
 		return
 	}
 
@@ -476,7 +476,7 @@ func (s *PackageService) runInstall(ctx context.Context, build *model.SandboxPac
 
 	s.setStage(ctx, build, "installing")
 	command := s.pipInstallCommand(mount, false, decodeSpecs(build.SpecsJSON))
-	if !s.execBuilderStep(ctx, build, builder.ID, command, timeout, "安装依赖") {
+	if !s.execBuilderLong(ctx, build, builder.ID, command, timeout, "安装依赖") {
 		s.cleanupLayer(ctx, build, volume)
 		return
 	}
@@ -650,6 +650,7 @@ func (s *PackageService) createBuilder(ctx context.Context, jobID string, volume
 		// deny rules never apply here.
 		NetworkPolicy: &runtime.NetworkPolicy{DefaultAction: "allow"},
 		Volumes:       mounts,
+		Env:           s.builderEnv(),
 	})
 	if err != nil {
 		return nil, err
@@ -673,6 +674,19 @@ func (s *PackageService) createBuilder(ctx context.Context, jobID string, volume
 		}
 	}
 	return builder, nil
+}
+
+// builderEnv is the optional proxy environment for pip in the builder sandbox.
+func (s *PackageService) builderEnv() map[string]string {
+	proxy := strings.TrimSpace(s.cfg.Packages.BuilderProxy)
+	if proxy == "" {
+		return nil
+	}
+	return map[string]string{
+		"HTTP_PROXY":  proxy,
+		"HTTPS_PROXY": proxy,
+		"NO_PROXY":    "localhost,127.0.0.1,host.docker.internal",
+	}
 }
 
 // sanitizeVolumeSuffix keeps a Docker volume name <= 63 chars and valid.

@@ -233,9 +233,13 @@ type PackagesConfig struct {
 	LayerVolume string `yaml:"layerVolume"`
 	// MountPath is the read-only mount point inside user sandboxes and the
 	// install target inside the builder. Default /opt/sandbox-packages.
-	MountPath     string `yaml:"mountPath"`
-	BuilderImage  string `yaml:"builderImage"`
-	PipIndexURL   string `yaml:"pipIndexUrl"`
+	MountPath    string `yaml:"mountPath"`
+	BuilderImage string `yaml:"builderImage"`
+	PipIndexURL  string `yaml:"pipIndexUrl"`
+	// BuilderProxy is an optional HTTP(S) proxy for the builder sandbox (pip
+	// downloads). Needed when the host only allows egress through a proxy
+	// (e.g. Docker Desktop container proxy on a laptop). Empty = direct egress.
+	BuilderProxy  string `yaml:"builderProxy"`
 	MaxLayerBytes int64  `yaml:"maxLayerBytes"`
 	// BuilderTimeoutSeconds bounds one resolve/install job end to end.
 	BuilderTimeoutSeconds int `yaml:"builderTimeoutSeconds"`
@@ -500,6 +504,7 @@ func applyEnvOverrides(cfg *Config) {
 	setStr("SANDBOX__PACKAGES__MOUNT_PATH", &cfg.Packages.MountPath)
 	setStr("SANDBOX__PACKAGES__BUILDER_IMAGE", &cfg.Packages.BuilderImage)
 	setStr("SANDBOX__PACKAGES__PIP_INDEX_URL", &cfg.Packages.PipIndexURL)
+	setStr("SANDBOX__PACKAGES__BUILDER_PROXY", &cfg.Packages.BuilderProxy)
 	setInt64("SANDBOX__PACKAGES__MAX_LAYER_BYTES", &cfg.Packages.MaxLayerBytes)
 	setInt("SANDBOX__PACKAGES__BUILDER_TIMEOUT_SECONDS", &cfg.Packages.BuilderTimeoutSeconds)
 	setInt("SANDBOX__PACKAGES__WORKER_COUNT", &cfg.Packages.WorkerCount)

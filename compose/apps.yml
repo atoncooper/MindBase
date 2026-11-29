@@ -259,7 +259,10 @@ services:
       - SANDBOX__PACKAGES__ENABLED=${SANDBOX_PACKAGES_ENABLED:-true}
       - SANDBOX__PACKAGES__LAYER_VOLUME=${SANDBOX_PACKAGES_LAYER_VOLUME:-sandbox-packages}
       - SANDBOX__PACKAGES__BUILDER_IMAGE=${SANDBOX_PACKAGES_BUILDER_IMAGE:-python:3.12}
-      - SANDBOX__PACKAGES__PIP_INDEX_URL=${SANDBOX_PACKAGES_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+      - SANDBOX__PACKAGES__PIP_INDEX_URL=${SANDBOX_PACKAGES_PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple}
+      # Optional host proxy for pip downloads in the builder sandbox only
+      # (e.g. http://host.docker.internal:10808 when Docker Desktop forces a proxy).
+      - SANDBOX__PACKAGES__BUILDER_PROXY=${SANDBOX_PACKAGES_BUILDER_PROXY:-}
       # Runtime install blocking: telemetry events + package-index egress deny for user
       # sandboxes (builder sandboxes are always exempt and need network access).
       - SANDBOX__PIP_GUARD__ENABLED=${SANDBOX_PIP_GUARD_ENABLED:-true}

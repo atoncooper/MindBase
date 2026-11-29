@@ -147,7 +147,10 @@ app-admin 经 `/api/sandbox/*` 透传）：
     layerVolume: sandbox-packages
     mountPath: /opt/sandbox-packages
     builderImage: python:3.12  # 必须含 pip；构建沙箱 egress allow-all
-    pipIndexUrl: https://pypi.tuna.tsinghua.edu.cn/simple
+    # 仅 builder 使用的可选 HTTP(S) 代理（pip 下载）。Docker Desktop 强制容器
+    # 走宿主代理时填 http://host.docker.internal:<port>；为空=直连。
+    builderProxy: ""
+    pipIndexUrl: https://mirrors.aliyun.com/pypi/simple
     maxLayerBytes: 2147483648
     builderTimeoutSeconds: 600
     workerCount: 2             # install 任务另有串行锁
@@ -211,4 +214,15 @@ app-admin 经 `/api/sandbox/*` 透传）：
   （从 created_at 起算），随后按正常 TTL/LRU 回收。
 - **产物双份**：`/output` 工作区卷与 MinIO 导出各一份；配额/TTL 两套独立计算（见 §5.5），
   需要一体化计费时再统一口径。
+
+
+- **builder 长命令与出口代理**：resolve/install 的 pip 命令改为“后台启动 + 轮询退出码/日志”，
+  避免 execd 长流提前结束（`execd stream ended without execution_complete`）；失败信息会保留
+  pip 真实输出，SSL/代理类错误会额外提示检查沙箱出口网络/Docker Desktop 代理。
+  Docker Desktop 若在 Settings → Resources → Proxies 配了手动代理且代理未运行，所有容器
+  （包括 builder）访问 HTTPS 都会 `SSL: UNEXPECTED_EOF_WHILE_READING`；修复方式：启动该代理，
+  或关闭 Docker Desktop 手动代理（推荐直连），或设置
+  `SANDBOX_PACKAGES_BUILDER_PROXY=http://host.docker.internal:<port>`。
+- **单包体积**：安装完成后按每个发行版 `dist-info/RECORD` 汇总文件字节数，写入已安装包清单与
+  active layer manifest（不依赖 `du` 的整层值）。
 

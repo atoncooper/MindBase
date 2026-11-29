@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,15 @@ func packageFakeOptions(du string, installExit int) runtime.FakeOptions {
 	}
 	execFn := func(_ context.Context, req runtime.ExecRequest) (*runtime.ExecResult, error) {
 		switch {
+		case strings.Contains(req.Code, "nohup"):
+			// async builder runner start: return the mocked pid immediately
+			return &runtime.ExecResult{ExitCode: 0, Stdout: "12345\n"}, nil
+		case strings.Contains(req.Code, "if [ -f"):
+			// async builder runner poll: already finished
+			if installExit != 0 {
+				return &runtime.ExecResult{ExitCode: 0, Stdout: "ERROR: No matching distribution found for nope\n__EXIT__" + fmt.Sprintf("%d", installExit) + "\n"}, nil
+			}
+			return &runtime.ExecResult{ExitCode: 0, Stdout: "Successfully installed requests-2.32.3\n__EXIT__0\n"}, nil
 		case strings.Contains(req.Code, "dist-info"):
 			return &runtime.ExecResult{ExitCode: 0, Stdout: `{"requests":{"version":"2.32.3","size_bytes":1200},"urllib3":{"version":"2.2.1","size_bytes":300},"pandas":{"version":"2.2.2","size_bytes":5000}}`}, nil
 		case strings.Contains(req.Code, "--report"):
