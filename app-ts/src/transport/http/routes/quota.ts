@@ -19,6 +19,8 @@ export interface QuotaUsageHistoryDay {
   calls: number;
   /** micro-Yuan (1e-6 元) */
   cost_micro_yuan: number;
+  /** per-day model split for stacked bars / drill-down (input+output tokens) */
+  by_model: QuotaUsageHistoryModel[];
 }
 
 export interface QuotaUsageHistoryModel {
@@ -48,6 +50,57 @@ export interface QuotaUsageHistoryResponse {
     calls: number;
     cost_micro_yuan: number;
   };
+}
+
+interface HistoryRange {
+  fromDay: string;
+  toDay: string;
+}
+
+/** "YYYY-MM" → first/last day of that month (business-local calendar labels). */
+function monthRange(month: string): HistoryRange | null {
+  const match = /^(\d{4})-(\d{2})$/.exec(month.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const monthIndex = Number(match[2]);
+  if (year < 2000 || year > 2100 || monthIndex < 1 || monthIndex > 12) return null;
+  const last = new Date(Date.UTC(year, monthIndex, 0)).getUTCDate();
+  return {
+    fromDay: year + "-" + String(monthIndex).padStart(2, "0") + "-01",
+    toDay: year + "-" + String(monthIndex).padStart(2, "0") + "-" + String(last).padStart(2, "0"),
+  };
+}
+
+/** "YYYY" → Jan 1..Dec 31 (business-local calendar labels). */
+function yearRange(year: number): HistoryRange | null {
+  if (!Number.isInteger(year) || year < 2000 || year > 2100) return null;
+  return { fromDay: year + "-01-01", toDay: year + "-12-31" };
+}
+
+/**
+ * Resolve the requested range:
+ *  - ?month=YYYY-MM → that calendar month;
+ *  - ?year=YYYY     → that calendar year;
+ *  - otherwise ?days=1..90 (default 14), ending at business-local today.
+ */
+function resolveHistoryRange(query: Record<string, unknown> | undefined): HistoryRange {
+  const month = typeof query?.month === "string" ? query.month.trim() : "";
+  if (month) {
+    const range = monthRange(month);
+    if (range) return range;
+  }
+  const rawYear =
+    typeof query?.year === "number"
+      ? query.year
+      : typeof query?.year === "string" && query.year.trim() !== ""
+        ? Number.parseInt(query.year, 10)
+        : Number.NaN;
+  if (Number.isFinite(rawYear)) {
+    const range = yearRange(rawYear);
+    if (range) return range;
+  }
+  const toDay = today();
+  return { fromDay: addDays(toDay, -(clampDays(query?.days) - 1)), toDay };
 }
 
 /** ?days= 1..90 (default 14); non-numeric falls back to the default, out-of-range clamps. */
@@ -83,6 +136,11 @@ function toHistoryResponse(range: UsageRangeResult, enabled: boolean): QuotaUsag
       output_tokens: day.outputTokens,
       calls: day.calls,
       cost_micro_yuan: day.costMicroYuan,
+      by_model: (day.byModel ?? []).map((model) => ({
+        model: model.model,
+        tokens: model.inputTokens + model.outputTokens,
+        cost_micro_yuan: model.costMicroYuan,
+      })),
     })),
     models: range.models.map((model) => ({
       model: model.model,
@@ -135,13 +193,12 @@ export function registerQuotaRoutes(
   app.get("/quota/usage/history", async (req: FastifyRequest) => {
     const ledger = deps.ledger ?? null;
     const enabled = ledger !== null;
-    const days = clampDays((req.query as { days?: unknown } | undefined)?.days);
+    const query = (req.query as Record<string, unknown> | undefined) ?? {};
+    const { fromDay, toDay } = resolveHistoryRange(query);
     const uid = getRequestContext()?.uid;
     // History is per-user: anonymous/absent uid gets an empty payload with 200.
     if (!uid || !ledger) return emptyHistory(enabled);
 
-    const toDay = today();
-    const fromDay = addDays(toDay, -(days - 1));
     try {
       const range = await ledger.listDailyRange(uid, fromDay, toDay);
       return toHistoryResponse(range, enabled);

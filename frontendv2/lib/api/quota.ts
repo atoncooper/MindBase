@@ -134,6 +134,8 @@ export interface QuotaUsageHistoryDay {
   calls: number;
   /** 微元（1e-6 元） */
   cost_micro_yuan: number;
+  /** 当天按模型拆分（栈式柱状图/下钻）；旧后端没有该字段时退化为单色柱 */
+  by_model?: QuotaUsageHistoryModel[];
 }
 
 export interface QuotaUsageHistoryModel {
@@ -176,4 +178,11 @@ export const quotaApi = {
   /** 近 N 天 token 用量历史（默认 14；后端钳制 1..90） */
   getUsageHistory: (days = 14) =>
     request<QuotaUsageHistory>(`/quota/usage/history?days=${Math.max(1, Math.min(90, Math.trunc(days)))}`),
+  /** 按自然月（YYYY-MM）或自然年（YYYY）查询；用于个人中心的月份/年份切换。 */
+  getUsageHistoryPeriod: (params: { month?: string; year?: number }) => {
+    const query = new URLSearchParams();
+    if (params.month) query.set("month", params.month);
+    if (params.year !== undefined) query.set("year", String(params.year));
+    return request<QuotaUsageHistory>(`/quota/usage/history?${query.toString()}`);
+  },
 };

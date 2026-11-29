@@ -6,10 +6,13 @@
  * 全部使用 Google Account 风格的白色描边卡片；数据只来自 account-view
  * 已经拉取的 profile/security/membership/quota，不在这里发请求。
  */
+import { useEffect, useMemo, useState } from "react";
 import {
     AlertCircle,
     BarChart3,
     Check,
+    ChevronLeft,
+    ChevronRight,
     Coins,
     Crown,
     Gauge,
@@ -19,12 +22,14 @@ import {
     Tv,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type {
-    PayMembership,
-    PayTierInfo,
-    QuotaKindSummary,
-    QuotaSummary,
-    SecurityOverview,
+import {
+    quotaApi,
+    type PayMembership,
+    type PayTierInfo,
+    type QuotaKindSummary,
+    type QuotaSummary,
+    type QuotaUsageHistory,
+    type SecurityOverview,
 } from "@/lib/api";
 import {
     AccountCard,
@@ -247,45 +252,498 @@ export function MembershipSection({
 
 /* ── 用量与额度 ──────────────────────────────────────────────────── */
 
+/** 模型颜色：按区间模型总量排序后固定分配，跨日一致。 */
+const MODEL_BAR_COLORS = [
+    "#0b57d0",
+    "#188038",
+    "#d93025",
+    "#f29900",
+    "#9334e6",
+    "#00838f",
+    "#c5221f",
+    "#5f6368",
+];
+
+interface UsagePeriod {
+    kind: "month" | "year";
+    year: number;
+    month: number;
+}
+
+interface UsageBar {
+    key: string;
+    label: string;
+    total: number;
+    input: number;
+    output: number;
+    calls: number;
+    costMicroYuan: number;
+    models: Array<{ model: string; tokens: number }>;
+}
+
+function modelColor(model: string, index: number): string {
+    if (model === "__none__") return "#9aa0a6";
+    return MODEL_BAR_COLORS[index % MODEL_BAR_COLORS.length];
+}
+
+/**
+ * 真实 token 消耗（与额度门禁无关）：月份/年份切换、模型分色堆叠柱、
+ * 点击柱子看当天明细。直接内联在「用量与额度」分区，用户点开分区即可看到。
+ */
+function UsageInline() {
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth() + 1;
+    const [period, setPeriod] = useState<UsagePeriod>({
+        kind: "month",
+        year: currentYear,
+        month: currentMonth,
+    });
+    const [history, setHistory] = useState<QuotaUsageHistory | null>(null);
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState<string | null>(null);
+    const [selectedDay, setSelectedDay] = useState<string | null>(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        setLoading(true);
+        setError(null);
+        setSelectedDay(null);
+        const request =
+            period.kind === "month"
+                ? quotaApi.getUsageHistoryPeriod({
+                      month: period.year + "-" + String(period.month).padStart(2, "0"),
+                  })
+                : quotaApi.getUsageHistoryPeriod({ year: period.year });
+        request
+            .then((data) => {
+                if (cancelled) return;
+                setHistory(data);
+            })
+            .catch((err: unknown) => {
+                if (!cancelled) setError(err instanceof Error ? err.message : "用量历史加载失败");
+            })
+            .finally(() => {
+                if (!cancelled) setLoading(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [period]);
+
+    const days = history?.days ?? [];
+    const colors = useMemo(() => {
+        const map = new Map<string, string>();
+        (history?.models ?? []).forEach((item, index) => {
+            map.set(item.model, modelColor(item.model, index));
+        });
+        return map;
+    }, [history]);
+    const totalTokensBytes = history?.totals
+        ? history.totals.input_tokens + history.totals.output_tokens
+        : 0;
+    const activeDays = days.filter((day) => day.input_tokens + day.output_tokens > 0).length;
+    const averageTokens = activeDays > 0 ? Math.round(totalTokensBytes / activeDays) : 0;
+
+    const monthBars = useMemo<UsageBar[]>(() => {
+        if (period.kind !== "year") return [];
+        return Array.from({ length: 12 }, (_, index) => {
+            const monthKey = String(index + 1).padStart(2, "0");
+            const rows = days.filter((day) => day.day.slice(5, 7) === monthKey);
+            const models = new Map<string, number>();
+            let input = 0;
+            let output = 0;
+            let calls = 0;
+            let cost = 0;
+            for (const day of rows) {
+                input += day.input_tokens;
+                output += day.output_tokens;
+                calls += day.calls;
+                cost += day.cost_micro_yuan;
+                for (const model of day.by_model ?? []) {
+                    models.set(model.model, (models.get(model.model) ?? 0) + model.tokens);
+                }
+            }
+            return {
+                key: monthKey,
+                label: index + 1 + "月",
+                total: input + output,
+                input,
+                output,
+                calls,
+                costMicroYuan: cost,
+                models: [...models.entries()].map(([model, tokens]) => ({ model, tokens })),
+            };
+        });
+    }, [days, period.kind]);
+
+    const bars = useMemo<UsageBar[]>(() => {
+        if (period.kind === "year") return monthBars;
+        return days.map((day) => ({
+            key: day.day,
+            label: String(Number(day.day.slice(8))),
+            total: day.input_tokens + day.output_tokens,
+            input: day.input_tokens,
+            output: day.output_tokens,
+            calls: day.calls,
+            costMicroYuan: day.cost_micro_yuan,
+            models: (day.by_model ?? []).map((model) => ({ model: model.model, tokens: model.tokens })),
+        }));
+    }, [days, monthBars, period.kind]);
+
+    const maxBar = Math.max(1, ...bars.map((bar) => bar.total));
+    const selected = selectedDay ? days.find((day) => day.day === selectedDay) : undefined;
+    const periodLabel =
+        period.kind === "month" ? period.year + " 年 " + period.month + " 月" : period.year + " 年";
+    const atCurrent =
+        period.kind === "month"
+            ? period.year === currentYear && period.month === currentMonth
+            : period.year === currentYear;
+
+    const shiftPeriod = (delta: number) => {
+        setPeriod((prev) => {
+            if (prev.kind === "year") {
+                return { ...prev, year: Math.min(currentYear, Math.max(2000, prev.year + delta)) };
+            }
+            const monthIndex = prev.year * 12 + (prev.month - 1) + delta;
+            const year = Math.floor(monthIndex / 12);
+            const month = (monthIndex % 12) + 1;
+            if (year > currentYear || (year === currentYear && month > currentMonth)) return prev;
+            return { ...prev, year, month };
+        });
+    };
+
+    const updateYear = (year: number) => {
+        setPeriod((prev) => {
+            if (year > currentYear) return prev;
+            const month = year === currentYear ? Math.min(prev.month, currentMonth) : prev.month;
+            return { ...prev, year, month };
+        });
+    };
+
+    const years = Array.from({ length: 6 }, (_, index) => currentYear - index);
+
+    return (
+        <AccountCard>
+            <CardHeader
+                icon={<BarChart3 className="h-5 w-5" />}
+                title="真实用量"
+                description="按 token 统计（输入 + 输出），与额度门禁无关；点击柱子看当天明细。"
+            />
+            <div className="px-5 pb-5">
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="inline-flex rounded-lg bg-[#f1f3f4] p-0.5">
+                        {([
+                            { kind: "month", label: "按月" },
+                            { kind: "year", label: "按年" },
+                        ] as const).map((item) => (
+                            <button
+                                key={item.kind}
+                                type="button"
+                                onClick={() => setPeriod((prev) => ({ ...prev, kind: item.kind }))}
+                                className={cn(
+                                    "rounded-md px-3 py-1.5 text-[12px] transition-colors",
+                                    period.kind === item.kind
+                                        ? "bg-surface text-foreground shadow-sm"
+                                        : "text-secondary hover:text-foreground",
+                                )}
+                            >
+                                {item.label}
+                            </button>
+                        ))}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                        <button
+                            type="button"
+                            aria-label="上一周期"
+                            onClick={() => shiftPeriod(-1)}
+                            className="grid h-8 w-8 place-items-center rounded-full text-secondary transition-colors hover:bg-[#f1f3f4]"
+                        >
+                            <ChevronLeft className="h-4 w-4" />
+                        </button>
+                        <select
+                            aria-label="选择年份"
+                            value={period.year}
+                            onChange={(event) => updateYear(Number(event.target.value))}
+                            className="h-8 rounded-lg border border-border bg-surface px-2 text-[12px] text-foreground outline-none"
+                        >
+                            {years.map((year) => (
+                                <option key={year} value={year}>
+                                    {year} 年
+                                </option>
+                            ))}
+                        </select>
+                        {period.kind === "month" && (
+                            <select
+                                aria-label="选择月份"
+                                value={period.month}
+                                onChange={(event) =>
+                                    setPeriod((prev) => ({ ...prev, month: Number(event.target.value) }))
+                                }
+                                className="h-8 rounded-lg border border-border bg-surface px-2 text-[12px] text-foreground outline-none"
+                            >
+                                {Array.from({ length: 12 }, (_, index) => index + 1).map((month) => (
+                                    <option
+                                        key={month}
+                                        value={month}
+                                        disabled={
+                                            period.year === currentYear && month > currentMonth
+                                        }
+                                    >
+                                        {month} 月
+                                    </option>
+                                ))}
+                            </select>
+                        )}
+                        <span className="min-w-[82px] text-center text-[11px] text-tertiary">
+                            {periodLabel}
+                        </span>
+                        <button
+                            type="button"
+                            aria-label="下一周期"
+                            onClick={() => shiftPeriod(1)}
+                            disabled={atCurrent}
+                            className="grid h-8 w-8 place-items-center rounded-full text-secondary transition-colors hover:bg-[#f1f3f4] disabled:opacity-30"
+                        >
+                            <ChevronRight className="h-4 w-4" />
+                        </button>
+                    </div>
+                </div>
+
+                {loading ? (
+                    <div className="flex items-center gap-2 rounded-lg bg-[#f8f9fa] px-4 py-4 text-[12px] text-secondary">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> 正在加载用量…
+                    </div>
+                ) : error ? (
+                    <div className="rounded-lg bg-[#f8f9fa] px-4 py-4 text-[12px] leading-relaxed text-secondary">
+                        用量历史暂时不可用：{error}
+                    </div>
+                ) : bars.length === 0 ? (
+                    <div className="rounded-lg bg-[#f8f9fa] px-4 py-4 text-[12px] leading-relaxed text-secondary">
+                        该周期还没有 token 消耗记录。
+                    </div>
+                ) : (
+                    <div className="space-y-5">
+                        <div className="grid gap-4 sm:grid-cols-3">
+                            <div>
+                                <div className="text-[11px] text-tertiary">区间消耗</div>
+                                <div className="mt-1 text-[28px] font-normal leading-none tabular-nums text-foreground">
+                                    {formatTokens(totalTokensBytes)}
+                                </div>
+                                <div className="mt-1 text-[11px] text-tertiary">
+                                    输入 {formatTokens(history?.totals?.input_tokens ?? 0)} · 输出{" "}
+                                    {formatTokens(history?.totals?.output_tokens ?? 0)}
+                                </div>
+                            </div>
+                            <div>
+                                <div className="text-[11px] text-tertiary">活跃天数 / 日均</div>
+                                <div className="mt-1 text-[28px] font-normal leading-none tabular-nums text-foreground">
+                                    {activeDays} <span className="text-[14px] text-tertiary">天</span>
+                                </div>
+                                <div className="mt-1 text-[11px] text-tertiary">
+                                    日均 {formatTokens(averageTokens)}
+                                </div>
+                            </div>
+                            <div>
+                                <div className="text-[11px] text-tertiary">调用次数</div>
+                                <div className="mt-1 text-[28px] font-normal leading-none tabular-nums text-foreground">
+                                    {formatTokens(history?.totals?.calls ?? 0)}
+                                </div>
+                                <div className="mt-1 text-[11px] text-tertiary">
+                                    成本 {formatYuanMicro(history?.totals?.cost_micro_yuan ?? 0)}
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="border-t border-border-subtle pt-4">
+                            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-tertiary">
+                                <span>{period.kind === "month" ? "每日用量（按模型堆叠）" : "每月用量（按模型堆叠）"}</span>
+                                <span>点击柱子查看{period.kind === "month" ? "当天" : "该月"}明细</span>
+                            </div>
+                            <div className="flex h-44 items-end gap-1" aria-label="用量柱状图">
+                                {bars.map((bar, index) => {
+                                    const height = Math.max(3, Math.round((bar.total / maxBar) * 160));
+                                    const active =
+                                        period.kind === "month"
+                                            ? selectedDay === bar.key
+                                            : false;
+                                    const segments =
+                                        bar.models.length > 0
+                                            ? bar.models
+                                            : [{ model: "__none__", tokens: bar.total }];
+                                    return (
+                                        <button
+                                            key={bar.key}
+                                            type="button"
+                                            onClick={() => {
+                                                if (period.kind === "year") {
+                                                    setPeriod((prev) => ({
+                                                        ...prev,
+                                                        kind: "month",
+                                                        month: Number(bar.key),
+                                                    }));
+                                                } else {
+                                                    setSelectedDay((prev) => (prev === bar.key ? null : bar.key));
+                                                }
+                                            }}
+                                            title={
+                                                bar.label +
+                                                " · " +
+                                                formatTokens(bar.total) +
+                                                " tokens · " +
+                                                bar.calls +
+                                                " 次调用"
+                                            }
+                                            className={cn(
+                                                "group flex min-w-0 flex-1 flex-col items-center justify-end rounded-t outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-accent/40",
+                                                active ? "opacity-100" : "opacity-90 hover:opacity-100",
+                                            )}
+                                        >
+                                            <span
+                                                className="flex w-full flex-col-reverse overflow-hidden rounded-t"
+                                                style={{ height }}
+                                            >
+                                                {segments.map((segment, segmentIndex) => (
+                                                    <span
+                                                        key={segment.model}
+                                                        className="block w-full"
+                                                        style={{
+                                                            height:
+                                                                bar.total > 0
+                                                                    ? (segment.tokens / bar.total) * 100 + "%"
+                                                                    : "0%",
+                                                            backgroundColor:
+                                                                colors.get(segment.model) ??
+                                                                modelColor(segment.model, segmentIndex),
+                                                        }}
+                                                    />
+                                                ))}
+                                            </span>
+                                            <span
+                                                className={cn(
+                                                    "mt-1 flex h-3 w-full items-center justify-center truncate text-[9px] leading-none",
+                                                    active ? "text-foreground" : "text-tertiary",
+                                                )}
+                                            >
+                                                {period.kind === "year" || index % 2 === 0 ? bar.label : ""}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+
+                        {period.kind === "month" && selected && (
+                            <div className="rounded-xl border border-border-subtle bg-[#f8f9fa] px-4 py-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <div className="text-[12px] font-medium text-foreground">
+                                            {selected.day} 用量
+                                        </div>
+                                        <div className="mt-0.5 text-[11px] text-tertiary">
+                                            {formatTokens(selected.input_tokens + selected.output_tokens)} tokens ·{" "}
+                                            {selected.calls} 次调用 · 成本{" "}
+                                            {formatYuanMicro(selected.cost_micro_yuan)}
+                                        </div>
+                                    </div>
+                                    <div className="flex gap-3 text-[11px] text-secondary">
+                                        <span>输入 {formatTokens(selected.input_tokens)}</span>
+                                        <span>输出 {formatTokens(selected.output_tokens)}</span>
+                                    </div>
+                                </div>
+                                {(selected.by_model?.length ?? 0) > 0 && (
+                                    <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
+                                        {selected.by_model!.map((model) => (
+                                            <span
+                                                key={model.model}
+                                                className="inline-flex items-center gap-1 text-[11px] text-secondary"
+                                            >
+                                                <span
+                                                    className="inline-block h-2 w-2 rounded-sm"
+                                                    style={{
+                                                        backgroundColor:
+                                                            colors.get(model.model) ||
+                                                            modelColor(model.model, 0),
+                                                    }}
+                                                />
+                                                {model.model} · {formatTokens(model.tokens)}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {(history?.models?.length ?? 0) > 0 && (
+                            <div className="border-t border-border-subtle pt-4">
+                                <div className="mb-2 text-[11px] text-tertiary">模型颜色</div>
+                                <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                                    {history!.models.slice(0, 8).map((model, index) => (
+                                        <span
+                                            key={model.model}
+                                            className="inline-flex items-center gap-1.5 text-[11px] text-secondary"
+                                        >
+                                            <span
+                                                className="inline-block h-2.5 w-2.5 rounded-sm"
+                                                style={{
+                                                    backgroundColor:
+                                                        colors.get(model.model) ??
+                                                        modelColor(model.model, index),
+                                                }}
+                                            />
+                                            <span className="max-w-[180px] truncate" title={model.model}>
+                                                {model.model}
+                                            </span>
+                                        </span>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+            </div>
+        </AccountCard>
+    );
+}
+
 export function QuotaSection({ quota }: { quota: QuotaSummary | null }) {
     if (!quota) {
         return (
-            <AccountCard>
-                <CardHeader
-                    icon={<Gauge className="h-5 w-5" />}
-                    title="用量与额度"
-                    description="每日 0 点（Asia/Shanghai）重置。"
-                />
-                <div className="px-5 pb-5">
-                    <div className="rounded-lg bg-[#f8f9fa] px-4 py-4 text-[12px] leading-relaxed text-secondary">
-                        用量数据暂时不可用（/quota/summary 未返回）。可能是会员服务或统计服务短暂不可达。
+            <div className="space-y-4">
+                <AccountCard>
+                    <CardHeader
+                        icon={<Gauge className="h-5 w-5" />}
+                        title="用量与额度"
+                        description="每日 0 点（Asia/Shanghai）重置。"
+                    />
+                    <div className="px-5 pb-5">
+                        <div className="rounded-lg bg-[#f8f9fa] px-4 py-4 text-[12px] leading-relaxed text-secondary">
+                            额度摘要暂时不可用（/quota/summary 未返回）；下方的真实 token 消耗仍可直接查看。
+                        </div>
                     </div>
-                    <GoogleLinkButton href="/quota" variant="outlined" className="mt-3">
-                        打开用量页重试
-                    </GoogleLinkButton>
-                </div>
-            </AccountCard>
+                </AccountCard>
+                <UsageInline />
+            </div>
         );
     }
 
     if (!quota.enabled) {
         return (
-            <AccountCard>
-                <CardHeader
-                    icon={<Gauge className="h-5 w-5" />}
-                    title="用量与额度"
-                    description="每日 0 点（Asia/Shanghai）重置。"
-                />
-                <div className="px-5 pb-5">
-                    <div className="rounded-lg bg-[#f8f9fa] px-4 py-4 text-[12px] leading-relaxed text-secondary">
-                        当前未启用额度限制（quota.enabled=false）。token 消费仍按自然日统计，
-                        可在「用量与额度」页或用量统计抽屉查看今日 / 本月消耗。
+            <div className="space-y-4">
+                <AccountCard>
+                    <CardHeader
+                        icon={<Gauge className="h-5 w-5" />}
+                        title="用量与额度"
+                        description="每日 0 点（Asia/Shanghai）重置。"
+                    />
+                    <div className="px-5 pb-5">
+                        <div className="rounded-lg bg-[#f8f9fa] px-4 py-4 text-[12px] leading-relaxed text-secondary">
+                            当前未启用额度限制（quota.enabled=false）；token 消费照常记账，以下为真实消耗。
+                        </div>
                     </div>
-                    <GoogleLinkButton href="/quota" variant="outlined" className="mt-3">
-                        查看用量统计
-                    </GoogleLinkButton>
-                </div>
-            </AccountCard>
+                </AccountCard>
+                <UsageInline />
+            </div>
         );
     }
 
@@ -424,6 +882,8 @@ export function QuotaSection({ quota }: { quota: QuotaSummary | null }) {
                     )}
                 </div>
             </AccountCard>
+
+            <UsageInline />
 
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#f8f9fa] px-4 py-3">
                 <p className="text-[12px] leading-relaxed text-secondary">

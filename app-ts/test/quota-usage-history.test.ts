@@ -189,6 +189,44 @@ describe("GET /quota/usage/history", () => {
     expect((await days("?days=7"))[6].day).toBe(today());
   });
 
+
+  it("supports month/year ranges and returns per-day model splits", async () => {
+    const ledger = new MemoryUsageLedger();
+    const todayDay = today();
+    const month = todayDay.slice(0, 7);
+    const year = Number(todayDay.slice(0, 4));
+    await ledger.recordTurn(turn({ day: todayDay, model: "model-a", inputTokens: 100, outputTokens: 20 }));
+    await ledger.recordTurn(turn({ day: todayDay, model: "model-b", inputTokens: 30, outputTokens: 10, costMicroYuan: 2 }));
+
+    const app = appFor(ledger);
+    const monthRes = await app.inject({
+      method: "GET",
+      url: "/quota/usage/history?month=" + month,
+      headers: { "x-uid": "42" },
+    });
+    expect(monthRes.statusCode).toBe(200);
+    const monthBody = monthRes.json();
+    expect(monthBody.days.length).toBeGreaterThanOrEqual(28);
+    expect(monthBody.days.length).toBeLessThanOrEqual(31);
+    const todayRow = monthBody.days.find((day: { day: string }) => day.day === todayDay);
+    expect(todayRow).toBeTruthy();
+    expect(todayRow.by_model).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ model: "model-a", tokens: 120 }),
+        expect.objectContaining({ model: "model-b", tokens: 40 }),
+      ]),
+    );
+
+    const yearRes = await app.inject({
+      method: "GET",
+      url: "/quota/usage/history?year=" + year,
+      headers: { "x-uid": "42" },
+    });
+    const yearBody = yearRes.json();
+    expect(yearBody.days.length).toBeGreaterThanOrEqual(365);
+    expect(yearBody.days[0].day).toBe(year + "-01-01");
+  });
+
   it("keeps GET /quota/summary unchanged", async () => {
     const res = await appFor(new MemoryUsageLedger()).inject({
       method: "GET",
