@@ -20,7 +20,10 @@ import {
     ArrowLeft,
     ListTree,
     X,
+    Eye,
+    PencilLine,
 } from "lucide-react";
+import { Markdown } from "@/components/markdown";
 import type { NoteDetail } from "@/lib/api/notes";
 import { notesApi } from "@/lib/api/notes";
 import { cn } from "@/lib/utils";
@@ -59,9 +62,15 @@ function wordCount(md: string): number {
         .length;
 }
 
+/** Markdown 里是否含 LaTeX（行内 $...$ 或块级 $$...$$）。 */
+function hasLatexMarkdown(md: string): boolean {
+    return /\$\$[\s\S]+?\$\$|(^|[^\\$])\$[^\n$]+\$/m.test(md);
+}
+
 export function NoteEditor({ note, onChanged, onDelete, onShare, onBack }: NoteEditorProps) {
     const [title, setTitle] = useState(note.title);
     const [content, setContent] = useState(note.contentMd);
+    const [previewMode, setPreviewMode] = useState(() => hasLatexMarkdown(note.contentMd));
     const [status, setStatus] = useState<SaveStatus>("idle");
     // Remounts the rich editor when content is replaced from outside (draft).
     const [editorEpoch, setEditorEpoch] = useState(0);
@@ -74,6 +83,13 @@ export function NoteEditor({ note, onChanged, onDelete, onShare, onBack }: NoteE
     // Last-known saved (server) copy of the note. The hide/unload flush compares
     // against it so a fully-saved note never writes a new draft.
     const savedSnapshotRef = useRef({ title: note.title, content: note.contentMd });
+
+    // 含公式的笔记默认进入阅读预览（BlockNote 不渲染 $...$）；切到编辑即可继续改。
+    useEffect(() => {
+        setPreviewMode(hasLatexMarkdown(note.contentMd));
+        // 只在切换笔记时自动进入预览；用户手动「编辑」后不能被父级保存回写重置。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [note.uuid]);
 
     // Keep latest title/content for beforeunload flush.
     useEffect(() => {
@@ -237,6 +253,22 @@ export function NoteEditor({ note, onChanged, onDelete, onShare, onBack }: NoteE
                     <StatusPill status={status} />
                     <button
                         type="button"
+                        onClick={() => setPreviewMode((value) => !value)}
+                        title={previewMode ? "返回编辑" : "预览 Markdown / LaTeX"}
+                        aria-label={previewMode ? "返回编辑" : "预览 Markdown / LaTeX"}
+                        aria-pressed={previewMode}
+                        className={cn(
+                            "inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[12px] transition-colors",
+                            previewMode
+                                ? "bg-accent-soft text-accent"
+                                : "text-secondary hover:bg-border-subtle hover:text-foreground",
+                        )}
+                    >
+                        {previewMode ? <PencilLine className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        <span className="hidden sm:inline">{previewMode ? "编辑" : "预览"}</span>
+                    </button>
+                    <button
+                        type="button"
                         onClick={onShare}
                         title="分享"
                         aria-label="分享"
@@ -306,15 +338,25 @@ export function NoteEditor({ note, onChanged, onDelete, onShare, onBack }: NoteE
 
                     <div className="mt-5 flex min-h-0 flex-1">
                         <div className="min-w-0 flex-1 overflow-y-auto pb-24 xl:max-w-[860px]">
-                            <BlockNoteMarkdownEditor
-                                key={editorEpoch}
-                                initialMarkdown={content}
-                                onChange={setContent}
-                                onOutlineChange={setOutline}
-                                onReady={(api) => {
-                                    editorApiRef.current = api;
-                                }}
-                            />
+                            {previewMode ? (
+                                <article className="md-body min-h-[40vh] text-[15.5px] leading-7 text-foreground">
+                                    {content.trim() ? (
+                                        <Markdown>{content}</Markdown>
+                                    ) : (
+                                        <p className="text-[13px] text-tertiary">这篇笔记还没有正文。</p>
+                                    )}
+                                </article>
+                            ) : (
+                                <BlockNoteMarkdownEditor
+                                    key={editorEpoch}
+                                    initialMarkdown={content}
+                                    onChange={setContent}
+                                    onOutlineChange={setOutline}
+                                    onReady={(api) => {
+                                        editorApiRef.current = api;
+                                    }}
+                                />
+                            )}
                         </div>
                         <aside className="hidden w-60 shrink-0 overflow-y-auto border-l border-border-subtle/60 pb-24 pl-5 xl:block">
                             <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-tertiary">
