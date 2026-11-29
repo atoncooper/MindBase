@@ -564,9 +564,23 @@ func (s *PackageService) verifyInstalled(ctx context.Context, build *model.Sandb
 			return nil, errValidation("安装校验失败：请求的依赖 %s 未出现在包层中", name)
 		}
 	}
+	// Per-package installed size: pip list only carries name/version, and the
+	// layer-level du value is not attributable to individual packages. Read each
+	// dist-info/RECORD and sum the referenced file sizes so the console shows a
+	// real 体积 instead of 0 B.
+	sizes, sizeErr := s.measurePackageSizes(ctx, sandboxID, mount, build)
+	if sizeErr != nil {
+		s.appendLog(ctx, build, "单包体积统计失败（不影响激活）: "+sizeErr.Error())
+	}
 	packages := make([]ResolvedPackage, 0, len(items))
 	for _, item := range items {
-		packages = append(packages, ResolvedPackage{Name: item.Name, Version: item.Version})
+		pkg := ResolvedPackage{Name: item.Name, Version: item.Version}
+		if sizeErr == nil {
+			if size, ok := sizes[canonicalDistribution(item.Name)]; ok {
+				pkg.SizeBytes = size
+			}
+		}
+		packages = append(packages, pkg)
 	}
 	sort.SliceStable(packages, func(i, j int) bool { return strings.ToLower(packages[i].Name) < strings.ToLower(packages[j].Name) })
 	return packages, nil

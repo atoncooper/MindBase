@@ -63,6 +63,8 @@ func packageFakeOptions(du string, installExit int) runtime.FakeOptions {
 	}
 	execFn := func(_ context.Context, req runtime.ExecRequest) (*runtime.ExecResult, error) {
 		switch {
+		case strings.Contains(req.Code, "dist-info"):
+			return &runtime.ExecResult{ExitCode: 0, Stdout: `{"requests":{"version":"2.32.3","size_bytes":1200},"urllib3":{"version":"2.2.1","size_bytes":300},"pandas":{"version":"2.2.2","size_bytes":5000}}`}, nil
 		case strings.Contains(req.Code, "--report"):
 			return &runtime.ExecResult{ExitCode: 0, Stdout: "Would install requests-2.32.3 urllib3-2.2.1\n"}, nil
 		case strings.Contains(req.Code, "--target"):
@@ -247,6 +249,12 @@ func TestPackageInstallActivationAndRollback(t *testing.T) {
 	}
 	if installed[0].BuildID != buildA.ID || installed[0].Source != "pip" {
 		t.Fatalf("installed row = %+v", installed[0])
+	}
+	if installed[0].SizeBytes == 0 {
+		t.Fatalf("installed row has no per-package size: %+v", installed[0])
+	}
+	if !strings.Contains(layer.PackagesJSON, "size_bytes") || strings.Contains(layer.PackagesJSON, `"size_bytes":0`) {
+		t.Fatalf("active layer manifest lacks per-package sizes: %s", layer.PackagesJSON)
 	}
 	if count := env.rt.SandboxCount(); count != 1 {
 		t.Fatalf("sandbox count = %d, want only the baseline lease", count)
