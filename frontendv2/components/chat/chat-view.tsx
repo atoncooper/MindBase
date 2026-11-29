@@ -22,10 +22,11 @@ import { ChatEmpty } from "./chat-empty";
 import { SummaryModal } from "./summary-modal";
 import { TokenStatsSidebar } from "@/components/quota/token-stats-sidebar";
 import { QuizFromSummaryDialog } from "./quiz-from-summary-dialog";
-import { academicApi, chatApi, codingPlanApi, quotaApi, type AcademicProjectSummary, type ChatModel, type ChatSession, type ChatMessage as ApiChatMessage, type CodingPlan, type SessionDocument, type QuotaSummary } from "@/lib/api";
+import { academicApi, chatApi, codingPlanApi, quotaApi, type AcademicProjectSummary, type ChatModel, type ChatSession, type ChatMessage as ApiChatMessage, type CodingPlan, type SessionDocument, type QuotaSummary, type QuotaUsageHistory } from "@/lib/api";
+import { formatTokenCount } from "@/lib/format-tokens";
 import { STAGE_LABELS } from "@/components/research/research-ui";
 
-import { streamChat, artifactKey, STREAM_IDLE_TIMEOUT_MS, type ChatSource, type ChatArtifact, type ChatPlan, type StreamStep, type QueueStatus, type DelegateStatus, type ChatInteraction } from "@/lib/chat-stream";
+import { streamChat, artifactKey, STREAM_IDLE_TIMEOUT_MS, type ChatSource, type ChatArtifact, type ChatPlan, type StreamStep, type QueueStatus, type DelegateStatus, type ChatInteraction, type ChatUsage } from "@/lib/chat-stream";
 import type { ChatMessageData, ChatSessionSummary } from "./types";
 
 // 用户显式选择的聊天模型：kind + value 的 JSON。显式选择优先于 Coding Plan
@@ -126,6 +127,10 @@ function toUIMessage(m: ApiChatMessage): ChatMessageData {
     artifacts: Array.isArray(m.artifacts) ? m.artifacts : undefined,
     status: m.status,
     error: m.error,
+    // 历史消息的 token 消费：tokens_used（+ app-ts 新增的输入/输出拆分）。
+    ...(typeof m.tokens_used === "number" ? { tokensUsed: m.tokens_used } : {}),
+    ...(typeof m.input_tokens === "number" ? { inputTokens: m.input_tokens } : {}),
+    ...(typeof m.output_tokens === "number" ? { outputTokens: m.output_tokens } : {}),
     timestamp: m.created_at,
   };
 }
@@ -280,6 +285,9 @@ const MessageRow = memo(function MessageRow({
         }
         status={message.status}
         error={message.error}
+        tokensUsed={message.tokensUsed}
+        inputTokens={message.inputTokens}
+        outputTokens={message.outputTokens}
         timestamp={message.timestamp}
         streamStartedAt={streamStartedAt}
         onRegenerate={
@@ -334,6 +342,9 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
   const [quotaBlock, setQuotaBlock] = useState<QuotaBlockInfo | null>(null);
   // 今日用量角标（/quota/summary）：挂载时与每轮结束后刷新
   const [quotaSummary, setQuotaSummary] = useState<QuotaSummary | null>(null);
+  // 真实 token 消费（GET /quota/usage/history?days=31）：输入栏「今日/本月」汇总与
+  // 用量统计抽屉的数据源。quota.enabled=false（只关闭限额、仍记账）时这里是唯一来源。
+  const [usageHistory, setUsageHistory] = useState<QuotaUsageHistory | null>(null);
   // 「用量统计」抽屉（历史趋势 + 模型/用途拆分，复用上面的 summary）
   const [tokenStatsOpen, setTokenStatsOpen] = useState(false);
 
@@ -351,18 +362,20 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  const refreshQuota = useCallback(async () => {
-    try {
-      setQuotaSummary(await quotaApi.getSummary());
-    } catch {
-      // 用量展示是尽力而为，失败静默
-    }
+  const refreshUsage = useCallback(async () => {
+    const [summary, history] = await Promise.allSettled([
+      quotaApi.getSummary(),
+      quotaApi.getUsageHistory(31),
+    ]);
+    if (summary.status === "fulfilled") setQuotaSummary(summary.value);
+    if (history.status === "fulfilled") setUsageHistory(history.value);
+    // 用量展示是尽力而为：失败保留上一次成功数据，不打断聊天、不弹错。
   }, []);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- best-effort usage badge fetch; setState happens after the awaited request
-    void refreshQuota();
-  }, [refreshQuota]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- best-effort usage fetch; setState happens after the awaited requests
+    void refreshUsage();
+  }, [refreshUsage]);
   const [isLoadingSessions, setIsLoadingSessions] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
@@ -1045,6 +1058,25 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
             onFrame: () => {
               noteStreamActivity();
             },
+            // 本轮真实 token 消费（后端 usage 帧，done 之前到达）：挂到本轮
+            // assistant 消息上，由消息底部「本次 N tokens」角标展示。
+            onUsage: (usage: ChatUsage) => {
+              const total =
+                usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+              updateActiveSession((s) => ({
+                ...s,
+                messages: s.messages.map((m) =>
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        tokensUsed: total,
+                        ...(usage.inputTokens !== undefined ? { inputTokens: usage.inputTokens } : {}),
+                        ...(usage.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
+                      }
+                    : m
+                ),
+              }));
+            },
             onChunk: (accumulated) => {
               latestContent = accumulated;
               scheduleFlush();
@@ -1277,7 +1309,8 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         setStreamStartedAt(null);
         abortRef.current = null;
         void backfillMessageIds(sessionId);
-        void refreshQuota();
+        // 每轮结束（成功/失败/停止）刷新消费汇总；下一轮开始前数据已就位。
+        void refreshUsage();
       }
       return { ok: !turnError, ...(turnError ? { error: turnError } : {}), hasContent: latestContent.length > 0 };
     },
@@ -1962,23 +1995,60 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
               </div>
             )}
             {(() => {
+              // 真实消费（历史账本）优先：额度门禁关闭（quota.enabled=false）时
+              // 仍然展示今日/本月消耗，但绝不显示额度百分比。
+              const days = usageHistory?.days ?? [];
+              const todayRow = days.length > 0 ? days[days.length - 1] : undefined;
+              const todayTokens = todayRow
+                ? todayRow.input_tokens + todayRow.output_tokens
+                : undefined;
+              const monthPrefix = todayRow?.day ? todayRow.day.slice(0, 7) : undefined;
+              const monthTokens =
+                monthPrefix && days.length > 0
+                  ? days
+                      .filter((d) => d.day.startsWith(monthPrefix))
+                      .reduce((sum, d) => sum + d.input_tokens + d.output_tokens, 0)
+                  : undefined;
+              const hasHistory = todayTokens !== undefined;
+              // 历史接口不可用时的回退：Coding Plan 实际 token（不受门禁影响）。
+              const codingPlan = quotaSummary?.codingPlan;
+              const fallbackToday =
+                !hasHistory && codingPlan && codingPlan.dayTokens > 0
+                  ? codingPlan.dayTokens
+                  : undefined;
+              const fallbackMonth =
+                fallbackToday !== undefined && codingPlan && codingPlan.monthTokens > 0
+                  ? codingPlan.monthTokens
+                  : undefined;
+              // 旧版额度百分比只在「额度开启 + 没有任何消费数据」时兜底；
+              // quota.enabled=false 时一律不显示，避免出现 0% 的假额度。
               const day = quotaSummary?.enabled
                 ? quotaSummary.windows?.find((w) => w.window === "day")
                 : undefined;
               const fiveHour = quotaSummary?.enabled
                 ? quotaSummary.windows?.find((w) => w.window === "five_hour")
                 : undefined;
-              if (!quotaSummary) return null;
-              // 不限量（limit<0）时不显示百分比，但保留「用量统计」入口
-              const hasWindow = Boolean(day && day.limit >= 0);
+              const showPercent = !hasHistory && fallbackToday === undefined && Boolean(day && day.limit >= 0);
               const ratio = day && day.limit > 0 ? day.used / day.limit : 0;
               return (
-                <div className="mb-1 flex items-center justify-end gap-3 px-1 text-xs text-secondary">
-                  {hasWindow && <span>今日 token 用量 {day?.usedPercent ?? 0}%</span>}
-                  {hasWindow && fiveHour && fiveHour.used > 0 && (
+                <div className="mb-1 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 px-1 text-xs text-secondary">
+                  {hasHistory && (
+                    <span className="tabular-nums">
+                      今日 {formatTokenCount(todayTokens ?? 0)} tokens
+                      {monthTokens !== undefined ? " · 本月 " + formatTokenCount(monthTokens) : ""}
+                    </span>
+                  )}
+                  {fallbackToday !== undefined && (
+                    <span className="tabular-nums">
+                      今日 {formatTokenCount(fallbackToday)} tokens
+                      {fallbackMonth !== undefined ? " · 本月 " + formatTokenCount(fallbackMonth) : ""}
+                    </span>
+                  )}
+                  {showPercent && <span>今日 token 用量 {day?.usedPercent ?? 0}%</span>}
+                  {showPercent && fiveHour && fiveHour.used > 0 && (
                     <span>5 小时窗口 {fiveHour.usedPercent ?? 0}%</span>
                   )}
-                  {hasWindow && ratio >= 0.8 ? <span>· 额度即将用完</span> : null}
+                  {showPercent && ratio >= 0.8 ? <span>· 额度即将用完</span> : null}
                   <button
                     type="button"
                     onClick={() => setTokenStatsOpen(true)}

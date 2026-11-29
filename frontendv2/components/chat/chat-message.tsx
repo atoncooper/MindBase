@@ -23,6 +23,7 @@ import { domainOf, isInternalSource, sourceHref } from "./tool-step-card";
 import { InteractiveArtifact } from "./artifacts/interactive-artifact";
 import { FileArtifactCard } from "./artifacts/file-artifact-card";
 import { isChartSpec, isComparisonSpec, isDiagramSpec, isPlotSpec, isThreeSpec } from "@/lib/artifacts/interactive-spec";
+import { formatTokenCount, formatTokenSplit } from "@/lib/format-tokens";
 import { isFileArtifactData, legacyFileArtifactData } from "@/lib/artifacts/file-spec";
 import { useElapsedSeconds } from "./streaming-elapsed";
 
@@ -53,6 +54,11 @@ interface ChatMessageProps {
   onImageOpen?: (src: string) => void;
   status?: "pending" | "completed" | "failed";
   error?: string;
+  // 本轮 token 消耗（后端 usage 帧 / 历史 tokens_used）：助手消息底部的
+  // 「本次 N tokens」角标；input/output 有值时作为拆分出现在 tooltip 中。
+  tokensUsed?: number;
+  inputTokens?: number;
+  outputTokens?: number;
   timestamp?: string;
   // Wall-clock start of this turn's stream (Date.now() recorded by chat-view at
   // send). Falls back to the ISO `timestamp` (message createdAt), then to the
@@ -380,6 +386,9 @@ function ChatMessage({
   onImageOpen,
   status = "completed",
   error,
+  tokensUsed,
+  inputTokens,
+  outputTokens,
   timestamp,
   streamStartedAt,
   onRegenerate,
@@ -407,6 +416,18 @@ function ChatMessage({
     () => safeReasoningSteps[safeReasoningSteps.length - 1],
     [safeReasoningSteps]
   );
+
+  // 本轮 token 消耗：历史 tokens_used 优先；只有拆分时用输入+输出兜底。
+  const tokenTotal =
+    tokensUsed !== undefined
+      ? tokensUsed
+      : inputTokens !== undefined || outputTokens !== undefined
+        ? (inputTokens ?? 0) + (outputTokens ?? 0)
+        : undefined;
+  const tokenSplit = formatTokenSplit(inputTokens, outputTokens);
+  const tokenTooltip = tokenSplit
+    ? "本轮 token 消耗 · " + tokenSplit
+    : "本轮 token 消耗（输入 + 输出）";
 
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<"up" | "down" | null>(null);
@@ -583,6 +604,19 @@ function ChatMessage({
             </div>
           )}
         </div>
+
+        {/* Per-turn token badge: always visible (not hover-gated) so every
+            assistant turn shows what it consumed; tooltip carries the split. */}
+        {tokenTotal !== undefined && tokenTotal > 0 && (
+          <div className="mt-1.5">
+            <span
+              className="inline-flex items-center rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[11px] tabular-nums text-tertiary"
+              title={tokenTooltip}
+            >
+              本次 {formatTokenCount(tokenTotal)} tokens
+            </span>
+          </div>
+        )}
 
         {/* Structured interaction (ask_user): confirm card / option chips / form */}
         {interaction && onInteractionAnswer && (

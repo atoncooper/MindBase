@@ -6,7 +6,7 @@
  * 结构：账户元信息内联在页面头部（UID / 注册时间 / 地区 / 语言 / 状态），
  * 正文为登录与安全清单 + 会员/用量双卡 → 快捷操作。不重复展示头像与昵称。
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
     AlertCircle,
     CalendarDays,
@@ -27,13 +27,16 @@ import {
     Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type {
-    PayMembership,
-    PayTierInfo,
-    ProfileData,
-    QuotaSummary,
-    SecurityOverview,
+import {
+    quotaApi,
+    type PayMembership,
+    type PayTierInfo,
+    type ProfileData,
+    type QuotaSummary,
+    type QuotaUsageHistory,
+    type SecurityOverview,
 } from "@/lib/api";
+import { formatTokenCount } from "@/lib/format-tokens";
 import { TokenStatsSidebar } from "@/components/quota/token-stats-sidebar";
 import type { SectionKey } from "./account-config";
 import {
@@ -465,6 +468,36 @@ function QuotaCard({
     const day = quota?.windows?.find((w) => w.window === "day");
     const percent = day?.usedPercent ?? 0;
     const unlimited = day ? day.limit < 0 : false;
+    // 额度门禁关闭（quota.enabled=false）时展示真实消费：今日/本月 token 来自
+    // 用量账本历史（/quota/usage/history?days=31），失败时保留空态而不显示假数字。
+    const quotaDisabled = quota !== null && !quota.enabled;
+    const [usageHistory, setUsageHistory] = useState<QuotaUsageHistory | null>(null);
+    useEffect(() => {
+        if (!quotaDisabled) return;
+        let cancelled = false;
+        quotaApi
+            .getUsageHistory(31)
+            .then((res) => {
+                if (!cancelled) setUsageHistory(res);
+            })
+            .catch(() => {
+                /* 消费展示尽力而为：失败保持空态，不弹错 */
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [quotaDisabled]);
+    const historyDays = usageHistory?.days ?? [];
+    const todayRow = historyDays.length > 0 ? historyDays[historyDays.length - 1] : undefined;
+    const todayTokens = todayRow ? todayRow.input_tokens + todayRow.output_tokens : undefined;
+    const monthPrefix = todayRow?.day ? todayRow.day.slice(0, 7) : undefined;
+    const monthTokens =
+        monthPrefix !== undefined
+            ? historyDays
+                  .filter((d) => d.day.startsWith(monthPrefix))
+                  .reduce((sum, d) => sum + d.input_tokens + d.output_tokens, 0)
+            : undefined;
+    const topModels = (usageHistory?.models ?? []).slice(0, 2);
     const remaining = day?.remainingPercent ?? Math.max(0, 100 - percent);
     const tone = percent >= 100 ? "danger" : percent >= 80 ? "warning" : "info";
 
@@ -498,8 +531,52 @@ function QuotaCard({
                         用量数据暂时不可用，稍后可在「用量与额度」中重试。
                     </div>
                 ) : !quota.enabled ? (
-                    <div className="rounded-lg bg-[#f8f9fa] px-3 py-3 text-[12px] leading-relaxed text-secondary">
-                        用量统计未启用，当前不限量。
+                    <div className="space-y-3">
+                        <p className="text-[12px] leading-relaxed text-secondary">
+                            当前未启用额度限制（quota.enabled=false）；token 消费照常统计。
+                        </p>
+                        {todayTokens !== undefined ? (
+                            <>
+                                <div className="flex items-end justify-between gap-3">
+                                    <div>
+                                        <div className="text-[11px] text-tertiary">今日消耗</div>
+                                        <div className="mt-1 text-[24px] font-normal leading-none tabular-nums text-foreground">
+                                            {formatTokenCount(todayTokens)}
+                                        </div>
+                                    </div>
+                                    <div className="text-right">
+                                        <div className="text-[11px] text-tertiary">本月消耗</div>
+                                        <div className="mt-1 text-[16px] font-normal leading-none tabular-nums text-foreground">
+                                            {formatTokenCount(monthTokens ?? 0)}
+                                        </div>
+                                    </div>
+                                </div>
+                                {topModels.length > 0 && (
+                                    <div className="border-t border-border-subtle pt-3">
+                                        <div className="text-[11px] text-tertiary">主要模型（近 31 天）</div>
+                                        <ul className="mt-1 space-y-1">
+                                            {topModels.map((model) => (
+                                                <li
+                                                    key={model.model}
+                                                    className="flex items-center justify-between gap-2 text-[12px]"
+                                                >
+                                                    <span className="min-w-0 truncate text-secondary" title={model.model}>
+                                                        {model.model}
+                                                    </span>
+                                                    <span className="shrink-0 tabular-nums text-tertiary">
+                                                        {formatTokenCount(model.tokens)}
+                                                    </span>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+                            </>
+                        ) : (
+                            <div className="rounded-lg bg-[#f8f9fa] px-3 py-3 text-[12px] leading-relaxed text-secondary">
+                                近 31 天还没有 token 消耗记录（或用量历史暂不可用）。
+                            </div>
+                        )}
                     </div>
                 ) : (
                     <>

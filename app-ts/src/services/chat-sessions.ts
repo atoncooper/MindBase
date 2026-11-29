@@ -59,6 +59,9 @@ export interface WireMessage {
   /** attached images: presigned MinIO URLs (durable) or legacy inline data URLs */
   images?: string[];
   tokens_used?: number;
+  /** input/output split of tokens_used (provider usage); additive — older clients ignore */
+  input_tokens?: number;
+  output_tokens?: number;
   error?: string;
   created_at: string | null;
 }
@@ -252,7 +255,21 @@ function toWireMessage(m: ChatMessage, sessionId: string): WireMessage {
   };
   if (m.sources && m.sources.length > 0) wire.sources = m.sources.slice(0, 5);
   if (m.artifacts && m.artifacts.length > 0) wire.artifacts = m.artifacts;
-  if (m.usage?.totalTokens !== undefined) wire.tokens_used = m.usage.totalTokens;
+  if (m.usage) {
+    const { inputTokens, outputTokens, totalTokens } = m.usage;
+    // totalTokens is the authoritative sum when present; otherwise derive it
+    // from the split so a provider that only reports input/output still gets a
+    // non-zero tokens_used (the legacy contract field).
+    const total =
+      totalTokens !== undefined && totalTokens > 0
+        ? totalTokens
+        : inputTokens !== undefined || outputTokens !== undefined
+          ? (inputTokens ?? 0) + (outputTokens ?? 0)
+          : undefined;
+    if (total !== undefined) wire.tokens_used = total;
+    if (inputTokens !== undefined) wire.input_tokens = inputTokens;
+    if (outputTokens !== undefined) wire.output_tokens = outputTokens;
+  }
   if (m.error) wire.error = m.error;
   return wire;
 }

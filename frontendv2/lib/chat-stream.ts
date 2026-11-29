@@ -108,6 +108,15 @@ export interface QueueStatus {
   waitedMs: number;
 }
 
+// Per-turn token usage carried by the app-ts `usage` SSE frame (provider
+// actual usage; emitted right before `done`). The chat view renders it as the
+// assistant message's "本次 N tokens" badge.
+export interface ChatUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+}
+
 // Sub-agent delegation bracket (app-ts `delegate` SSE frame): status start/done,
 // `active` = how many sub-agents are currently running, `index` = 1-based ordinal.
 export interface DelegateStatus {
@@ -322,9 +331,41 @@ export interface StreamCallbacks {
   // Task plan snapshot (`plan` SSE frame): the plan tool advances it at each
   // mutating step boundary, so the panel updates live while the turn streams.
   onPlan?: (plan: ChatPlan) => void;
+  // Per-turn token usage (`usage` SSE frame, emitted right before `done`).
+  // Called once per turn with normalized input/output/total token counts.
+  onUsage?: (usage: ChatUsage) => void;
   // Fired for every parsed SSE frame before dispatch. Used by the chat view's
   // idle watchdog (a stream that goes silent while no tool runs must error out).
   onFrame?: (frame: { type?: string }) => void;
+}
+
+/**
+ * Normalize the `usage` frame payload. Providers occasionally report only the
+ * input/output split, so tokens_used/total falls back to their sum. Returns null
+ * for an empty/garbage payload (no badge rather than a fake 0).
+ */
+function usageFromFrame(raw: unknown): ChatUsage | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const payload = raw as Record<string, unknown>;
+  const num = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? Math.round(value)
+      : undefined;
+  const inputTokens = num(payload.inputTokens);
+  const outputTokens = num(payload.outputTokens);
+  const reportedTotal = num(payload.totalTokens);
+  const splitTotal =
+    inputTokens !== undefined || outputTokens !== undefined
+      ? (inputTokens ?? 0) + (outputTokens ?? 0)
+      : undefined;
+  const totalTokens =
+    reportedTotal !== undefined && reportedTotal > 0 ? reportedTotal : splitTotal;
+  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) return null;
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+  };
 }
 
 /**
@@ -434,6 +475,9 @@ export async function streamChat(
           } else if (data.type === "plan") {
             const plan = planFromFrame(data);
             if (plan) callbacks.onPlan?.(plan);
+          } else if (data.type === "usage") {
+            const usage = usageFromFrame(data.usage);
+            if (usage) callbacks.onUsage?.(usage);
           } else if (data.type === "error") {
             errored = true;
             callbacks.onError?.(data.message || data.error || "请求失败", {

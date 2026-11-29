@@ -7,9 +7,11 @@
  * 三层窗口：滚动 5 小时 + 自然日 + 自然月；不同模型按单价折算抵扣倍率。
  */
 import { useCallback, useEffect, useState } from "react";
-import { BarChart3, CalendarDays, Clock3, Coins, Gauge, Info, RefreshCw, ShieldAlert, Sparkles, TrendingUp } from "lucide-react";
+import { BarChart3, CalendarDays, ChartLine, Clock3, Coins, Gauge, Info, RefreshCw, ShieldAlert, Sparkles, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { quotaApi, type QuotaKindSummary, type QuotaModelRate, type QuotaSummary, type QuotaWindow, type QuotaWindowState } from "@/lib/api";
+import { quotaApi, type QuotaKindSummary, type QuotaModelRate, type QuotaSummary, type QuotaUsageHistory, type QuotaUsageHistoryDay, type QuotaWindow, type QuotaWindowState } from "@/lib/api";
+import { formatTokenCount } from "@/lib/format-tokens";
+import { TokenStatsSidebar } from "@/components/quota/token-stats-sidebar";
 
 const C = {
   blue: "#0b57d0",
@@ -186,19 +188,33 @@ function ModelRow({ model }: { model: QuotaModelRate }) {
 
 export function QuotaView() {
   const [summary, setSummary] = useState<QuotaSummary | null>(null);
+  const [history, setHistory] = useState<QuotaUsageHistory | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  // 用量统计抽屉：额度关闭时页面也提供显式入口（消费数据仍可看）。
+  const [tokenStatsOpen, setTokenStatsOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
-    try {
-      setSummary(await quotaApi.getSummary());
+    // 消费历史与额度摘要并行拉取：history 是 quota.enabled=false 时的唯一真实消费来源。
+    const [summaryResult, historyResult] = await Promise.allSettled([
+      quotaApi.getSummary(),
+      quotaApi.getUsageHistory(31),
+    ]);
+    if (summaryResult.status === "fulfilled") {
+      setSummary(summaryResult.value);
       setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "加载失败");
-    } finally {
-      setLoading(false);
+    } else {
+      setError(summaryResult.reason instanceof Error ? summaryResult.reason.message : "加载失败");
     }
+    if (historyResult.status === "fulfilled") {
+      setHistory(historyResult.value);
+      setHistoryError(null);
+    } else {
+      setHistoryError(historyResult.reason instanceof Error ? historyResult.reason.message : "用量历史加载失败");
+    }
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -223,6 +239,23 @@ export function QuotaView() {
         : summary?.tier === "svip" ? "promax"
           : null;
   const nextPlan = (summary?.planCatalog ?? []).find((p) => p.tier === nextTier);
+
+  // 真实 token 消费（history 账本）：今日 = 序列最后一天；本月 = 同一自然月求和。
+  // 这些数字与额度门禁无关（quota.enabled=false 也照常展示）。
+  const historyDays = (history?.days ?? []).slice(-31);
+  const todayRow = historyDays.length > 0 ? historyDays[historyDays.length - 1] : undefined;
+  const todayTokens = todayRow ? todayRow.input_tokens + todayRow.output_tokens : undefined;
+  const monthPrefix = todayRow?.day ? todayRow.day.slice(0, 7) : undefined;
+  const monthTokens =
+    monthPrefix !== undefined
+      ? historyDays
+          .filter((d) => d.day.startsWith(monthPrefix))
+          .reduce((sum, d) => sum + d.input_tokens + d.output_tokens, 0)
+      : undefined;
+  const rangeTokens = history?.totals
+    ? history.totals.input_tokens + history.totals.output_tokens
+    : undefined;
+  const topModels = (history?.models ?? []).slice(0, 3);
 
   return (
     <div
@@ -260,11 +293,100 @@ export function QuotaView() {
       )}
 
       {summary && !summary.enabled && (
-        <Card className="mt-5">
-          <p className="text-sm" style={{ color: C.text2 }}>
-            用量统计未启用（quota.enabled=false），当前不限量。
-          </p>
-        </Card>
+        <>
+          <Card className="mt-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-sm font-medium" style={{ color: C.text }}>当前未启用额度限制</p>
+                <p className="mt-1 text-xs leading-relaxed" style={{ color: C.text2 }}>
+                  quota.enabled=false 只关闭限额与门禁；token 消费照常记账，以下为真实消耗。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTokenStatsOpen(true)}
+                className="inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[12px] transition-colors hover:bg-[#f1f3f4]"
+                style={{ borderColor: C.border, color: C.blue }}
+              >
+                <ChartLine className="h-3.5 w-3.5" aria-hidden="true" />
+                用量统计
+              </button>
+            </div>
+            {todayTokens !== undefined ? (
+              <div className="mt-5 grid gap-5 sm:grid-cols-3">
+                <ConsumptionStat
+                  label="今日消耗"
+                  value={formatTokenCount(todayTokens)}
+                  hint={
+                    todayRow
+                      ? "输入 " + formatTokenCount(todayRow.input_tokens) + " · 输出 " + formatTokenCount(todayRow.output_tokens)
+                      : undefined
+                  }
+                />
+                <ConsumptionStat
+                  label="本月消耗"
+                  value={formatTokenCount(monthTokens ?? 0)}
+                  hint="自然月累计（Asia/Shanghai）"
+                />
+                <ConsumptionStat
+                  label="近 31 天"
+                  value={formatTokenCount(rangeTokens ?? 0)}
+                  hint={
+                    history?.totals
+                      ? "输入 " +
+                        formatTokenCount(history.totals.input_tokens) +
+                        " · 输出 " +
+                        formatTokenCount(history.totals.output_tokens) +
+                        " · " +
+                        history.totals.calls +
+                        " 次调用"
+                      : undefined
+                  }
+                />
+              </div>
+            ) : (
+              <p className="mt-4 text-xs leading-relaxed" style={{ color: C.text2 }}>
+                {historyError ? "用量历史暂不可用：" + historyError : "近 31 天还没有 token 消耗记录。"}
+              </p>
+            )}
+          </Card>
+
+          {historyDays.length > 0 && (
+            <Card className="mt-4">
+              <CardTitle
+                icon={<BarChart3 className="h-5 w-5" />}
+                title="近 31 天 token 消耗"
+                right={<span className="text-[11px]" style={{ color: C.text2 }}>按自然日（Asia/Shanghai）</span>}
+              />
+              <DailyTokenChart days={historyDays} />
+              <p className="mt-2 text-[11px] leading-relaxed" style={{ color: C.text2 }}>
+                每日输入 + 输出合计；柱高按区间峰值等比。悬停查看当日明细。
+              </p>
+            </Card>
+          )}
+
+          {topModels.length > 0 && (
+            <Card className="mt-4">
+              <CardTitle icon={<Coins className="h-5 w-5" />} title="模型消耗（近 31 天）" />
+              <div className="mt-3">
+                {topModels.map((model) => (
+                  <div
+                    key={model.model}
+                    className="grid grid-cols-[1fr_auto] items-center gap-3 border-t py-2.5 first:border-t-0"
+                    style={{ borderColor: C.line }}
+                  >
+                    <span className="min-w-0 truncate font-mono text-[11px]" style={{ color: C.text }} title={model.model}>
+                      {model.model}
+                    </span>
+                    <span className="text-[12px] tabular-nums" style={{ color: C.text2 }}>
+                      {formatTokenCount(model.tokens)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+        </>
       )}
 
       {summary && summary.enabled && summary.tierSource === "fallback" && (
@@ -429,6 +551,110 @@ export function QuotaView() {
           </p>
         </>
       )}
+
+      <TokenStatsSidebar
+        open={tokenStatsOpen}
+        onClose={() => setTokenStatsOpen(false)}
+        summary={summary}
+      />
     </div>
+  );
+}
+
+/** 消费概览的一格（额度关闭时的今日 / 本月 / 近 31 天）。 */
+function ConsumptionStat({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <div>
+      <div className="text-xs" style={{ color: C.text2 }}>{label}</div>
+      <div className="mt-1 text-2xl font-normal tabular-nums" style={{ color: C.text }}>{value}</div>
+      {hint && <div className="mt-1 text-[11px] leading-relaxed" style={{ color: C.text2 }}>{hint}</div>}
+    </div>
+  );
+}
+
+/**
+ * 近 N 天 token 消耗柱状图（手写 SVG，无图表依赖）。每根柱 = 当日输入 + 输出，
+ * 悬停原生 tooltip 查看输入/输出拆分；额度关闭（quota.enabled=false）时作为
+ * /quota 页的消费趋势。
+ */
+function DailyTokenChart({ days }: { days: QuotaUsageHistoryDay[] }) {
+  const width = 720;
+  const height = 220;
+  const left = 46;
+  const right = 12;
+  const top = 16;
+  const bottom = 26;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const values = days.map((day) => day.input_tokens + day.output_tokens);
+  const rawMax = Math.max(1, ...values);
+  const exp = 10 ** Math.floor(Math.log10(rawMax));
+  const norm = rawMax / exp;
+  const step = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
+  const maxValue = step * exp;
+  const slot = plotWidth / Math.max(1, days.length);
+  const barWidth = Math.max(2, slot * 0.62);
+  const yFor = (value: number) => top + plotHeight - (value / maxValue) * plotHeight;
+  const ticks = [0, maxValue / 2, maxValue];
+  const labelIndexes = [...new Set([0, Math.floor((days.length - 1) / 2), days.length - 1])];
+
+  return (
+    <svg viewBox={"0 0 " + width + " " + height} className="mt-3 w-full" role="img" aria-label="token 消耗趋势柱状图">
+      {ticks.map((tick) => (
+        <g key={tick}>
+          <line
+            x1={left}
+            x2={width - right}
+            y1={yFor(tick)}
+            y2={yFor(tick)}
+            stroke={C.line}
+            strokeDasharray={tick === 0 ? undefined : "3 3"}
+          />
+          <text x={left - 6} y={yFor(tick) + 3} textAnchor="end" fontSize="9" fill={C.text2}>
+            {formatTokenCount(tick)}
+          </text>
+        </g>
+      ))}
+      {days.map((day, index) => {
+        const total = values[index] ?? 0;
+        const barHeight = total > 0 ? Math.max(2, (total / maxValue) * plotHeight) : 0;
+        const x = left + index * slot + (slot - barWidth) / 2;
+        return (
+          <rect
+            key={day.day}
+            x={x}
+            y={top + plotHeight - barHeight}
+            width={barWidth}
+            height={barHeight}
+            rx={1.5}
+            fill={C.blue}
+            opacity={index === days.length - 1 ? 1 : 0.55}
+          >
+            <title>
+              {day.day +
+                " · " +
+                formatTokenCount(total) +
+                " tokens（输入 " +
+                formatTokenCount(day.input_tokens) +
+                " · 输出 " +
+                formatTokenCount(day.output_tokens) +
+                "）"}
+            </title>
+          </rect>
+        );
+      })}
+      {labelIndexes.map((index) => (
+        <text
+          key={index}
+          x={left + index * slot + slot / 2}
+          y={height - 8}
+          textAnchor={index === 0 ? "start" : index === days.length - 1 ? "end" : "middle"}
+          fontSize="9"
+          fill={C.text2}
+        >
+          {days[index]?.day?.slice(5) ?? ""}
+        </text>
+      ))}
+    </svg>
   );
 }

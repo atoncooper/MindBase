@@ -62,6 +62,11 @@ export interface ChatMessageData {
   // only — never persisted, so a history reload loses it (same as reasoning).
   plan?: ChatPlan;
   status: MessageStatus;
+  // 本轮消耗 token（实时 `usage` 帧 / 历史 tokens_used）：助手消息底部显示
+  // 「本次 N tokens」角标；input/output 是拆分，老消息缺省。
+  tokensUsed?: number;
+  inputTokens?: number;
+  outputTokens?: number;
   // 多模态：用户消息附带的图片（data URL，仅本地实时态；历史重载后不含）
   images?: string[];
   error?: string;

@@ -102,7 +102,9 @@ function windowOf(summary: QuotaSummary | null | undefined, target: "five_hour" 
   return summary?.windows?.find((w) => w.window === target);
 }
 
-function percentText(state: QuotaWindowState | undefined): string {
+function percentText(state: QuotaWindowState | undefined, enforced = true): string {
+  // 额度门禁关闭时窗口百分比无意义：只统计消费，不展示 0% 的假额度。
+  if (!enforced) return "不限";
   if (!state) return "—";
   if (state.limit < 0) return "不限";
   return `${state.usedPercent ?? 0}%`;
@@ -115,7 +117,8 @@ function percentTone(value: number | undefined): string {
   return "text-foreground";
 }
 
-function windowHint(state: QuotaWindowState | undefined): string {
+function windowHint(state: QuotaWindowState | undefined, enforced = true): string {
+  if (!enforced) return "额度限制未启用，仅统计消费";
   if (!state) return "摘要不可用";
   if (state.limit < 0) return "当前不限量";
   return `${formatTokens(state.used)} / ${formatTokens(state.limit)} token`;
@@ -217,6 +220,9 @@ export function TokenStatsSidebar({ open, onClose, summary }: TokenStatsSidebarP
   const dayWindow = windowOf(summary, "day");
   const monthWindow = windowOf(summary, "month");
   const codingPlan = summary?.codingPlan;
+  // summary.enabled=false 只代表「不限额」，历史消费照常展示；窗口百分比一律按
+  // 不限量处理（见 percentText/windowHint 的 enforced 参数）。
+  const quotaEnforced = summary?.enabled !== false;
   const todayCost = today ? today.cost_micro_yuan : (summary?.cost.microYuan ?? 0);
   const totalTokens = totals ? totals.input_tokens + totals.output_tokens : 0;
 
@@ -279,6 +285,12 @@ export function TokenStatsSidebar({ open, onClose, summary }: TokenStatsSidebarP
                 </div>
               )}
 
+              {summary && !summary.enabled && (
+                <div className="rounded-xl border border-border-subtle bg-background px-3 py-2.5 text-[12px] leading-relaxed text-secondary">
+                  额度限制未启用（quota.enabled=false）：当前不限量，以下为真实 token 消费统计。
+                </div>
+              )}
+
               {summaryOnly && (
                 <div className="rounded-xl border border-border-subtle bg-background px-3 py-2.5 text-[12px] leading-relaxed text-secondary">
                   历史用量暂不可用（后端未部署该接口）。以下展示当前额度与今日汇总。
@@ -302,21 +314,21 @@ export function TokenStatsSidebar({ open, onClose, summary }: TokenStatsSidebarP
                 />
                 <StatCard
                   label="5 小时窗口"
-                  value={percentText(fiveHour)}
-                  hint={windowHint(fiveHour)}
-                  tone={percentTone(fiveHour?.usedPercent ?? undefined)}
+                  value={percentText(fiveHour, quotaEnforced)}
+                  hint={windowHint(fiveHour, quotaEnforced)}
+                  tone={quotaEnforced ? percentTone(fiveHour?.usedPercent ?? undefined) : "text-foreground"}
                 />
                 <StatCard
                   label="今日额度"
-                  value={percentText(dayWindow)}
-                  hint={windowHint(dayWindow)}
-                  tone={percentTone(dayWindow?.usedPercent ?? undefined)}
+                  value={percentText(dayWindow, quotaEnforced)}
+                  hint={windowHint(dayWindow, quotaEnforced)}
+                  tone={quotaEnforced ? percentTone(dayWindow?.usedPercent ?? undefined) : "text-foreground"}
                 />
                 <StatCard
                   label="本月额度"
-                  value={percentText(monthWindow)}
-                  hint={windowHint(monthWindow)}
-                  tone={percentTone(monthWindow?.usedPercent ?? undefined)}
+                  value={percentText(monthWindow, quotaEnforced)}
+                  hint={windowHint(monthWindow, quotaEnforced)}
+                  tone={quotaEnforced ? percentTone(monthWindow?.usedPercent ?? undefined) : "text-foreground"}
                 />
                 <StatCard
                   label="Coding Plan"

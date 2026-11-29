@@ -419,8 +419,11 @@ export class ChatService {
           await this.messages.resetContent(assistantMsg.id);
           yield frame;
         } else if (frame.type === "usage") {
-          usage = frame.usage; // internal frame: consumed here, never forwarded
-          continue;
+          // Still captured here for persistence + quota/ledger accounting, but the
+          // frame is no longer swallowed: it is forwarded to the client as an
+          // additive SSE frame (`usage`) right before `done` so the UI can show
+          // this turn's real token consumption live.
+          usage = frame.usage;
         }
         yield frame;
       }

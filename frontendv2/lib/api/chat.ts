@@ -46,7 +46,11 @@ export interface ChatMessage {
     // Binary outputs (e.g. run_code images) persisted with the message;
     // url is a freshly presigned link refreshed by the history endpoint.
     artifacts?: ChatArtifact[];
+    /** 本轮消耗 token 总数（provider usage；历史消息可选） */
     tokens_used?: number;
+    /** tokens_used 的输入/输出拆分（app-ts 新增字段，老消息/老后端缺省） */
+    input_tokens?: number;
+    output_tokens?: number;
     model?: string;
     latency_ms?: number;
     error?: string;
