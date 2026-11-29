@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { Markdown } from "@/components/markdown";
 import type { NoteDetail } from "@/lib/api/notes";
-import { notesApi } from "@/lib/api/notes";
+import { notesApi, parseNoteTime } from "@/lib/api/notes";
 import { cn } from "@/lib/utils";
 import { saveDraft, getDraft, clearDraft } from "./draft-store";
 import type { BlockNoteHandle, OutlineItem } from "./blocknote-editor";
@@ -121,7 +121,7 @@ export function NoteEditor({ note, onChanged, onDelete, onShare, onBack }: NoteE
                 await clearDraft(note.uuid);
                 return;
             }
-            const noteTs = new Date(note.updatedAt).getTime();
+            const noteTs = parseNoteTime(note.updatedAt).getTime();
             if (Number.isFinite(noteTs) && draft.savedAt > noteTs) {
                 setDraftPrompt(true);
             }
@@ -321,7 +321,7 @@ export function NoteEditor({ note, onChanged, onDelete, onShare, onBack }: NoteE
                         />
                         <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-secondary">
                             <span>
-                                {new Date(note.updatedAt).toLocaleDateString("zh-CN", {
+                                {parseNoteTime(note.updatedAt).toLocaleDateString("zh-CN", {
                                     year: "numeric",
                                     month: "long",
                                     day: "numeric",

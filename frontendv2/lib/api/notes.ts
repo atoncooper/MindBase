@@ -5,6 +5,19 @@ import { request, requestCamel, getAuthHeaders, API_BASE_URL, snakeToCamel } fro
 import { API_PREFIX } from "./prefix";
 import { sanitizeError } from "@/lib/error-utils";
 
+/**
+ * Note API timestamps are Python-compatible naive UTC strings
+ * (e.g. "2026-11-29T12:18:42", no Z). JavaScript would otherwise parse them as
+ * local time in Asia/Shanghai and show an 8-hour offset. Attach Z unless the
+ * payload already carries an explicit timezone.
+ */
+export function parseNoteTime(value: string | null | undefined): Date {
+    const text = (value ?? "").trim();
+    if (!text) return new Date(Number.NaN);
+    if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(text)) return new Date(text);
+    return new Date(text + "Z");
+}
+
 export interface NoteMeta {
     uuid: string;
     title: string;
