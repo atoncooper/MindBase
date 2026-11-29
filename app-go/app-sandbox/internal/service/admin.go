@@ -6,6 +6,7 @@ import (
 	"app-sandbox/internal/config"
 	"app-sandbox/internal/model"
 	"app-sandbox/internal/repo"
+	"app-sandbox/internal/runtime"
 )
 
 // Admin API results are domain data. The wire structs live in internal/dto,
@@ -53,6 +54,41 @@ type AuditAdminPage struct {
 	PageSize int
 }
 
+// ConsoleTarget is one connectable sandbox of the admin ops terminal: an
+// active lease plus the runtime sandbox id commands execute in.
+type ConsoleTarget struct {
+	LeaseID    string
+	UID        int64
+	ProjectID  string
+	Purpose    string
+	State      string
+	RuntimeID  string
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+	LastUsedAt time.Time
+}
+
+// ConsoleExecResult is one shell command executed in a live lease. Output is
+// capped to 64 KiB per stream; Truncated reports that a stream was cut.
+type ConsoleExecResult struct {
+	LeaseID   string
+	RuntimeID string
+	Command   string
+	// Cwd is the directory the command ran in; the console sends its virtual
+	// cwd and gets the resulting PWD back so a cd persists across commands.
+	Cwd      string
+	Stdout   string
+	Stderr   string
+	ExitCode int
+	// Incomplete is true when execd ended the stream before reporting
+	// execution_complete (observed on non-zero exits): output/exit are then
+	// approximate, so the terminal renders a warning instead of a 502.
+	Incomplete bool
+	TimedOut   bool
+	DurationMS int64
+	Truncated  bool
+}
+
 // QuotaAdminSnapshot is one uid's usage for a day plus the resolved tier limits.
 type QuotaAdminSnapshot struct {
 	UID           int64
@@ -84,7 +120,9 @@ type AdminDeps struct {
 	ArtifactStore ArtifactStore
 	// Packages powers the package-layer admin API (nil = packages disabled).
 	Packages *PackageService
-	Now      func() time.Time
+	// Runtime backs the admin ops terminal (nil = terminal unavailable, 502).
+	Runtime runtime.Runtime
+	Now     func() time.Time
 }
 
 // StorageOverview is GET /internal/admin/storage/overview.
@@ -139,6 +177,7 @@ type AdminService struct {
 	lifecycle  *ArtifactLifecycle
 	store      ArtifactStore
 	packages   *PackageService
+	rt         runtime.Runtime
 	now        func() time.Time
 }
 
@@ -164,6 +203,7 @@ func NewAdminService(d AdminDeps) *AdminService {
 		lifecycle:  d.Lifecycle,
 		store:      d.ArtifactStore,
 		packages:   d.Packages,
+		rt:         d.Runtime,
 		now:        now,
 	}
 }

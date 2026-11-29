@@ -112,16 +112,19 @@ type PayMembershipEventPage struct {
 // id is the CRUD handle (PUT/DELETE /api/pay/products/:id); code is immutable
 // after creation because pay_order keeps the sku_code snapshot.
 type PayProductItem struct {
-	ID           int64  `json:"id"`
-	Code         string `json:"code"`
-	Title        string `json:"title"`
-	DurationDays int    `json:"durationDays"`
-	PriceCents   int64  `json:"priceCents"`
-	Tier         string `json:"tier"`
-	Status       string `json:"status"`
-	Sort         int    `json:"sort"`
-	CreatedAt    string `json:"createdAt"`
-	UpdatedAt    string `json:"updatedAt"`
+	ID           int64    `json:"id"`
+	Code         string   `json:"code"`
+	Title        string   `json:"title"`
+	Description  string   `json:"description"`
+	Highlights   []string `json:"highlights"`
+	Badge        string   `json:"badge"`
+	DurationDays int      `json:"durationDays"`
+	PriceCents   int64    `json:"priceCents"`
+	Tier         string   `json:"tier"`
+	Status       string   `json:"status"`
+	Sort         int      `json:"sort"`
+	CreatedAt    string   `json:"createdAt"`
+	UpdatedAt    string   `json:"updatedAt"`
 }
 
 // PayProductList is the GET /api/pay/products body.
@@ -133,13 +136,19 @@ type PayProductList struct {
 // /api/pay/products/:id body: PUT is a full replacement except that code must
 // equal the existing code). priceCents is integer cents, never floats.
 type PayProductWriteRequest struct {
-	Code         string `json:"code"`
-	Title        string `json:"title"`
-	DurationDays int    `json:"durationDays"`
-	PriceCents   int64  `json:"priceCents"`
-	Tier         string `json:"tier"`
-	Status       string `json:"status"`
-	Sort         int    `json:"sort"`
+	Code  string `json:"code"`
+	Title string `json:"title"`
+	// Product introduction (DB-authoritative). Empty description/badge clear the
+	// column; an omitted/empty highlights array clears it to [] — PUT is a full
+	// replacement so clearing must be expressible.
+	Description  string   `json:"description"`
+	Highlights   []string `json:"highlights"`
+	Badge        string   `json:"badge"`
+	DurationDays int      `json:"durationDays"`
+	PriceCents   int64    `json:"priceCents"`
+	Tier         string   `json:"tier"`
+	Status       string   `json:"status"`
+	Sort         int      `json:"sort"`
 }
 
 // PayProductDetail is the POST / PUT success body.

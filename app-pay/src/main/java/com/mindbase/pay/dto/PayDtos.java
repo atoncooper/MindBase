@@ -1,5 +1,7 @@
 package com.mindbase.pay.dto;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mindbase.pay.model.PayMembership;
 import com.mindbase.pay.model.PayOrder;
 import com.mindbase.pay.model.PayProduct;
@@ -26,12 +28,48 @@ public final class PayDtos {
     private PayDtos() {
     }
 
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /**
+     * Highlights are persisted as a JSON array of strings (owned/validated by the
+     * app-admin write path). Parsing here is deliberately defensive: legacy rows,
+     * hand-edited data or a stale Redis cache entry must never break the public
+     * product list, so anything that is not a JSON array of plain strings
+     * degrades to an empty list (no coercion, e.g. [1,2] -> []).
+     */
+    private static List<String> parseHighlights(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        try {
+            JsonNode node = JSON.readTree(raw);
+            if (node == null || !node.isArray()) {
+                return List.of();
+            }
+            List<String> out = new java.util.ArrayList<>(node.size());
+            for (JsonNode item : node) {
+                if (!item.isTextual()) {
+                    return List.of();
+                }
+                out.add(item.asText());
+            }
+            return List.copyOf(out);
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
     // ---------- User-facing ----------
 
-    public record ProductView(String code, String title, int durationDays, long priceCents, String status) {
+    /** Public SKU view. description/highlights/badge are the DB-backed product introduction. */
+    public record ProductView(String code, String title, int durationDays, long priceCents, String status,
+                              String description, List<String> highlights, String badge) {
         public static ProductView from(PayProduct p) {
             return new ProductView(p.getCode(), p.getTitle(), p.getDurationDays(),
-                    p.getPriceCents(), p.getStatus().name());
+                    p.getPriceCents(), p.getStatus().name(),
+                    p.getDescription() == null ? "" : p.getDescription(),
+                    parseHighlights(p.getHighlights()),
+                    p.getBadge() == null ? "" : p.getBadge());
         }
     }
 

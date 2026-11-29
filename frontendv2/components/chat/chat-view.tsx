@@ -3,7 +3,7 @@
 import { memo, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ChevronDown, ChartLine, FileText, FlaskConical, Loader2, X } from "lucide-react";
+import { ChevronDown, FileText, FlaskConical, Loader2, X } from "lucide-react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { ChatSidebar } from "./chat-sidebar";
 import { ChatHeader } from "./chat-header";
@@ -20,10 +20,8 @@ import { ChatHistoryRail, type ChatHistoryItem } from "./chat-history-rail";
 import { QueuedMessages, type QueuedMessage } from "./queued-messages";
 import { ChatEmpty } from "./chat-empty";
 import { SummaryModal } from "./summary-modal";
-import { TokenStatsSidebar } from "@/components/quota/token-stats-sidebar";
 import { QuizFromSummaryDialog } from "./quiz-from-summary-dialog";
-import { academicApi, chatApi, codingPlanApi, quotaApi, type AcademicProjectSummary, type ChatModel, type ChatSession, type ChatMessage as ApiChatMessage, type CodingPlan, type SessionDocument, type QuotaSummary, type QuotaUsageHistory } from "@/lib/api";
-import { formatTokenCount } from "@/lib/format-tokens";
+import { academicApi, chatApi, codingPlanApi, type AcademicProjectSummary, type ChatModel, type ChatSession, type ChatMessage as ApiChatMessage, type CodingPlan, type SessionDocument } from "@/lib/api";
 import { STAGE_LABELS } from "@/components/research/research-ui";
 
 import { streamChat, artifactKey, STREAM_IDLE_TIMEOUT_MS, type ChatSource, type ChatArtifact, type ChatPlan, type StreamStep, type QueueStatus, type DelegateStatus, type ChatInteraction, type ChatUsage } from "@/lib/chat-stream";
@@ -340,13 +338,6 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
   // button. Cleared as soon as the turn completes / fails / is stopped.
   const [streamStartedAt, setStreamStartedAt] = useState<number | null>(null);
   const [quotaBlock, setQuotaBlock] = useState<QuotaBlockInfo | null>(null);
-  // 今日用量角标（/quota/summary）：挂载时与每轮结束后刷新
-  const [quotaSummary, setQuotaSummary] = useState<QuotaSummary | null>(null);
-  // 真实 token 消费（GET /quota/usage/history?days=31）：输入栏「今日/本月」汇总与
-  // 用量统计抽屉的数据源。quota.enabled=false（只关闭限额、仍记账）时这里是唯一来源。
-  const [usageHistory, setUsageHistory] = useState<QuotaUsageHistory | null>(null);
-  // 「用量统计」抽屉（历史趋势 + 模型/用途拆分，复用上面的 summary）
-  const [tokenStatsOpen, setTokenStatsOpen] = useState(false);
 
   // 移动端适配：md+ 默认展开常驻侧栏，<768px 默认收起，避免首屏被 288px 抽屉盖住。
   useEffect(() => {
@@ -362,20 +353,6 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  const refreshUsage = useCallback(async () => {
-    const [summary, history] = await Promise.allSettled([
-      quotaApi.getSummary(),
-      quotaApi.getUsageHistory(31),
-    ]);
-    if (summary.status === "fulfilled") setQuotaSummary(summary.value);
-    if (history.status === "fulfilled") setUsageHistory(history.value);
-    // 用量展示是尽力而为：失败保留上一次成功数据，不打断聊天、不弹错。
-  }, []);
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- best-effort usage fetch; setState happens after the awaited requests
-    void refreshUsage();
-  }, [refreshUsage]);
   const [isLoadingSessions, setIsLoadingSessions] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
@@ -1309,8 +1286,6 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         setStreamStartedAt(null);
         abortRef.current = null;
         void backfillMessageIds(sessionId);
-        // 每轮结束（成功/失败/停止）刷新消费汇总；下一轮开始前数据已就位。
-        void refreshUsage();
       }
       return { ok: !turnError, ...(turnError ? { error: turnError } : {}), hasContent: latestContent.length > 0 };
     },
@@ -1994,73 +1969,6 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
                 </Link>
               </div>
             )}
-            {(() => {
-              // 真实消费（历史账本）优先：额度门禁关闭（quota.enabled=false）时
-              // 仍然展示今日/本月消耗，但绝不显示额度百分比。
-              const days = usageHistory?.days ?? [];
-              const todayRow = days.length > 0 ? days[days.length - 1] : undefined;
-              const todayTokens = todayRow
-                ? todayRow.input_tokens + todayRow.output_tokens
-                : undefined;
-              const monthPrefix = todayRow?.day ? todayRow.day.slice(0, 7) : undefined;
-              const monthTokens =
-                monthPrefix && days.length > 0
-                  ? days
-                      .filter((d) => d.day.startsWith(monthPrefix))
-                      .reduce((sum, d) => sum + d.input_tokens + d.output_tokens, 0)
-                  : undefined;
-              const hasHistory = todayTokens !== undefined;
-              // 历史接口不可用时的回退：Coding Plan 实际 token（不受门禁影响）。
-              const codingPlan = quotaSummary?.codingPlan;
-              const fallbackToday =
-                !hasHistory && codingPlan && codingPlan.dayTokens > 0
-                  ? codingPlan.dayTokens
-                  : undefined;
-              const fallbackMonth =
-                fallbackToday !== undefined && codingPlan && codingPlan.monthTokens > 0
-                  ? codingPlan.monthTokens
-                  : undefined;
-              // 旧版额度百分比只在「额度开启 + 没有任何消费数据」时兜底；
-              // quota.enabled=false 时一律不显示，避免出现 0% 的假额度。
-              const day = quotaSummary?.enabled
-                ? quotaSummary.windows?.find((w) => w.window === "day")
-                : undefined;
-              const fiveHour = quotaSummary?.enabled
-                ? quotaSummary.windows?.find((w) => w.window === "five_hour")
-                : undefined;
-              const showPercent = !hasHistory && fallbackToday === undefined && Boolean(day && day.limit >= 0);
-              const ratio = day && day.limit > 0 ? day.used / day.limit : 0;
-              return (
-                <div className="mb-1 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 px-1 text-xs text-secondary">
-                  {hasHistory && (
-                    <span className="tabular-nums">
-                      今日 {formatTokenCount(todayTokens ?? 0)} tokens
-                      {monthTokens !== undefined ? " · 本月 " + formatTokenCount(monthTokens) : ""}
-                    </span>
-                  )}
-                  {fallbackToday !== undefined && (
-                    <span className="tabular-nums">
-                      今日 {formatTokenCount(fallbackToday)} tokens
-                      {fallbackMonth !== undefined ? " · 本月 " + formatTokenCount(fallbackMonth) : ""}
-                    </span>
-                  )}
-                  {showPercent && <span>今日 token 用量 {day?.usedPercent ?? 0}%</span>}
-                  {showPercent && fiveHour && fiveHour.used > 0 && (
-                    <span>5 小时窗口 {fiveHour.usedPercent ?? 0}%</span>
-                  )}
-                  {showPercent && ratio >= 0.8 ? <span>· 额度即将用完</span> : null}
-                  <button
-                    type="button"
-                    onClick={() => setTokenStatsOpen(true)}
-                    className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface px-2 py-0.5 text-[11px] text-secondary transition-colors hover:border-border hover:text-foreground"
-                    aria-label="打开 Token 用量统计"
-                  >
-                    <ChartLine className="h-3 w-3" aria-hidden="true" />
-                    用量统计
-                  </button>
-                </div>
-              );
-            })()}
             {quotaBlock && (
               <div
                 role="alert"
@@ -2135,12 +2043,6 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
           </button>
         </div>
       )}
-
-      <TokenStatsSidebar
-        open={tokenStatsOpen}
-        onClose={() => setTokenStatsOpen(false)}
-        summary={quotaSummary}
-      />
 
       <SummaryModal
         open={summaryOpen}

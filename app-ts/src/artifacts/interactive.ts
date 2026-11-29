@@ -260,6 +260,19 @@ export const threeArgsSchema = z.object({
     .describe("初始相机（可省略，前端按图形范围自动取景）"),
   axes: z.boolean().optional().describe("是否显示坐标轴（默认显示）"),
   grid: z.boolean().optional().describe("是否显示地面网格（默认显示）"),
+  axisLabels: z
+    .object({
+      x: z.string().max(40).optional().describe("x 轴含义，如「x / 元」"),
+      y: z.string().max(40).optional().describe("y 轴含义，如「y / 件」"),
+      z: z.string().max(40).optional().describe("z 轴含义，如「z = f(x,y) / 元」"),
+    })
+    .optional()
+    .describe("坐标轴标签，建议总是填写，渲染在三维坐标轴末端与图下"),
+  caption: z
+    .string()
+    .max(200)
+    .optional()
+    .describe("图注（图下说明，说明坐标范围、颜色/图元含义与结论）"),
   meshes: z
     .array(threeMeshSchema)
     .min(1)

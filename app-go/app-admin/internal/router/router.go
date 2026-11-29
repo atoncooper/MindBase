@@ -52,9 +52,6 @@ type Deps struct {
 	// Console is the admin_user account-management service (always available —
 	// it does not touch the payment database).
 	Console *service.ConsoleUserService
-	// Showcase is the landing-page showcase CMS service (admin_user-backed,
-	// independent of the payment database).
-	Showcase *service.ShowcaseService
 	// Ops is the app-pay internal client backing the refund review workbench.
 	Ops *payops.Client
 	// PayAudit is the fund-operation JSONL sink (pay-audit.jsonl hash chain).
@@ -77,7 +74,6 @@ type Router struct {
 	grants         *service.PayGrantService
 	products       *service.PayProductService
 	console        *service.ConsoleUserService
-	showcase       *service.ShowcaseService
 	ops            *payops.Client
 	payAudit       *service.PayAudit
 }
@@ -111,9 +107,6 @@ func New(cfg *config.Config, deps Deps) *gin.Engine {
 	}
 	if deps.Console == nil {
 		deps.Console = service.NewConsoleUserService()
-	}
-	if deps.Showcase == nil {
-		deps.Showcase = service.NewShowcaseService()
 	}
 	// The SKU catalog write plane rides on the pay module: when its queries are
 	// wired the product service is always available (shared JSONL sink).
@@ -151,7 +144,6 @@ func New(cfg *config.Config, deps Deps) *gin.Engine {
 		grants:         deps.Grants,
 		products:       deps.PayProducts,
 		console:        deps.Console,
-		showcase:       deps.Showcase,
 		ops:            deps.Ops,
 		payAudit:       deps.PayAudit,
 	}
@@ -164,11 +156,10 @@ func (r *Router) registerRoutes(e *gin.Engine) {
 
 	// Login sits OUTSIDE the gate (it IS the credential check); logout
 	// authenticates with the very session it invalidates. The public activation
-	// flow and the public showcase read are credential-free by contract.
+	// flow is credential-free by contract.
 	e.POST("/api/login", r.apiLogin)
 	e.GET("/api/activate", r.apiActivateInfo)
 	e.POST("/api/activate", r.apiActivate)
-	e.GET("/api/showcase/public", r.apiShowcasePublic)
 
 	api := e.Group("/api", r.sessionGate())
 	api.POST("/logout", r.apiLogout)
@@ -203,9 +194,6 @@ func (r *Router) registerRoutes(e *gin.Engine) {
 	// Console account management: admin_user accounts, admin
 	// only, independent of the payment database.
 	r.registerConsoleUserRoutes(api)
-
-	// Showcase CMS: viewer reads, admin writes.
-	r.registerShowcaseRoutes(api)
 }
 
 // health truthfully probes the databases:

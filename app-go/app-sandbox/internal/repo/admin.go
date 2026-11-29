@@ -35,6 +35,32 @@ func PageOffset(page, pageSize int) int {
 	return (page - 1) * pageSize
 }
 
+// Console target listing (admin ops terminal): only active states are
+// connectable — creating has no runtime id yet and releasing/terminated/failed
+// are being reclaimed.
+const (
+	// DefaultConsoleTargets is the default page of GET /console/targets.
+	DefaultConsoleTargets = 50
+	// MaxConsoleTargets caps one console target page.
+	MaxConsoleTargets = 100
+)
+
+// ConsoleTargetStates are the lease states whose runtime sandbox can serve
+// admin commands.
+var ConsoleTargetStates = []string{model.LeaseStateReady, model.LeaseStateIdle, model.LeaseStateBusy}
+
+// NormalizeConsoleTargetLimit clamps the console target page to 1..100,
+// defaulting to 50.
+func NormalizeConsoleTargetLimit(limit int) int {
+	if limit <= 0 {
+		return DefaultConsoleTargets
+	}
+	if limit > MaxConsoleTargets {
+		return MaxConsoleTargets
+	}
+	return limit
+}
+
 // LeaseFilter is the optional filter set of GET /internal/admin/leases.
 type LeaseFilter struct {
 	UID      *int64
@@ -77,6 +103,9 @@ type ArtifactStat struct {
 type adminQueries interface {
 	// ListLeasesFiltered returns one page plus the total matching count.
 	ListLeasesFiltered(ctx context.Context, filter LeaseFilter) ([]model.SandboxLease, int64, error)
+	// ListConsoleTargets returns active (ready/idle/busy) leases with a non-empty
+	// runtime id, newest first; the admin ops terminal's connectable list.
+	ListConsoleTargets(ctx context.Context, limit int) ([]model.SandboxLease, error)
 	CountLeasesByState(ctx context.Context) (map[string]int64, error)
 	ListExecutionsFiltered(ctx context.Context, filter ExecutionFilter) ([]model.SandboxExecution, int64, error)
 	CountExecutionsByStatus(ctx context.Context) (map[string]int64, error)

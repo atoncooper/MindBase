@@ -13,6 +13,12 @@ const (
 	maxPageSize     = 100
 )
 
+// ValidationError is a 400-class business validation failure; the router
+// returns Msg verbatim as the {"detail": ...} body.
+type ValidationError struct{ Msg string }
+
+func (e *ValidationError) Error() string { return e.Msg }
+
 func validatePage(page, pageSize int) error {
 	if page < 1 {
 		return errors.New("page must be >= 1")

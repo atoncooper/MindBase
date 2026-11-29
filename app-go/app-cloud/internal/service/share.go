@@ -47,6 +47,13 @@ func NewShareService(db *gorm.DB, mc *minio.Client, presignExpire int) *ShareSer
 var ErrShareNotFound = errors.New("分享不存在或已失效")
 
 // ErrShareCodeRequired / ErrShareCodeWrong — extraction code outcomes.
+// ErrTargetShareBanned — an admin banned this target's existing share; a new
+// link must not be mintable until the ban is lifted (router maps to 403).
+var (
+	ErrTargetShareBanned = errors.New("该文件已被管理员封禁分享，无法再次创建分享链接")
+	ErrFolderShareBanned = errors.New("该目录或其内容已被管理员封禁分享，无法再次创建分享链接")
+)
+
 var (
 	ErrShareCodeRequired = errors.New("此分享需要提取码")
 	ErrShareCodeWrong    = errors.New("提取码不正确")
@@ -102,6 +109,9 @@ func (s *ShareService) CreateShare(uid, fileID int64, code string,
 	if f == nil {
 		return nil, ErrNotFound
 	}
+	if err := s.ensureFileShareAllowed(uid, f); err != nil {
+		return nil, err
+	}
 	policyVersion := ContentReviewPolicyVersion
 	ackAt := time.Now()
 	row := &model.CloudShare{
@@ -138,6 +148,9 @@ func (s *ShareService) CreateFolderShare(uid, folderID int64, code string,
 	}
 	if folder == nil {
 		return nil, ErrNotFound
+	}
+	if err := s.ensureFolderShareAllowed(uid, folderID); err != nil {
+		return nil, err
 	}
 	policyVersion := ContentReviewPolicyVersion
 	ackAt := time.Now()
@@ -644,4 +657,79 @@ func randomTokenURL(n int) (string, error) {
 		return "", err
 	}
 	return base64URLEncode(b), nil
+}
+
+// ensureFileShareAllowed rejects a file whose existing share was banned, or
+// whose ancestor folder has a banned folder-share. Bans are read from
+// cloud_shares.moderation_status so an admin unban immediately re-enables
+// sharing (no extra table to keep in sync).
+func (s *ShareService) ensureFileShareAllowed(uid int64, file *model.CloudFile) error {
+	if file == nil {
+		return ErrNotFound
+	}
+	banned, err := s.shares.BannedFileShareExists(s.db, uid, file.ID)
+	if err != nil {
+		return err
+	}
+	if banned {
+		return ErrTargetShareBanned
+	}
+	if file.FolderID == nil {
+		return nil
+	}
+	ancestors, err := s.folderAncestorIDs(uid, *file.FolderID)
+	if err != nil {
+		return err
+	}
+	banned, err = s.shares.BannedFolderShareExists(s.db, uid, ancestors)
+	if err != nil {
+		return err
+	}
+	if banned {
+		return ErrTargetShareBanned
+	}
+	return nil
+}
+
+// ensureFolderShareAllowed rejects a folder share when the folder itself, any
+// descendant folder, or a file inside the subtree already has a banned share.
+// Otherwise a new folder link would expose exactly the banned content.
+func (s *ShareService) ensureFolderShareAllowed(uid, folderID int64) error {
+	subtree, err := s.folders.SubtreeIDs(s.db, folderID, uid, true)
+	if err != nil {
+		return err
+	}
+	if len(subtree) == 0 {
+		subtree = []int64{folderID}
+	}
+	banned, err := s.shares.BannedTargetsInFolders(s.db, uid, subtree)
+	if err != nil {
+		return err
+	}
+	if banned {
+		return ErrFolderShareBanned
+	}
+	return nil
+}
+
+// folderAncestorIDs walks from folderID to the root (owner-scoped, depth-capped)
+// and returns the folder ids; missing/deleted ancestors stop the walk.
+func (s *ShareService) folderAncestorIDs(uid, folderID int64) ([]int64, error) {
+	ids := make([]int64, 0, 8)
+	current := folderID
+	for depth := 0; depth < 64 && current > 0; depth++ {
+		folder, err := s.folders.GetByID(s.db, current, uid)
+		if err != nil {
+			return nil, err
+		}
+		if folder == nil {
+			break
+		}
+		ids = append(ids, folder.ID)
+		if folder.ParentID == nil {
+			break
+		}
+		current = *folder.ParentID
+	}
+	return ids, nil
 }

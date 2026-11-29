@@ -54,7 +54,7 @@ func (s *CodingPlanService) probe(
 
 	parts := make([]string, 0, 2)
 	if modelsErr != nil {
-		parts = append(parts, "模型列表请求失败")
+		parts = append(parts, "模型列表请求失败: "+modelsErr.Error())
 	} else {
 		parts = append(parts, fmt.Sprintf("模型列表 HTTP %d", modelsStatus))
 	}

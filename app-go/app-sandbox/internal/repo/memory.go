@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -270,6 +271,31 @@ func (m *Memory) ListStuckCreating(_ context.Context, before time.Time, limit in
 
 func (m *Memory) ListActive(ctx context.Context, limit int) ([]model.SandboxLease, error) {
 	return m.ListLeasesByState(ctx, model.LeaseActiveStates, limit)
+}
+
+// ListConsoleTargets returns the admin ops terminal's connectable leases: only
+// ready/idle/busy rows whose runtime sandbox id is persisted, newest first.
+func (m *Memory) ListConsoleTargets(_ context.Context, limit int) ([]model.SandboxLease, error) {
+	limit = NormalizeConsoleTargetLimit(limit)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]model.SandboxLease, 0)
+	for _, l := range m.leases {
+		if !inStates(l.State, ConsoleTargetStates) || strings.TrimSpace(l.RuntimeID) == "" {
+			continue
+		}
+		out = append(out, cloneLease(l))
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func (m *Memory) ListLeasesByState(_ context.Context, states []string, limit int) ([]model.SandboxLease, error) {
@@ -1209,4 +1235,17 @@ func (m *Memory) WorkspaceStats(_ context.Context, now time.Time) (WorkspaceStat
 		}
 	}
 	return stats, nil
+}
+
+func (m *Memory) Extend(_ context.Context, id string, now, expiresAt time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[id]
+	if !ok || !inStates(l.State, model.LeaseReusableStates) {
+		return false, nil
+	}
+	l.LastUsedAt = now
+	l.ExpiresAt = expiresAt
+	m.leases[id] = l
+	return true, nil
 }

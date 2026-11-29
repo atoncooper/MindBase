@@ -461,6 +461,59 @@ export type SandboxWorkspaceSort = "used_bytes" | "last_access_at" | "expires_at
 export type SandboxArtifactSort = "created_at" | "size_bytes" | "expires_at";
 
 // ---------------------------------------------------------------------------
+// 运维终端（ADMIN ONLY）
+//
+// 控制层只允许连接「活跃且已有运行时沙箱 ID」的租约；一次请求执行一条 shell
+// 命令（无 PTY）。stdout/stderr 各截断 64 KiB，timeout 默认 15s、最大 30s。
+// 代理会把上游 4xx 的 {detail} 原样回显，页面据此展示中文错误。
+// ---------------------------------------------------------------------------
+
+/** 可连接沙箱（GET /api/sandbox/console/targets 的 items[]）。 */
+export interface SandboxConsoleTarget {
+  lease_id: string;
+  uid: SandboxUid;
+  project_id?: string;
+  purpose?: string;
+  /** ready / idle / busy */
+  state: string;
+  runtime_id: string;
+  created_at?: string;
+  expires_at?: string;
+  last_used_at?: string;
+}
+
+export interface SandboxConsoleTargets {
+  items: SandboxConsoleTarget[];
+}
+
+/** POST /api/sandbox/console/exec 请求（前端 camelCase → 上游 snake_case）。 */
+export interface SandboxConsoleExecRequest {
+  leaseId: string;
+  command: string;
+  /** 终端虚拟当前目录（绝对路径；缺省 /workspace），用于跨命令保持 cd */
+  cwd?: string;
+  /** 1..30；缺省/0 = 控制层默认 15s */
+  timeoutSeconds?: number;
+}
+
+/** 命令执行结果；truncated 表示 stdout/stderr 任一被截断。 */
+export interface SandboxConsoleExecResult {
+  lease_id: string;
+  runtime_id: string;
+  command: string;
+  /** 执行后的虚拟当前目录（控制层返回的 PWD） */
+  cwd: string;
+  stdout: string;
+  stderr: string;
+  exit_code: number;
+  /** true = execd 未返回 execution_complete（常见于非零退出），退出码未知 */
+  incomplete: boolean;
+  timed_out: boolean;
+  duration_ms: number;
+  truncated: boolean;
+}
+
+// ---------------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------------
 
@@ -525,4 +578,18 @@ export const sandboxApi = {
   }) => request<SandboxArtifactList>(`/api/sandbox/storage/artifacts${qs(params)}`),
   purgeArtifacts: (body: SandboxArtifactPurgeRequest) =>
     post<{ deleted?: number }>("/api/sandbox/storage/artifacts/purge", body),
+
+  // —— 运维终端（ADMIN ONLY；viewer 由后端 403 兜底，页面不发请求） ——
+  consoleTargets: () => request<SandboxConsoleTargets>("/api/sandbox/console/targets"),
+  consoleExec: (body: SandboxConsoleExecRequest, signal?: AbortSignal) =>
+    request<SandboxConsoleExecResult>("/api/sandbox/console/exec", {
+      method: "POST",
+      body: JSON.stringify({
+        lease_id: body.leaseId,
+        command: body.command,
+        cwd: body.cwd || undefined,
+        timeout_seconds: body.timeoutSeconds || undefined,
+      }),
+      signal,
+    }),
 };

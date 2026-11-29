@@ -6,6 +6,7 @@ package tests
 // (admin_audit + pay-audit JSONL).
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -453,5 +454,235 @@ func TestPayProductsGateWhenPaymentDisabled(t *testing.T) {
 		if w.Code != 503 || w.Body.String() != `{"detail":"支付管理未配置"}` {
 			t.Fatalf("%s %s must answer the 503 gate, got %d %s", tc.method, tc.path, w.Code, w.Body.String())
 		}
+	}
+}
+
+// writeIntroBody builds a catalog write body that also carries the
+// product-introduction fields (description / highlights / badge).
+func writeIntroBody(code, title, description string, highlights []string, badge string,
+	days int, priceCents int64, tier, status string, sort int) string {
+	hl, err := json.Marshal(highlights)
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf(
+		`{"code":%q,"title":%q,"description":%q,"highlights":%s,"badge":%q,`+
+			`"durationDays":%d,"priceCents":%d,"tier":%q,"status":%q,"sort":%d}`,
+		code, title, description, string(hl), badge, days, priceCents, tier, status, sort)
+}
+
+// The product introduction (description / highlights / badge) is DB-authoritative:
+// a create persists it, the list/detail returns parsed highlights, and the audit
+// trail carries the new fields (admin_audit summary + JSONL).
+func TestProductCreateWithIntroFields(t *testing.T) {
+	env := newProductEnv(t)
+	body := writeIntroBody("VIP_QUARTERLY", "VIP 季卡", "季度会员：全年最省",
+		[]string{" 每月 10× Credits ", "优先排队"}, "最划算", 90, 12000, "VIP", "ACTIVE", 20)
+	w := env.adminDo(t, "POST", "/api/pay/products", body)
+	if w.Code != 200 {
+		t.Fatalf("admin create with intro: got %d, body %s", w.Code, w.Body.String())
+	}
+	var detail productDetailBody
+	decodeJSON(t, w.Body.String(), &detail)
+	if detail.Product.Description != "季度会员：全年最省" || detail.Product.Badge != "最划算" {
+		t.Fatalf("create response intro fields: %s", w.Body.String())
+	}
+	if len(detail.Product.Highlights) != 2 || detail.Product.Highlights[0] != "每月 10× Credits" ||
+		detail.Product.Highlights[1] != "优先排队" {
+		t.Fatalf("create response highlights (trimmed): %s", w.Body.String())
+	}
+
+	// DB row: description/badge plain text, highlights JSON text (trimmed).
+	row, err := repo.GetProductByCode("VIP_QUARTERLY")
+	if err != nil || row == nil {
+		t.Fatalf("product row after create: %v %v", row, err)
+	}
+	if row.Description != "季度会员：全年最省" || row.Badge != "最划算" {
+		t.Fatalf("stored intro fields: %+v", row)
+	}
+	if row.Highlights != `["每月 10× Credits","优先排队"]` {
+		t.Fatalf("stored highlights JSON: %q", row.Highlights)
+	}
+
+	// List returns parsed highlights (not the raw JSON text).
+	w = env.adminDo(t, "GET", "/api/pay/products", "")
+	if w.Code != 200 {
+		t.Fatalf("list after create: got %d", w.Code)
+	}
+	var list productListBody
+	decodeJSON(t, w.Body.String(), &list)
+	found := false
+	for _, item := range list.Items {
+		if item.Code != "VIP_QUARTERLY" {
+			continue
+		}
+		found = true
+		if item.Description != "季度会员：全年最省" || item.Badge != "最划算" ||
+			len(item.Highlights) != 2 || item.Highlights[1] != "优先排队" {
+			t.Fatalf("list intro fields: %+v", item)
+		}
+	}
+	if !found {
+		t.Fatalf("created product missing from list: %s", w.Body.String())
+	}
+
+	// admin_audit before/after summary carries the intro copy.
+	audits := auditsFor(t, "pay_product_create")
+	if len(audits) != 1 || audits[0].Detail == nil {
+		t.Fatalf("create audit row: %+v", audits)
+	}
+	for _, want := range []string{"description=季度会员：全年最省", "highlights=", "badge=最划算"} {
+		if !strings.Contains(*audits[0].Detail, want) {
+			t.Fatalf("create audit detail missing %q: %s", want, *audits[0].Detail)
+		}
+	}
+	// JSONL fund trail also records the intro fields.
+	jsonl := readAuditJSONL(t, env.auditPath)
+	for _, want := range []string{
+		`"event":"PRODUCT_CREATED"`, `"description":"季度会员：全年最省"`, `"badge":"最划算"`,
+	} {
+		if !strings.Contains(jsonl, want) {
+			t.Fatalf("pay-audit jsonl missing %s: %s", want, jsonl)
+		}
+	}
+}
+
+// PUT is a full replacement, so an edit can change the intro copy and an empty
+// value must clear the stored column (including the JSON highlights text -> "[]").
+func TestProductUpdateIntroFieldsAndClearing(t *testing.T) {
+	env := newProductEnv(t)
+	seeded := seedProduct(t, model.PayProduct{
+		Code: "VIP_MONTHLY", Title: "VIP 月卡",
+		Description: "旧介绍", Highlights: `["旧亮点"]`, Badge: "旧角标",
+	})
+	seedProduct(t, model.PayProduct{Code: "VIP_YEARLY"})
+	path := fmt.Sprintf("/api/pay/products/%d", seeded.ID)
+
+	w := env.adminDo(t, "PUT", path, writeIntroBody("VIP_MONTHLY", "VIP 月卡", "新介绍",
+		[]string{"亮点一", "亮点二"}, "最划算", 30, 1800, "VIP", "ACTIVE", 0))
+	if w.Code != 200 {
+		t.Fatalf("update intro: got %d body %s", w.Code, w.Body.String())
+	}
+	var detail productDetailBody
+	decodeJSON(t, w.Body.String(), &detail)
+	if detail.Product.Description != "新介绍" || detail.Product.Badge != "最划算" ||
+		len(detail.Product.Highlights) != 2 {
+		t.Fatalf("update response intro fields: %s", w.Body.String())
+	}
+	row, _ := repo.GetProductByID(seeded.ID)
+	if row == nil || row.Description != "新介绍" || row.Badge != "最划算" ||
+		row.Highlights != `["亮点一","亮点二"]` {
+		t.Fatalf("stored row after intro update: %+v", row)
+	}
+
+	// Clearing: empty description / badge + empty array must overwrite.
+	w = env.adminDo(t, "PUT", path, writeIntroBody("VIP_MONTHLY", "VIP 月卡", "",
+		[]string{}, "", 30, 1800, "VIP", "ACTIVE", 0))
+	if w.Code != 200 {
+		t.Fatalf("clear intro: got %d body %s", w.Code, w.Body.String())
+	}
+	decodeJSON(t, w.Body.String(), &detail)
+	if detail.Product.Description != "" || detail.Product.Badge != "" || len(detail.Product.Highlights) != 0 {
+		t.Fatalf("clear response must be empty: %s", w.Body.String())
+	}
+	row, _ = repo.GetProductByID(seeded.ID)
+	if row == nil || row.Description != "" || row.Badge != "" || row.Highlights != "[]" {
+		t.Fatalf("stored row after clearing: %+v", row)
+	}
+
+	// Both updates are audited; the first summary carries both old and new copy.
+	audits := auditsFor(t, "pay_product_update")
+	if len(audits) != 2 {
+		t.Fatalf("expected 2 update audits, got %d", len(audits))
+	}
+	if audits[0].Detail == nil || !strings.Contains(*audits[0].Detail, "description=旧介绍") ||
+		!strings.Contains(*audits[0].Detail, "description=新介绍") {
+		t.Fatalf("update audit intro before/after: %+v", audits[0].Detail)
+	}
+}
+
+// Intro constraints: description <= 500 runes, badge <= 32 runes, highlights
+// <= 6 items of 1..120 runes (blank rejected). Values at the limits pass, one
+// over the limit is a 400 with no row written.
+func TestProductIntroValidation(t *testing.T) {
+	env := newProductEnv(t)
+	seedProduct(t, model.PayProduct{Code: "VIP_YEARLY"}) // keeps "last active" out of the picture
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"description too long", writeIntroBody("VIP_MONTHLY", "VIP 月卡",
+			strings.Repeat("长", 501), []string{"亮点"}, "", 30, 1800, "VIP", "ACTIVE", 0)},
+		{"badge too long", writeIntroBody("VIP_MONTHLY", "VIP 月卡", "介绍",
+			[]string{"亮点"}, strings.Repeat("徽", 33), 30, 1800, "VIP", "ACTIVE", 0)},
+		{"too many highlights", writeIntroBody("VIP_MONTHLY", "VIP 月卡", "介绍",
+			[]string{"a", "b", "c", "d", "e", "f", "g"}, "", 30, 1800, "VIP", "ACTIVE", 0)},
+		{"highlight too long", writeIntroBody("VIP_MONTHLY", "VIP 月卡", "介绍",
+			[]string{strings.Repeat("亮", 121)}, "", 30, 1800, "VIP", "ACTIVE", 0)},
+		{"blank highlight", writeIntroBody("VIP_MONTHLY", "VIP 月卡", "介绍",
+			[]string{"ok", "   "}, "", 30, 1800, "VIP", "ACTIVE", 0)},
+	}
+	before := countProducts(t)
+	for _, tc := range cases {
+		if w := env.adminDo(t, "POST", "/api/pay/products", tc.body); w.Code != 400 {
+			t.Fatalf("%s: got %d, want 400 (body %s)", tc.name, w.Code, w.Body.String())
+		}
+	}
+	if after := countProducts(t); after != before {
+		t.Fatalf("rejected intro creates must not write rows: before=%d after=%d", before, after)
+	}
+
+	// Boundary values are accepted.
+	w := env.adminDo(t, "POST", "/api/pay/products", writeIntroBody("VIP_MONTHLY", "VIP 月卡",
+		strings.Repeat("长", 500), []string{strings.Repeat("亮", 120)}, strings.Repeat("徽", 32),
+		30, 1800, "VIP", "ACTIVE", 0))
+	if w.Code != 200 {
+		t.Fatalf("boundary intro create must pass: got %d body %s", w.Code, w.Body.String())
+	}
+}
+
+// Defensive read: a legacy / hand-edited highlights column must not break the
+// catalog list or the detail response — it degrades to an empty array.
+func TestProductListParsesHighlightsDefensively(t *testing.T) {
+	env := newProductEnv(t)
+	seedProduct(t, model.PayProduct{Code: "BAD_JSON", Highlights: "not-json"})
+	seedProduct(t, model.PayProduct{Code: "OBJ_JSON", Highlights: `{"a":1}`})
+	seedProduct(t, model.PayProduct{Code: "GOOD_JSON", Highlights: `["a","b"]`})
+	seedProduct(t, model.PayProduct{Code: "EMPTY_JSON", Highlights: ""})
+
+	w := env.adminDo(t, "GET", "/api/pay/products", "")
+	if w.Code != 200 {
+		t.Fatalf("list with bad highlights: got %d body %s", w.Code, w.Body.String())
+	}
+	var list productListBody
+	decodeJSON(t, w.Body.String(), &list)
+	for _, item := range list.Items {
+		switch item.Code {
+		case "BAD_JSON", "OBJ_JSON", "EMPTY_JSON":
+			if len(item.Highlights) != 0 {
+				t.Fatalf("%s invalid highlights must degrade to []: %+v", item.Code, item.Highlights)
+			}
+		case "GOOD_JSON":
+			if len(item.Highlights) != 2 || item.Highlights[0] != "a" {
+				t.Fatalf("valid highlights must be parsed: %+v", item.Highlights)
+			}
+		}
+	}
+
+	// Detail response (PUT full replacement) also parses the stored JSON.
+	row, err := repo.GetProductByCode("GOOD_JSON")
+	if err != nil || row == nil {
+		t.Fatalf("get GOOD_JSON: %v %v", row, err)
+	}
+	w = env.adminDo(t, "PUT", fmt.Sprintf("/api/pay/products/%d", row.ID),
+		writeIntroBody("GOOD_JSON", "Good", "", []string{"a", "b"}, "", 30, 1800, "VIP", "ACTIVE", 0))
+	if w.Code != 200 {
+		t.Fatalf("update GOOD_JSON: got %d body %s", w.Code, w.Body.String())
+	}
+	var detail productDetailBody
+	decodeJSON(t, w.Body.String(), &detail)
+	if len(detail.Product.Highlights) != 2 || detail.Product.Highlights[1] != "b" {
+		t.Fatalf("detail highlights must be parsed: %s", w.Body.String())
 	}
 }

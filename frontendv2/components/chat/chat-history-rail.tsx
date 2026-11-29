@@ -122,7 +122,7 @@ export function ChatHistoryRail({
                     ref={listRef}
                     // 超过上限时只展示固定高度，内部用（隐藏的）滚动条滚动。
                     style={needsScroll ? { maxHeight: MAX_VISIBLE_MARKERS * MARKER_ROW_PX } : undefined}
-                    className="my-auto flex w-full flex-col items-center gap-1 overflow-y-auto overscroll-contain py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                    className="chat-history-rail-scroll my-auto flex w-full flex-col items-center gap-1 overflow-x-hidden overflow-y-auto overscroll-contain py-1"
                     onWheel={(event) => {
                         // 只有轨迹条自身可滚动时才拦截滚轮，避免带动聊天主列表。
                         const list = event.currentTarget;

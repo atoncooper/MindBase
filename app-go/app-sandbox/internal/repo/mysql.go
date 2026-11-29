@@ -662,6 +662,19 @@ func (m *MySQL) ListLeasesFiltered(ctx context.Context, filter LeaseFilter) ([]m
 	return rows, total, err
 }
 
+// ListConsoleTargets returns the admin ops terminal's connectable leases: only
+// ready/idle/busy rows whose runtime sandbox id is persisted, newest first.
+func (m *MySQL) ListConsoleTargets(ctx context.Context, limit int) ([]model.SandboxLease, error) {
+	var rows []model.SandboxLease
+	err := m.db.WithContext(ctx).
+		Where("state IN ?", ConsoleTargetStates).
+		Where("runtime_id <> ''").
+		Order("created_at DESC, id DESC").
+		Limit(NormalizeConsoleTargetLimit(limit)).
+		Find(&rows).Error
+	return rows, err
+}
+
 func (m *MySQL) CountLeasesByState(ctx context.Context) (map[string]int64, error) {
 	var rows []struct {
 		State string `gorm:"column:state"`
@@ -797,4 +810,11 @@ func (m *MySQL) StatsByExecutionIDs(ctx context.Context, ids []string) (map[stri
 		out[row.ExecutionID] = ArtifactStat{Count: row.Count, Bytes: row.Bytes}
 	}
 	return out, nil
+}
+
+func (m *MySQL) Extend(ctx context.Context, id string, now, expiresAt time.Time) (bool, error) {
+	res := m.db.WithContext(ctx).Model(&model.SandboxLease{}).
+		Where("id = ? AND state IN ?", id, model.LeaseReusableStates).
+		Updates(map[string]any{"last_used_at": now, "expires_at": expiresAt})
+	return res.RowsAffected > 0, res.Error
 }

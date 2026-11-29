@@ -252,6 +252,15 @@ interface LoadError {
   status: number;
 }
 
+/** 包名/模块名归一化：numpy、NumPy、numpy==2.5.5、python_docx 视为同一目标。 */
+function normalizePackageName(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .split(/[=<>!~\s\[]/)[0]
+    .replace(/_/g, "-");
+}
+
 export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
   const { message } = AntApp.useApp();
   const [view, setView] = useState<SandboxPackagesView | null>(null);
@@ -264,6 +273,20 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
   const [reloadToken, setReloadToken] = useState(0);
   const [pkgSearch, setPkgSearch] = useState("");
   const [eventSource, setEventSource] = useState("");
+
+  // 缺失依赖榜是历史累计事件；包层更新后旧记录仍会保留。这里用当前包清单
+  // 标记“已安装”，避免管理员看到 numpy 已安装却还出现在缺失榜的困惑。
+  const installedPackageNames = useMemo(
+    () => new Set((view?.packages ?? []).map((pkg) => normalizePackageName(pkg.name))),
+    [view],
+  );
+  const isInstalledEvent = useCallback(
+    (row: SandboxPackageEvent) =>
+      [row.name, row.module].some(
+        (value) => !!value && installedPackageNames.has(normalizePackageName(value)),
+      ),
+    [installedPackageNames],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -527,7 +550,10 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
       key: "name",
       render: (_, row) => (
         <Space direction="vertical" size={0}>
-          <Typography.Text strong>{row.name || row.module || "-"}</Typography.Text>
+          <Space size={6}>
+            <Typography.Text strong>{row.name || row.module || "-"}</Typography.Text>
+            {isInstalledEvent(row) ? <Tag color="green">已安装</Tag> : null}
+          </Space>
           {row.module && row.module !== row.name ? (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               模块 {row.module}
@@ -574,6 +600,13 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
       fixed: "right",
       render: (_, row) => {
         const spec = row.name || row.module || "";
+        if (isInstalledEvent(row)) {
+          return (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              当前包层已安装
+            </Typography.Text>
+          );
+        }
         return (
           <AdminGate isAdmin={isAdmin}>
             <Button
@@ -763,7 +796,9 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
         >
           <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
             沙箱内 pip/ensurepip 安装尝试会被拦截，执行 stderr 的 ModuleNotFoundError 会被归并计数；
-            按出现次数排序，可一键加入安装列表交给管理员确认。
+            按出现次数排序，可一键加入安装列表交给管理员确认。列表是历史累计事件：当前包层已包含的依赖会标记
+            <Tag color="green" style={{ marginInline: 4 }}>已安装</Tag>
+            且不再提供「加入安装」。
           </Typography.Paragraph>
           {eventsError && <Alert type="error" showIcon message={eventsError} style={{ marginBottom: 12 }} />}
           <Table<SandboxPackageEvent>

@@ -103,6 +103,10 @@ func createShare(d Deps) gin.HandlerFunc {
 				apiErr(c, http.StatusNotFound, "File not found")
 				return
 			}
+			if errors.Is(err, service.ErrTargetShareBanned) {
+				apiErr(c, http.StatusForbidden, err.Error())
+				return
+			}
 			apiErr(c, http.StatusInternalServerError, "服务异常，请稍后重试")
 			return
 		}
@@ -136,6 +140,10 @@ func createFolderShare(d Deps) gin.HandlerFunc {
 			}
 			if errors.Is(err, service.ErrNotFound) {
 				apiErr(c, http.StatusNotFound, "文件夹不存在")
+				return
+			}
+			if errors.Is(err, service.ErrFolderShareBanned) {
+				apiErr(c, http.StatusForbidden, err.Error())
 				return
 			}
 			apiErr(c, http.StatusInternalServerError, "服务异常，请稍后重试")

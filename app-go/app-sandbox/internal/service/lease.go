@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -271,6 +272,17 @@ func (m *LeaseManager) Acquire(ctx context.Context, req LeaseRequest) (*model.Sa
 	active, err := m.leases.CountActiveByUID(ctx, req.UID, now)
 	if err != nil {
 		return nil, err
+	}
+	// With idle keep-alive on, old idle sandboxes can occupy the whole quota.
+	// Keep them warm normally, but when a NEW spec is requested and the cap is
+	// hit, evict the oldest idle row(s) so the user is never locked out by a
+	// sandbox they cannot use (different project/purpose/package layer).
+	if active >= limit && m.cfg.Lease.KeepIdle {
+		if evicted := m.evictOldestIdle(ctx, req.UID, active-limit+1); evicted > 0 {
+			if recounted, cerr := m.leases.CountActiveByUID(ctx, req.UID, now); cerr == nil {
+				active = recounted
+			}
+		}
 	}
 	if active >= limit {
 		m.metrics.Inc("sandbox_quota_denied_total", map[string]string{"kind": config.QuotaConcurrent})
@@ -538,4 +550,41 @@ func truncateDetail(s string) string {
 		return s
 	}
 	return s[:max]
+}
+
+// evictOldestIdle releases up to need ready/idle leases owned by uid, oldest
+// last-used first. It is only used when idle keep-alive fills the concurrency
+// cap and the caller needs a different sandbox spec. Busy/creating leases are
+// never touched.
+func (m *LeaseManager) evictOldestIdle(ctx context.Context, uid int64, need int64) int64 {
+	if need <= 0 {
+		return 0
+	}
+	rows, err := m.leases.ListLeasesByUID(ctx, uid, 100)
+	if err != nil {
+		slog.Warn("[LEASE] idle eviction list failed", "uid", uid, "err", err)
+		return 0
+	}
+	idle := make([]model.SandboxLease, 0, len(rows))
+	for _, row := range rows {
+		if row.State == model.LeaseStateReady || row.State == model.LeaseStateIdle {
+			idle = append(idle, row)
+		}
+	}
+	sort.SliceStable(idle, func(i, j int) bool {
+		return idle[i].LastUsedAt.Before(idle[j].LastUsedAt)
+	})
+	var evicted int64
+	for _, row := range idle {
+		if evicted >= need {
+			break
+		}
+		if _, rerr := m.Release(ctx, row.ID, "idle_evict", ""); rerr != nil {
+			slog.Warn("[LEASE] idle eviction release failed", "uid", uid, "lease", row.ID, "err", rerr)
+			continue
+		}
+		evicted++
+		m.metrics.Inc("sandbox_lease_operations_total", map[string]string{"action": "idle_evict"})
+	}
+	return evicted
 }

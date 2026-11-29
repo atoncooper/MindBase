@@ -127,6 +127,7 @@ func newHarness(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.C
 		Lifecycle:     lifecycle,
 		ArtifactStore: artifactStore,
 		Packages:      packages,
+		Runtime:       rt,
 	})
 	h := &harness{store: store, rt: rt, cfg: cfg, execSvc: execSvc, leases: leases, quota: quota, artifacts: artifactStore, packages: packages, pipGuard: pipGuard}
 	if h.cfg.Packages.Enabled {

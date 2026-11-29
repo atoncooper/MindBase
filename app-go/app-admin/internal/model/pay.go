@@ -93,11 +93,18 @@ func (PayCallbackLog) TableName() string { return "pay_callback_log" }
 // idempotent seed) and only reads it. app-pay caches the active catalog for 5s,
 // so a console edit becomes visible to order creation within that TTL. Price
 // is integer cents; the code is immutable after creation because pay_order rows
-// keep the sku_code snapshot.
+// keep the sku_code snapshot. The intro fields (description / highlights / badge)
+// are the DB-authoritative product introduction rendered by the user membership
+// page — membership-product copy only, unrelated to homepage/landing copy.
 type PayProduct struct {
-	ID           int64     `gorm:"column:id;primaryKey;autoIncrement" json:"-"`
-	Code         string    `gorm:"column:code;type:varchar(50);not null;uniqueIndex:uk_pay_product_code"`
-	Title        string    `gorm:"column:title;type:varchar(100);not null"`
+	ID    int64  `gorm:"column:id;primaryKey;autoIncrement" json:"-"`
+	Code  string `gorm:"column:code;type:varchar(50);not null;uniqueIndex:uk_pay_product_code"`
+	Title string `gorm:"column:title;type:varchar(100);not null"`
+	// Product introduction copy (app-pay Flyway V12). Description <= 500 runes;
+	// Highlights is a JSON array of strings stored as DB text; Badge is optional.
+	Description  string    `gorm:"column:description;type:varchar(500);not null;default:''"`
+	Highlights   string    `gorm:"column:highlights;type:varchar(2000);not null;default:'[]'"`
+	Badge        string    `gorm:"column:badge;type:varchar(64);not null;default:''"`
 	DurationDays int       `gorm:"column:duration_days;not null"`
 	PriceCents   int64     `gorm:"column:price_cents;not null"`
 	Tier         string    `gorm:"column:tier;type:varchar(20);not null;default:VIP"`

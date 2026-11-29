@@ -14,11 +14,10 @@
 // the service or router packages (dependency direction is
 // router -> service -> repo -> infra, never the reverse).
 //
-// Migration policy: create the five admin_* OWN tables if they do not exist;
-// then run an ADDITIVE AutoMigrate on the three extended models (admin_user,
-// admin_invite, admin_showcase_item) so columns introduced after the initial
-// release are added in place; then seed the default showcase rows when the
-// table is empty. NEVER touch anything else: cloud_shares / cloud_files /
+// Migration policy: create the four admin_* OWN tables if they do not exist;
+// then run an ADDITIVE AutoMigrate on the two extended models (admin_user,
+// admin_invite) so columns introduced after the initial release are added in
+// place. NEVER touch anything else: cloud_shares / cloud_files /
 // cloud_folders / users / rbac_* tables are owned by app-cloud / app-user (live
 // data), and the pay_* tables are owned by app-pay (Flyway) — this service must
 // NEVER AutoMigrate or ALTER either of them (the guard test pins schemaDDL).
@@ -148,8 +147,8 @@ func pingDB(d *gorm.DB) error {
 
 // Migrate creates ONLY the admin-owned tables (CREATE TABLE IF NOT EXISTS),
 // runs an ADDITIVE AutoMigrate on the admin-owned models so post-release
-// columns are added to pre-existing tables, upgrades admin_session in place,
-// and seeds the default showcase rows when that table is empty. NEVER add a
+// columns are added to pre-existing tables, and upgrades admin_session in
+// place. NEVER add a
 // shared / pay_* model here: GORM would silently ALTER a live schema that this
 // service does not own.
 func Migrate() error {
@@ -161,13 +160,10 @@ func Migrate() error {
 	// Additive only: GORM compares the live columns/indexes against these model
 	// tags and adds what is missing. Shared bilirag tables and the app_pay
 	// schema are deliberately absent.
-	if err := DB.AutoMigrate(&model.AdminUser{}, &model.AdminInvite{}, &model.ShowcaseItem{}); err != nil {
+	if err := DB.AutoMigrate(&model.AdminUser{}, &model.AdminInvite{}); err != nil {
 		return fmt.Errorf("auto migrate admin tables: %w", err)
 	}
-	if err := ensureSessionColumns(); err != nil {
-		return err
-	}
-	return seedShowcaseIfEmpty()
+	return ensureSessionColumns()
 }
 
 // ensureSessionColumns brings a pre-existing admin_session table up to date.
@@ -278,59 +274,7 @@ func schemaDDL() []string {
 			constraint uq_admin_invite_token unique (token_hash),
 			index ix_admin_invite_user (admin_user_id)
 		)`,
-		"create table if not exists admin_showcase_item (" +
-			"id            bigint auto_increment primary key," +
-			"`key`         varchar(64)  not null," +
-			"eyebrow       varchar(64)  not null default ''," +
-			"title         varchar(255) not null," +
-			"description   varchar(1000) not null default ''," +
-			"bullets_json  text         null," +
-			"visual_key    varchar(32)  not null default 'chat'," +
-			"cta_label     varchar(64)  not null default ''," +
-			"cta_href      varchar(255) not null default ''," +
-			"tone          varchar(8)   not null default 'light'," +
-			"flip          tinyint(1)   not null default 0," +
-			"sort_order    int          not null default 0," +
-			"enabled       tinyint(1)   not null default 1," +
-			"created_at    datetime     null," +
-			"updated_at    datetime     null," +
-			"constraint uq_admin_showcase_key unique (`key`)," +
-			"index ix_admin_showcase_sort (sort_order)" +
-			")",
 	}
-}
-
-// seedShowcaseIfEmpty inserts the six default landing sections when the table
-// has no rows. Idempotent: an existing catalog (even a partially edited one) is
-// never overwritten.
-func seedShowcaseIfEmpty() error {
-	var n int64
-	if err := DB.Model(&model.ShowcaseItem{}).Count(&n).Error; err != nil {
-		return fmt.Errorf("count showcase items: %w", err)
-	}
-	if n > 0 {
-		return nil
-	}
-	return SeedShowcaseDefaults()
-}
-
-// SeedShowcaseDefaults inserts the six default landing sections when — and only
-// when — the table is empty. Exported so the black-box tests can exercise the
-// idempotent seed against SQLite without running MySQL DDL.
-func SeedShowcaseDefaults() error {
-	var n int64
-	if err := DB.Model(&model.ShowcaseItem{}).Count(&n).Error; err != nil {
-		return fmt.Errorf("count showcase items: %w", err)
-	}
-	if n > 0 {
-		return nil
-	}
-	now := time.Now()
-	items := model.DefaultShowcaseItems(now)
-	if len(items) == 0 {
-		return nil
-	}
-	return DB.Create(&items).Error
 }
 
 // toGormDSN converts mysql+aiomysql://user:pass@host:port/db

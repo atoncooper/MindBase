@@ -35,6 +35,10 @@ type LeaseRepo interface {
 	MarkIdle(ctx context.Context, id string, now, expiresAt time.Time) (bool, error)
 	// Renew extends an unexpired ready/idle lease when it is handed out again.
 	Renew(ctx context.Context, id string, now, expiresAt time.Time) (bool, error)
+	// Extend extends a ready/idle lease even if its TTL already elapsed. Used by
+	// idle keep-alive after a long idle period (Renew intentionally refuses
+	// expired rows so normal reuse semantics stay strict).
+	Extend(ctx context.Context, id string, now, expiresAt time.Time) (bool, error)
 	// SetState is a conditional transition from one of "from" to "to".
 	SetState(ctx context.Context, id string, from []string, to string) (bool, error)
 	// ListExpired returns active leases whose TTL elapsed.

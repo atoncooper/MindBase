@@ -8,6 +8,7 @@ import (
 
 	"app-sandbox/internal/config"
 	"app-sandbox/internal/metrics"
+	"app-sandbox/internal/model"
 	"app-sandbox/internal/repo"
 	"app-sandbox/internal/runtime"
 )
@@ -117,13 +118,48 @@ func (s *Sweeper) SweepOnce(ctx context.Context) (SweepReport, error) {
 		}
 	}
 
+	// 1.5) Idle keep-alive: ready/idle sandboxes stay warm even when nobody uses
+	// them. Renew both the DB lease and the runtime sandbox before they expire;
+	// this is what makes "keep empty sandboxes" different from the old TTL reap.
+	if s.cfg.Lease.KeepIdle {
+		active, aerr := s.leaseRepo.ListActive(ctx, 200)
+		if aerr != nil {
+			slog.Warn("[SWEEPER] idle keep-alive list failed", "err", aerr)
+		} else {
+			renewBefore := now.Add(s.cfg.LeaseTTL() / 2)
+			for _, lease := range active {
+				if lease.State != model.LeaseStateReady && lease.State != model.LeaseStateIdle {
+					continue
+				}
+				if lease.ExpiresAt.After(renewBefore) {
+					continue
+				}
+				renewed, rerr := s.leaseRepo.Extend(ctx, lease.ID, now, now.Add(s.cfg.LeaseTTL()))
+				if rerr != nil || !renewed {
+					slog.Warn("[SWEEPER] idle lease renew failed", "lease", lease.ID, "err", rerr)
+					continue
+				}
+				if lease.RuntimeID != "" {
+					if rerr := s.rt.Renew(ctx, lease.RuntimeID, now.Add(s.cfg.LeaseTTL()+5*time.Minute)); rerr != nil {
+						slog.Warn("[SWEEPER] idle runtime renew failed", "lease", lease.ID, "runtimeId", lease.RuntimeID, "err", rerr)
+					}
+				}
+				s.count("idle_renewed")
+			}
+		}
+	}
+
 	// 2) Expired leases: cancel in-flight work, delete the runtime sandbox, mark
-	// terminated (release handles all three and stays idempotent).
+	// terminated (release handles all three and stays idempotent). With idle
+	// keep-alive on, ready/idle rows are excluded even if a renewal was missed.
 	expired, err := s.leaseRepo.ListExpired(ctx, now, 200)
 	if err != nil {
 		return report, err
 	}
 	for _, lease := range expired {
+		if s.cfg.Lease.KeepIdle && (lease.State == model.LeaseStateReady || lease.State == model.LeaseStateIdle) {
+			continue
+		}
 		if _, rerr := s.leases.Release(ctx, lease.ID, "expired", "sweeper"); rerr != nil {
 			slog.Warn("[SWEEPER] expired lease release failed", "lease", lease.ID, "err", rerr)
 			continue

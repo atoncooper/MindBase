@@ -11,7 +11,7 @@
 
 import { sanitizeError } from "@/lib/error-utils";
 import { emitAppToast } from "@/lib/app-toast";
-import { readCachedBase, resolveApiBase, writeCachedBase } from "./deployment";
+import { localGatewayOrigin, readCachedBase, resolveApiBase, writeCachedBase } from "./deployment";
 import { API_PREFIX } from "./prefix";
 
 // SSR base URL: Next.js server-side fetches (SSR/RSC) have no origin, so they
@@ -44,8 +44,13 @@ export let API_BASE_URL =
 
 if (typeof window !== "undefined") {
     // 上一轮解析结果立即生效（避免每次首屏请求打旧地址），后台再校准。
+    const localBase = localGatewayOrigin();
     const cached = readCachedBase();
-    if (cached !== null) API_BASE_URL = cached + API_PREFIX;
+    if (cached !== null && !localBase) API_BASE_URL = cached + API_PREFIX;
+    if (localBase) {
+      API_BASE_URL = localBase + API_PREFIX;
+      writeCachedBase(localBase);
+    }
     void resolveApiBase(process.env.NEXT_PUBLIC_API_URL || "").then((base) => {
         API_BASE_URL = base + API_PREFIX;
         writeCachedBase(base);

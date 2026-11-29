@@ -191,6 +191,7 @@ func main() {
 		Lifecycle:     lifecycle,
 		ArtifactStore: artifactStore,
 		Packages:      packages,
+		Runtime:       rt,
 	})
 
 	engine := router.New(router.Deps{

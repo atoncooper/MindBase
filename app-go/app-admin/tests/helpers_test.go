@@ -40,7 +40,7 @@ func setupTestDBs(t *testing.T) {
 	t.Helper()
 	prevMain, prevPay := mysql.DB, mysql.PayDB
 	mysql.DB = openTestSQLite(t, &model.AdminUser{}, &model.AdminSession{}, &model.AdminAudit{},
-		&model.AdminInvite{}, &model.ShowcaseItem{})
+		&model.AdminInvite{})
 	mysql.PayDB = openTestSQLite(t,
 		&model.PayOrder{}, &model.PayMembership{}, &model.PayMembershipEvent{},
 		&model.PayCallbackLog{}, &model.PayProduct{}, &model.PayRefundApproval{},
@@ -254,31 +254,37 @@ func seedOrder(t *testing.T, orderNo, skuCode string) {
 // productListBody is the GET /api/pay/products envelope.
 type productListBody struct {
 	Items []struct {
-		ID           int64  `json:"id"`
-		Code         string `json:"code"`
-		Title        string `json:"title"`
-		DurationDays int    `json:"durationDays"`
-		PriceCents   int64  `json:"priceCents"`
-		Tier         string `json:"tier"`
-		Status       string `json:"status"`
-		Sort         int    `json:"sort"`
-		CreatedAt    string `json:"createdAt"`
-		UpdatedAt    string `json:"updatedAt"`
+		ID           int64    `json:"id"`
+		Code         string   `json:"code"`
+		Title        string   `json:"title"`
+		Description  string   `json:"description"`
+		Highlights   []string `json:"highlights"`
+		Badge        string   `json:"badge"`
+		DurationDays int      `json:"durationDays"`
+		PriceCents   int64    `json:"priceCents"`
+		Tier         string   `json:"tier"`
+		Status       string   `json:"status"`
+		Sort         int      `json:"sort"`
+		CreatedAt    string   `json:"createdAt"`
+		UpdatedAt    string   `json:"updatedAt"`
 	} `json:"items"`
 }
 
 // productDetailBody is the POST/PUT success body.
 type productDetailBody struct {
 	Product struct {
-		ID           int64  `json:"id"`
-		Code         string `json:"code"`
-		Title        string `json:"title"`
-		DurationDays int    `json:"durationDays"`
-		PriceCents   int64  `json:"priceCents"`
-		Tier         string `json:"tier"`
-		Status       string `json:"status"`
-		Sort         int    `json:"sort"`
-		CreatedAt    string `json:"createdAt"`
-		UpdatedAt    string `json:"updatedAt"`
+		ID           int64    `json:"id"`
+		Code         string   `json:"code"`
+		Title        string   `json:"title"`
+		Description  string   `json:"description"`
+		Highlights   []string `json:"highlights"`
+		Badge        string   `json:"badge"`
+		DurationDays int      `json:"durationDays"`
+		PriceCents   int64    `json:"priceCents"`
+		Tier         string   `json:"tier"`
+		Status       string   `json:"status"`
+		Sort         int      `json:"sort"`
+		CreatedAt    string   `json:"createdAt"`
+		UpdatedAt    string   `json:"updatedAt"`
 	} `json:"product"`
 }

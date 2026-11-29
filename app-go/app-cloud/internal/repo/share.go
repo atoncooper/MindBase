@@ -154,3 +154,52 @@ func (r *ShareRepo) RevokeAllForFolders(db *gorm.DB, folderIDs []int64) error {
 		Where("folder_id IN ? AND is_revoked = 0", folderIDs).
 		Updates(map[string]any{"is_revoked": true, "updated_at": time.Now()}).Error
 }
+
+// BannedFileShareExists reports whether the owner already has a share of this
+// file whose moderation_status is banned. Such a target may not be re-shared
+// until an admin unbans it.
+func (r *ShareRepo) BannedFileShareExists(db *gorm.DB, uid, fileID int64) (bool, error) {
+	if db == nil || uid <= 0 || fileID <= 0 {
+		return false, nil
+	}
+	var n int64
+	err := db.Model(&model.CloudShare{}).
+		Where("uid = ? AND file_id = ? AND COALESCE(target_type, 'file') = 'file' AND moderation_status = ?",
+			uid, fileID, model.ModerationBanned).
+		Count(&n).Error
+	return n > 0, err
+}
+
+// BannedFolderShareExists reports whether any of the given folders has a banned
+// folder-share (used for ancestor checks on file shares and subtree checks on
+// folder shares).
+func (r *ShareRepo) BannedFolderShareExists(db *gorm.DB, uid int64, folderIDs []int64) (bool, error) {
+	if db == nil || uid <= 0 || len(folderIDs) == 0 {
+		return false, nil
+	}
+	var n int64
+	err := db.Model(&model.CloudShare{}).
+		Where("uid = ? AND target_type = 'folder' AND folder_id IN ? AND moderation_status = ?",
+			uid, folderIDs, model.ModerationBanned).
+		Count(&n).Error
+	return n > 0, err
+}
+
+// BannedTargetsInFolders reports whether any folder in the given set (or any
+// file directly inside one of them) has a banned share. It is used before
+// creating a folder share: a folder share must not expose a banned file or a
+// banned sub-folder through a new link.
+func (r *ShareRepo) BannedTargetsInFolders(db *gorm.DB, uid int64, folderIDs []int64) (bool, error) {
+	if db == nil || uid <= 0 || len(folderIDs) == 0 {
+		return false, nil
+	}
+	var n int64
+	err := db.Table("cloud_shares AS s").
+		Joins("LEFT JOIN cloud_files AS f ON f.id = s.file_id AND COALESCE(s.target_type, 'file') = 'file'").
+		Where("s.uid = ? AND s.moderation_status = ? AND ("+
+			"(s.target_type = 'folder' AND s.folder_id IN ?) OR "+
+			"(COALESCE(s.target_type, 'file') = 'file' AND f.folder_id IN ?))",
+			uid, model.ModerationBanned, folderIDs, folderIDs).
+		Count(&n).Error
+	return n > 0, err
+}

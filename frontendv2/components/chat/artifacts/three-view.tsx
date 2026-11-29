@@ -255,6 +255,43 @@ export function ThreeView({ spec, height = 340 }: { spec: ThreeSpec; height?: nu
       if (spec.axes !== false) {
         const axesSize = radius * 1.25;
         scene.add(new THREE.AxesHelper(axesSize));
+        // Axis labels are part of a "standard" math figure: AxesHelper alone
+        // only shows RGB lines, not what x/y/z mean. Draw readable sprites at
+        // each axis end (colors match AxesHelper: x red, y green, z blue).
+        const addAxisLabel = (text: string, color: string, pos: [number, number, number]) => {
+          const canvas = document.createElement("canvas");
+          canvas.width = 512;
+          canvas.height = 128;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          let fontSize = 64;
+          do {
+            ctx.font = "600 " + fontSize + "px ui-sans-serif, system-ui, sans-serif";
+            fontSize -= 4;
+          } while (fontSize > 28 && ctx.measureText(text).width > 470);
+          ctx.fillStyle = color;
+          ctx.fillText(text, 256, 64);
+          const texture = new THREE.CanvasTexture(canvas);
+          texture.colorSpace = THREE.SRGBColorSpace;
+          const material = new THREE.SpriteMaterial({
+            map: texture,
+            transparent: true,
+            depthWrite: false,
+            depthTest: false,
+          });
+          const sprite = new THREE.Sprite(material);
+          sprite.position.set(pos[0], pos[1], pos[2]);
+          sprite.scale.set(axesSize * 0.9, axesSize * 0.225, 1);
+          sprite.renderOrder = 10;
+          scene.add(sprite);
+        };
+        const labels = spec.axisLabels ?? {};
+        const offset = axesSize * 1.08;
+        addAxisLabel(labels.x?.trim() || "x", "#ef4444", [offset, 0, 0]);
+        addAxisLabel(labels.y?.trim() || "y", "#22c55e", [0, offset, 0]);
+        addAxisLabel(labels.z?.trim() || "z", "#3b82f6", [0, 0, offset]);
       }
       if (spec.grid !== false) {
         const gridSize = radius * 2.6;
@@ -368,6 +405,33 @@ export function ThreeView({ spec, height = 340 }: { spec: ThreeSpec; height?: nu
             </span>
           ))}
           {skipped > 0 && <span>有 {skipped} 个图元因表达式无法解析已跳过</span>}
+        </div>
+      )}
+      {(spec.caption || spec.axisLabels) && (
+        <div className="mt-2 space-y-1 text-[11px] leading-relaxed text-tertiary">
+          {spec.axisLabels && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {spec.axisLabels.x && (
+                <span className="inline-flex items-center gap-1">
+                  <span aria-hidden="true" className="inline-block h-2 w-2 rounded-sm bg-[#ef4444]" />
+                  x：{spec.axisLabels.x}
+                </span>
+              )}
+              {spec.axisLabels.y && (
+                <span className="inline-flex items-center gap-1">
+                  <span aria-hidden="true" className="inline-block h-2 w-2 rounded-sm bg-[#22c55e]" />
+                  y：{spec.axisLabels.y}
+                </span>
+              )}
+              {spec.axisLabels.z && (
+                <span className="inline-flex items-center gap-1">
+                  <span aria-hidden="true" className="inline-block h-2 w-2 rounded-sm bg-[#3b82f6]" />
+                  z：{spec.axisLabels.z}
+                </span>
+              )}
+            </div>
+          )}
+          {spec.caption && <div className="text-secondary">{spec.caption}</div>}
         </div>
       )}
     </div>

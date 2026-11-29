@@ -81,8 +81,10 @@ execution:
   idempotencyTtlSeconds: 300 # optional Idempotency-Key window
 
 lease:
-  ttlSeconds: 1800           # lease TTL (plan: 30min)
+  ttlSeconds: 1800           # lease TTL; also the idle renewal window
   maxPerUid: 3               # hard ceiling; quota sandbox_concurrent is usually lower
+  idleKeepAlive: true        # keep ready/idle sandboxes alive when unused (no cold start)
+
 
 admission:
   maxConcurrent: 8           # global in-flight executions
