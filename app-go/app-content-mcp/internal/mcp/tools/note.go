@@ -42,7 +42,7 @@ func (t *NoteRegistry) wrap(name string, h server.ToolHandlerFunc) server.ToolHa
 // wrap(), which owns request-id scoping, panic recovery and the per-call log.
 func (t *NoteRegistry) Register(s *server.MCPServer) {
 	s.AddTool(mcp.NewTool("save_note",
-		mcp.WithDescription("保存一篇 Markdown 笔记到用户的笔记库。调用后笔记即持久化，无需再输出笔记正文。"),
+		mcp.WithDescription("保存一篇 Markdown 笔记到用户的笔记库。调用后笔记即持久化，无需再输出笔记正文。conversation 会话笔记按「会话 + 标题」去重：同标题重复保存会更新原笔记，不会创建重复笔记。"),
 		mcp.WithString("title", mcp.Required(), mcp.Description("笔记标题（最长 500 字符）")),
 		mcp.WithString("target_type", mcp.Required(),
 			mcp.Description("笔记关联的对象类型：video（视频笔记）| cloud_file（云盘文档笔记）| conversation（会话笔记，target_id=chat_session_id）")),
@@ -132,6 +132,28 @@ func (t *NoteRegistry) saveNote(ctx context.Context, req mcp.CallToolRequest) (*
 	}
 	if contentMD == "" {
 		return kit.Error("缺少 content_md：请提供完整的 Markdown 正文"), nil
+	}
+
+	// Conversation notes are one-per-title per chat: if the agent retries
+	// save_note (or refines the same note), update the existing row instead of
+	// creating a visible duplicate. Other target types keep create semantics.
+	if targetType == "conversation" {
+		if existing, _, lerr := t.client.List(ctx, "conversation", 1, 100); lerr == nil {
+			for i := range existing {
+				if existing[i].TargetID == targetID && existing[i].Title == title {
+					detail, uerr := t.client.Update(ctx, existing[i].UUID, noteup.UpdateBody{
+						Title:     &title,
+						ContentMD: &contentMD,
+					})
+					if uerr != nil {
+						return kit.Error(noteUpstreamErr("保存失败", uerr)), nil
+					}
+					return kit.Text(fmt.Sprintf("已更新会话笔记《%s》（uuid=%s）；同名笔记不会重复创建", detail.Title, detail.UUID)), nil
+				}
+			}
+		} else {
+			slog.WarnContext(ctx, "[CONTENTMCP] conversation note dedupe lookup failed; creating new note", "err", lerr)
+		}
 	}
 
 	detail, err := t.client.Create(ctx, noteup.CreateBody{

@@ -14,7 +14,7 @@
 import { useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { Search, X, Plus, Pin, NotebookPen } from "lucide-react";
-import type { NoteMeta } from "@/lib/api/notes";
+import { parseNoteTime, type NoteMeta } from "@/lib/api/notes";
 import { cn } from "@/lib/utils";
 
 interface NotesListProps {
@@ -49,7 +49,7 @@ function targetLabel(note: NoteMeta): string {
 }
 
 function timeAgo(iso: string): string {
-    const date = new Date(iso);
+    const date = parseNoteTime(iso);
     if (Number.isNaN(date.getTime())) return "";
     const diff = Date.now() - date.getTime();
     const min = Math.floor(diff / 60000);
@@ -63,7 +63,7 @@ function timeAgo(iso: string): string {
 }
 
 function bucketOf(iso: string): string {
-    const date = new Date(iso);
+    const date = parseNoteTime(iso);
     if (Number.isNaN(date.getTime())) return "更早";
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
