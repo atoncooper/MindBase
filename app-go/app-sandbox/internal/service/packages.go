@@ -464,7 +464,32 @@ func (s *PackageService) runInstall(ctx context.Context, build *model.SandboxPac
 		MountPath: mount,
 		ReadOnly:  false,
 	}
-	builder, err := s.createBuilder(ctx, build.ID, []runtime.VolumeMount{volume}, timeout)
+	// Installs are ADDITIVE: a new layer starts from a copy of the currently
+	// active layer, then pip installs the new specs on top. Without the copy the
+	// active layer would contain only the newest specs and every previously
+	// installed package would silently disappear from the console.
+	volumes := []runtime.VolumeMount{volume}
+	oldMountPath := "/opt/sandbox-packages-old"
+	inherited := 0
+	if active, aerr := s.packages.GetActiveLayer(ctx); aerr == nil && active != nil {
+		oldSub := strings.TrimSpace(active.ActiveSubPath)
+		if oldSub != "" && oldSub != subPath {
+			volumes = append(volumes, runtime.VolumeMount{
+				Name:      "packages-old",
+				ClaimName: s.cfg.Packages.LayerVolume,
+				SubPath:   oldSub,
+				MountPath: oldMountPath,
+				ReadOnly:  true,
+			})
+			if rows, lerr := s.packages.ListInstalledPackages(ctx); lerr == nil {
+				inherited = len(rows)
+			}
+			s.appendLog(ctx, build, fmt.Sprintf("继承现有包层 %s（%d 个包），将在此基础上增量安装", oldSub, inherited))
+		}
+	} else if aerr != nil && !errors.Is(aerr, repo.ErrNotFound) {
+		s.appendLog(ctx, build, "读取现有包层失败（将创建独立新层）: "+aerr.Error())
+	}
+	builder, err := s.createBuilder(ctx, build.ID, volumes, timeout)
 	if err != nil {
 		s.fail(ctx, build, "创建构建沙箱失败: "+err.Error())
 		return
@@ -480,6 +505,12 @@ func (s *PackageService) runInstall(ctx context.Context, build *model.SandboxPac
 
 	s.setStage(ctx, build, "installing")
 	command := s.pipInstallCommand(mount, false, decodeSpecs(build.SpecsJSON))
+	if len(volumes) > 1 {
+		// Copy the inherited layer first so pip only resolves/installs the new
+		// specs (existing distributions keep their files and RECORD entries).
+		command = "if [ -d " + shellQuotePath(oldMountPath) + " ]; then cp -a " +
+			shellQuotePath(oldMountPath) + "/. " + shellQuotePath(mount) + "/ || exit 1; fi; " + command
+	}
 	if !s.execBuilderLong(ctx, build, builder.ID, command, timeout, "安装依赖") {
 		s.cleanupLayer(ctx, build, volume)
 		return

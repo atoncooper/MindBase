@@ -502,3 +502,60 @@ func TestPackageLogsRedactIndexCredentials(t *testing.T) {
 		t.Fatalf("build log lost the index host: %s", done.LogText)
 	}
 }
+
+// TestPackageInstallInheritsExistingLayer pins the additive model: installing B
+// after A copies A's active subPath into the new layer (packages-old mount) so A's
+// packages stay installed instead of silently disappearing.
+func TestPackageInstallInheritsExistingLayer(t *testing.T) {
+	env := newTestEnv(t, packageFakeOptions("4096", 0), enablePackagesConfig)
+	ctx := context.Background()
+	buildA, err := env.packages.StartInstall(ctx, []string{"requests"}, "", "ops", "req-add-a")
+	if err != nil {
+		t.Fatalf("start install A: %v", err)
+	}
+	if done := env.waitBuild(t, buildA.ID); done.Status != model.PackageStatusPublished {
+		t.Fatalf("install A status = %s error=%s", done.Status, done.Error)
+	}
+	buildB, err := env.packages.StartInstall(ctx, []string{"urllib3"}, "", "ops", "req-add-b")
+	if err != nil {
+		t.Fatalf("start install B: %v", err)
+	}
+	done := env.waitBuild(t, buildB.ID)
+	if done.Status != model.PackageStatusPublished {
+		t.Fatalf("install B status = %s error=%s log=%s", done.Status, done.Error, done.LogText)
+	}
+	if !strings.Contains(done.LogText, "继承现有包层") {
+		t.Fatalf("install B log lacks inheritance: %s", done.LogText)
+	}
+	specs := env.rt.CreatedSpecs()
+	var second *runtime.CreateSpec
+	count := 0
+	for i := range specs {
+		if specs[i].Purpose == PurposePackageBuild {
+			count++
+			if count == 2 {
+				second = &specs[i]
+			}
+		}
+	}
+	if second == nil {
+		t.Fatalf("second builder spec not found (%d builds)", count)
+	}
+	var inherited *runtime.VolumeMount
+	for i := range second.Volumes {
+		if second.Volumes[i].Name == "packages-old" {
+			inherited = &second.Volumes[i]
+		}
+	}
+	if inherited == nil || inherited.SubPath != "v-"+buildA.ID || !inherited.ReadOnly {
+		t.Fatalf("second builder does not mount the previous layer read-only: %+v", second.Volumes)
+	}
+	layer, err := env.store.GetActiveLayer(ctx)
+	if err != nil || layer.ActiveBuildID != buildB.ID || layer.ActiveSubPath != "v-"+buildB.ID {
+		t.Fatalf("active layer after B = %+v err=%v", layer, err)
+	}
+	installed, err := env.store.ListInstalledPackages(ctx)
+	if err != nil || len(installed) != 3 {
+		t.Fatalf("installed after B = %v err=%v", installed, err)
+	}
+}

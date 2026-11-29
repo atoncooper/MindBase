@@ -264,3 +264,7 @@ app-admin 经 `/api/sandbox/*` 透传）：
 - **测试**：`app-go/app-sandbox/tests/packages_search_test.go`（httptest 伪造 PEP 691 索引与 PyPI JSON，
   覆盖过滤/前缀/limit/去重、磁盘缓存复用、版本排序、非法输入与 5xx 映射）；
   `app-go/app-admin/tests/sandbox_package_search_test.go`（代理参数白名单、body 透传、400 回显、5xx→502）。
+- **增量安装**：每次安装会先把当前 active 层复制到新 subPath（builder 以只读方式挂载旧层），
+  再在其上 pip 安装本次所选包；因此“已安装包”是累积集合，不会被最近一次安装覆盖。回滚仍可切回
+  历史完整快照。
+

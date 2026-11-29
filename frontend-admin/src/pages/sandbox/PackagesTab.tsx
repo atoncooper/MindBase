@@ -941,7 +941,7 @@ export default function PackagesTab({ isAdmin }: { isAdmin: boolean }) {
           showIcon
           style={{ marginBottom: 12 }}
           message="将构建新的全局包层并立即生效"
-          description="新 lease 挂载新包层；已在运行/空闲的旧 lease 保持原挂载。构建失败不会影响当前生效包层。"
+          description="新包层会先继承当前已安装依赖，再增量安装本次所选包（不会丢失已有包）。新 lease 挂载新包层；已在运行/空闲的旧 lease 保持原挂载。构建失败不会影响当前生效包层。"
         />
         <PackagePicker
           key={installOpen ? "install-open" : "install-closed"}
