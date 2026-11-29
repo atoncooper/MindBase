@@ -456,7 +456,7 @@ build_san_list() {
 		# compose DNS name (one dev CA, SAN-based identity, no per-service CA).
 		for _alias in app-user app-ts app-cloud app-admin app-kg app-content \
 			app-content-mcp app-pay app-pay-test app-task apisix openresty frontend \
-			higress sandbox minio mysql mongo redis milvus neo4j etcd; do
+			higress sandbox app-sandbox minio mysql mongo redis milvus neo4j etcd; do
 			printf 'DNS.X=%s\n' "$_alias"
 		done
 		if [ "$EXTRA_SAN" != "" ]; then
