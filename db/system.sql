@@ -83,7 +83,6 @@ create table quiz_sets
     source_type       varchar(20)  null,
     source_pages      json         null,
     chat_session_id   varchar(64)  null,
-    bvid_count        int          null,
     status            varchar(20)  null,
     error_message     text         null,
     total_score       int          null,

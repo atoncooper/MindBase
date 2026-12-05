@@ -17,7 +17,7 @@ class InternalAuthFilterTest {
 
     private static InternalAuthFilter filter(String configuredKey) {
         PayProperties props = TestPayProperties.builder()
-                .internal(new PayProperties.Internal("executor-token", configuredKey))
+                .internal(new PayProperties.Internal(configuredKey))
                 .build();
         return new InternalAuthFilter(props, mock(PayMetrics.class));
     }
@@ -64,26 +64,10 @@ class InternalAuthFilterTest {
     }
 
     @Test
-    void executorCallbackPathIsExemptFromInternalKey() throws Exception {
-        // app-task 直接 POST executor_url（不经 APISIX，没有 X-Internal-Key），只由 executor token 守门
-        PayMetrics metrics = mock(PayMetrics.class);
-        PayProperties props = TestPayProperties.builder()
-                .internal(new PayProperties.Internal("executor-token", ""))
-                .build();
-        MockFilterChain chain = new MockFilterChain();
-        new InternalAuthFilter(props, metrics).doFilter(
-                new MockHttpServletRequest("POST", "/internal/pay/timeout/execute"),
-                new MockHttpServletResponse(), chain);
-
-        assertThat(chain.getRequest()).isNotNull();
-        verifyNoInteractions(metrics);
-    }
-
-    @Test
     void rejectedRequestIncrementsSecurityMetric() throws Exception {
         PayMetrics metrics = mock(PayMetrics.class);
         PayProperties props = TestPayProperties.builder()
-                .internal(new PayProperties.Internal("executor-token", "s3cret"))
+                .internal(new PayProperties.Internal("s3cret"))
                 .build();
         new InternalAuthFilter(props, metrics).doFilter(
                 request("/internal/pay/grant", "wrong"),

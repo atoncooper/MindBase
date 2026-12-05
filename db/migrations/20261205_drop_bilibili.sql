@@ -27,4 +27,9 @@ DROP TABLE IF EXISTS video;                     -- video pages
 DROP TABLE IF EXISTS collection;                -- favorites -> videos mapping
 DROP TABLE IF EXISTS favorite_folders;          -- Bilibili favorite folders
 
+-- OAuth credentials that are now unusable: Bilibili SESSDATA (encrypted
+-- access_token in user_oauth.provider='bilibili') and WeChat tokens (WeChat
+-- login was removed with the login cleanup). Accounts themselves stay intact.
+DELETE FROM user_oauth WHERE provider IN ('bilibili', 'wechat');
+
 SET FOREIGN_KEY_CHECKS = 1;

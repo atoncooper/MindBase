@@ -1134,7 +1134,6 @@ export class QuizGenerationService {
     payloads: AgentQuestionPayload[],
     questionCount: number,
     label: string,
-    bvidCount = 0,
   ): Promise<void> {
     if (payloads.length === 0) {
       await this.failGeneration(
@@ -1148,7 +1147,7 @@ export class QuizGenerationService {
     if (status === "partial") {
       log.warn("[QUIZ_GEN] below requested count: " + payloads.length + "/" + questionCount + " → partial (kept)");
     }
-    await this.deps.appQuiz.finalizeSet(uid, quizUuid, payloads, status, undefined, bvidCount);
+    await this.deps.appQuiz.finalizeSet(uid, quizUuid, payloads, status);
     log.info("[QUIZ_GEN] " + label + " quiz_uuid=" + quizUuid + " questions=" + payloads.length + " status=" + status);
   }
 
@@ -1240,7 +1239,6 @@ export class QuizGenerationService {
       difficulty,
       questionCount,
       typeDistribution: distribution,
-      folderIds: [],
       sourceType: source.mode === "wrong_answers" ? "ai_wrong_answers" : "ai_free",
       status: "generating",
       // 蓝本卷面总分（408=150 / 数学=150 / 政治英=100…）；无蓝本 → 通用 100
@@ -1482,7 +1480,7 @@ export class QuizGenerationService {
       // 这里要显式落回 partial 终态（防清扫器把无主 generating 判 failed）。
       log.error("[QUIZ_GEN] resume run failed quiz_uuid=" + quizUuid + ": " + (err instanceof Error ? err.message : String(err)));
       try {
-        await this.deps.appQuiz.finalizeSet(uid, quizUuid, existingDicts.map(toQuestionPayload), "partial", undefined, 0);
+        await this.deps.appQuiz.finalizeSet(uid, quizUuid, existingDicts.map(toQuestionPayload), "partial");
       } catch (finErr) {
         log.error("[QUIZ_GEN] resume fail-close failed quiz_uuid=" + quizUuid + ": " + (finErr instanceof Error ? finErr.message : String(finErr)));
       }
@@ -1566,7 +1564,6 @@ export class QuizGenerationService {
       difficulty,
       questionCount: input.questionCount,
       typeDistribution: distribution,
-      folderIds: [],
       sourceType: input.mode === "wrong_images" ? "ai_wrong_images" : "ai_mimic",
       sourcePages: input.files.map((f) => ({ filename: f.filename, size: f.buffer.length })),
       status: "generating",
@@ -1645,7 +1642,6 @@ export class QuizGenerationService {
       difficulty,
       questionCount,
       typeDistribution: distribution,
-      folderIds: [],
       sourceType: "ai_standard",
       status: "generating",
       totalScore: blueprint ? blueprintExamTotal(blueprint) : 100,

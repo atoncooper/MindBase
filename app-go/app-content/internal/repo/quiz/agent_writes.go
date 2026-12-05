@@ -39,7 +39,6 @@ type AgentQuestion struct {
 	CorrectAnswer  json.RawMessage `json:"correct_answer,omitempty"`
 	Explanation    string          `json:"explanation"`
 	Keywords       []string        `json:"keywords,omitempty"`
-	BVID           string          `json:"bvid,omitempty"`
 	ChunkID        string          `json:"chunk_id,omitempty"`
 	SourceSegment  string          `json:"source_segment,omitempty"`
 	AnswerTemplate string          `json:"answer_template,omitempty"`
@@ -71,7 +70,6 @@ type QuizSetInput struct {
 	TotalScore       *int
 	PassingScore     *int
 	QualityMetrics   json.RawMessage
-	BVIDCount        int
 	Questions        []AgentQuestion
 }
 
@@ -138,11 +136,11 @@ func (r *Repo) CreateQuizSet(ctx context.Context, in QuizSetInput) (string, erro
 		"INSERT INTO quiz_sets "+
 			"(quiz_uuid, uid, title, question_count, type_distribution, difficulty, folder_ids, "+
 			"source_type, source_pages, chat_session_id, status, total_score, passing_score, "+
-			"bvid_count, quality_metrics, completed_at, created_at, updated_at) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			"quality_metrics, completed_at, created_at, updated_at) "+
+			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		quizUUID, in.UID, in.Title, questionCount, string(distJSON), difficulty, string(folderJSON),
 		sourceType, sourcePages, in.ChatSessionID, status, in.TotalScore, in.PassingScore,
-		in.BVIDCount, quality, completedAt, now, now,
+		quality, completedAt, now, now,
 	).Error
 	if err != nil {
 		return "", fmt.Errorf("insert quiz_sets: %w", err)
@@ -244,16 +242,16 @@ func (r *Repo) insertQuestionMetadata(ctx context.Context, quizUUID string, q Ag
 	}
 	res := r.DB.Exec(
 		"INSERT INTO quiz_questions "+
-			"(quiz_uuid, question_uuid, bvid, chunk_id, source_segment, question_type, difficulty, "+
+			"(quiz_uuid, question_uuid, chunk_id, source_segment, question_type, difficulty, "+
 			"question_text, options, correct_answer, explanation, keywords, "+
 			"answer_template, scoring_rubric, model_answer, is_valid, created_at) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?) "+
+			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?) "+
 			"ON DUPLICATE KEY UPDATE question_text = VALUES(question_text), options = VALUES(options), "+
 			"correct_answer = VALUES(correct_answer), explanation = VALUES(explanation), "+
 			"keywords = VALUES(keywords), difficulty = VALUES(difficulty), "+
-			"bvid = VALUES(bvid), chunk_id = VALUES(chunk_id), source_segment = VALUES(source_segment), "+
+			"chunk_id = VALUES(chunk_id), source_segment = VALUES(source_segment), "+
 			"answer_template = VALUES(answer_template), scoring_rubric = VALUES(scoring_rubric), model_answer = VALUES(model_answer)",
-		quizUUID, questionUUID, q.BVID, q.ChunkID, q.SourceSegment, effectiveQuestionType(q),
+		quizUUID, questionUUID, q.ChunkID, q.SourceSegment, effectiveQuestionType(q),
 		strings.TrimSpace(q.Difficulty), q.Question, optionsMeta, correctMeta, q.Explanation,
 		keywordsMeta, q.AnswerTemplate, rubricMeta, q.ModelAnswer, now,
 	)
@@ -313,7 +311,6 @@ func buildQuestionDoc(quizUUID string, uid int64, q AgentQuestion, now time.Time
 		"correct_answer":   correct,
 		"explanation":      q.Explanation,
 		"keywords":         keywordsJSON,
-		"bvid":             q.BVID,
 		"chunk_id":         q.ChunkID,
 		"source_segment":   q.SourceSegment,
 		"answer_template":  q.AnswerTemplate,
@@ -390,7 +387,7 @@ func (r *Repo) mapQuestionUUIDsByText(ctx context.Context, quizUUID string) map[
 // questions incrementally; uuids of texts that already exist are REUSED here so
 // the MySQL metadata upsert (keyed by question_uuid) updates the checkpoint
 // rows instead of duplicating them.
-func (r *Repo) FinalizeQuizSet(ctx context.Context, quizUUID string, uid int64, status string, questions []AgentQuestion, qualityMetrics json.RawMessage, bvidCount int) error {
+func (r *Repo) FinalizeQuizSet(ctx context.Context, quizUUID string, uid int64, status string, questions []AgentQuestion, qualityMetrics json.RawMessage) error {
 	now := time.Now().UTC()
 	// uuid 由本函数统一生成:Mongo 文档与 MySQL 元数据行必须共用同一个
 	// question_uuid(错题本/导出按它 JOIN)。checkpoint 已落库的题干复用其
@@ -423,8 +420,8 @@ func (r *Repo) FinalizeQuizSet(ctx context.Context, quizUUID string, uid int64, 
 	}
 	res := r.DB.WithContext(ctx).Exec(
 		"UPDATE quiz_sets SET status = ?, question_count = ?, quality_metrics = COALESCE(?, quality_metrics), "+
-			"bvid_count = ?, completed_at = ?, updated_at = ? WHERE quiz_uuid = ? AND uid = ?",
-		status, len(questions), quality, bvidCount, now, now, quizUUID, uid,
+			"completed_at = ?, updated_at = ? WHERE quiz_uuid = ? AND uid = ?",
+		status, len(questions), quality, now, now, quizUUID, uid,
 	)
 	if res.Error != nil {
 		return res.Error

@@ -26,7 +26,6 @@ type AgentQuestion struct {
 	CorrectAnswer  json.RawMessage `json:"correct_answer,omitempty"`
 	Explanation    string          `json:"explanation"`
 	Keywords       []string        `json:"keywords,omitempty"`
-	BVID           string          `json:"bvid,omitempty"`
 	ChunkID        string          `json:"chunk_id,omitempty"`
 	SourceSegment  string          `json:"source_segment,omitempty"`
 	AnswerTemplate string          `json:"answer_template,omitempty"`
@@ -139,7 +138,7 @@ func (s *Store) CreateQuizSet(ctx context.Context, uid int64, draft QuizSetDraft
 }
 
 // FinalizeQuizSet saves the generated questions and flips the row terminal.
-func (s *Store) FinalizeQuizSet(ctx context.Context, uid int64, quizUUID, status string, questions []AgentQuestion, qualityMetrics json.RawMessage, bvidCount int) (map[string]interface{}, error) {
+func (s *Store) FinalizeQuizSet(ctx context.Context, uid int64, quizUUID, status string, questions []AgentQuestion, qualityMetrics json.RawMessage) (map[string]interface{}, error) {
 	if uid <= 0 {
 		return nil, fmt.Errorf("%w: uid 必填", ErrInvalidInput)
 	}
@@ -161,7 +160,7 @@ func (s *Store) FinalizeQuizSet(ctx context.Context, uid int64, quizUUID, status
 	if err := ValidateQuestions(questions); err != nil {
 		return nil, err
 	}
-	if err := s.Repo.FinalizeQuizSet(ctx, quizUUID, uid, status, ToRepoQuestions(questions), qualityMetrics, bvidCount); err != nil {
+	if err := s.Repo.FinalizeQuizSet(ctx, quizUUID, uid, status, ToRepoQuestions(questions), qualityMetrics); err != nil {
 		if errors.Is(err, repo.ErrQuizSetNotFound) {
 			return nil, ErrInvalidInput
 		}
@@ -296,7 +295,6 @@ func ToRepoQuestions(questions []AgentQuestion) []repo.AgentQuestion {
 			CorrectAnswer:  q.CorrectAnswer,
 			Explanation:    q.Explanation,
 			Keywords:       q.Keywords,
-			BVID:           q.BVID,
 			ChunkID:        q.ChunkID,
 			SourceSegment:  q.SourceSegment,
 			AnswerTemplate: q.AnswerTemplate,

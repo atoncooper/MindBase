@@ -13,11 +13,11 @@ import javax.sql.DataSource;
 import java.time.Clock;
 
 /**
- * The data source is built from pay.rdbms (rather than spring.datasource),
- * keeping the PAY__RDBMS__URL contract identical in shape to app-task's APPTASK__RDBMS__URL.
+ * The data source is built from pay.rdbms (rather than spring.datasource), so the
+ * PAY__RDBMS__URL contract stays independent from Spring's datasource auto-config.
  *
  * <p>⚠️ The DataSource is built manually, so yaml properties like spring.datasource.hikari.* have no
- * effect on this bean; connection pool parameters must be coded here; TimeoutExecutionQueue's worker count
+ * effect on this bean; connection pool parameters must be coded here; the fallback-job worker count
  * (pay.job.executor-workers) is anchored to this pool size and enforced below with a startup assertion
  * (configuration drift is better refused at startup).
  */

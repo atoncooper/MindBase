@@ -50,7 +50,6 @@ func schemaDDL() []string {
 			source_type       varchar(20)  null,
 			source_pages      json         null,
 			chat_session_id   varchar(64)  null,
-			bvid_count        int          null,
 			status            varchar(20)  null,
 			error_message     text         null,
 			total_score       int          null,
@@ -114,7 +113,6 @@ func schemaDDL() []string {
 			id             int auto_increment primary key,
 			quiz_uuid      varchar(64) not null,
 			question_uuid  varchar(64) not null,
-			bvid           varchar(20) null,
 			chunk_id       varchar(20) null,
 			source_segment text        null,
 			question_type  varchar(20) not null,
@@ -134,7 +132,6 @@ func schemaDDL() []string {
 			constraint uq_quiz_questions_question_uuid unique (question_uuid),
 			index ix_quiz_questions_quiz_uuid (quiz_uuid)
 		)`,
-		
 	}
 }
 

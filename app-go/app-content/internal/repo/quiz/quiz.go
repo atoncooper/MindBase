@@ -79,7 +79,6 @@ type ExportRow struct {
 	Options               json.RawMessage `json:"options"`
 	Explanation           *string         `json:"explanation"`
 	SourceSegment         *string         `json:"source_segment"`
-	Bvid                  *string         `json:"bvid"`
 	UserAnswer            json.RawMessage `json:"user_answer"`
 	UserAnswerText        *string         `json:"user_answer_text"`
 	IsCorrect             *bool           `json:"is_correct"`
@@ -165,7 +164,7 @@ func (r *Repo) ListExportRecords(ctx context.Context, uid int64) ([]ExportRow, e
 		    qs.quiz_uuid, qs.folder_ids,
 		    qq.question_uuid, qq.question_type, qq.difficulty,
 		    qq.question_text, qq.options, qq.explanation,
-		    qq.source_segment, qq.bvid,
+		    qq.source_segment,
 		    qa.user_answer, qa.user_answer_text, qa.is_correct,
 		    qa.correct_answer_snapshot,
 		    qsub.submission_uuid, qsub.submitted_at

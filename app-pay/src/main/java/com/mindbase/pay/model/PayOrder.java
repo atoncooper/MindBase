@@ -46,7 +46,6 @@ public class PayOrder {
 
     /**
      * Optimistic-lock version: 1 on creation, atomically incremented by the conditional-update SQL on each state transition.
-     * The app-task timeout delegation carries the version from registration time; if the version no longer matches when the executor runs, the order was updated (e.g. paid) and the delegation is void.
      */
     private int version = 1;
 

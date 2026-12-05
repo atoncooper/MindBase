@@ -54,14 +54,6 @@ class MapperXmlConsistencyTest {
     }
 
     @Test
-    void timeoutExecutorCannotCloseNonExpiredOrder() throws Exception {
-        // trust-boundary hardening: even if the executor is spoof-called from the same network, the SQL requires expires_at <= now
-        String xml = Files.readString(MAPPER_XML_DIR.resolve("PayOrderMapper.xml"));
-        String stmt = statement(xml, "closeOrderAtVersion");
-        assertThat(stmt).contains("expires_at &lt;= #{now}");
-    }
-
-    @Test
     void refundPrevStatusIsCapturedBeforeStatusIsOverwritten() throws Exception {
         // MySQL evaluates assignments left to right: refund_prev_status must be assigned before status, otherwise it records REFUNDING
         String xml = Files.readString(MAPPER_XML_DIR.resolve("PayOrderMapper.xml"));

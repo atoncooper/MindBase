@@ -4,7 +4,7 @@ server:
   shutdown: graceful
   tomcat:
     threads:
-      # 显式声明（默认 200 保留）：出网 HTTP（支付宝/app-task）都在这些线程上发生，
+      # 显式声明（默认 200 保留）：出网 HTTP（支付宝渠道）都在这些线程上发生，
       # 与 Hikari pool-size 的关系见 pay.rdbms.pool-size 注释
       max: 400
       min-spare: 20
@@ -103,9 +103,6 @@ pay:
     # local development allows an empty token (loopback + the switch is the gate); the container profile enforces a token
     require-token: false
   internal:
-    # executor callback token: when non-empty, /internal/pay/timeout/execute enforces the query token;
-    # the token is delivered via the registered executor_url query string (app-task POSTs it as-is, no change needed).
-    executor-token: ${PAY_EXECUTOR_TOKEN:}
     # /internal/pay/* 服务端二次校验（X-Internal-Key）：APISIX 在 key-auth 之后注入；
     # 默认回落到共享内部 key；docker profile 启动自检要求非空（fail-closed）。
     api-key: ${PAY_INTERNAL_KEY:${APISIX_CONSUMER_KEY:}}
@@ -129,19 +126,6 @@ pay:
     order-cooldown-seconds: 30
     # 全局下单闸门：单实例每分钟建单上限（防 Sybil 洪水，0=关闭；多实例各自计数，见 docs）
     global-orders-per-minute: 600
-  apptask:
-    # timeout delegation registration (plan/1.0.8): after the order transaction commits, register a precise
-    # timed task with app-task; registration failure does not block the order and fallback polling takes over.
-    # In local development APISIX is reachable through the host port.
-    # executor-base-url changed to https along with server-side HTTPS (app-task validates the callback via the CA certificate)
-    base-url: ${APPTASK_BASE_URL:http://127.0.0.1:9080}
-    consumer-key: ${APISIX_CONSUMER_KEY:}  # fail-closed: unset = delegation registration auth fails -> fallback polling takes over (never fall back to a guessable key)
-    register-enabled: true
-    executor-base-url: ${PAY_EXECUTOR_BASE_URL:https://127.0.0.1:8002}
-    # 注册异步化：afterCommit 只投递到有界队列，出网 HTTP 不再占用请求线程；
-    # 队列满/线程池拒绝 = warn + 审计，兜底轮询接管
-    register-threads: 2
-    register-queue-capacity: 1000
   job:
     # executor concurrency self-limits: worker count is anchored to the DB connection pool (Hikari 10 -> 8); a full queue fails fast with 503
     executor-workers: 8

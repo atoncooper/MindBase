@@ -34,7 +34,10 @@ set -euo pipefail
 
 COMPOSE="docker compose"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MIGRATION="$ROOT/db/migrations/20261205_drop_bilibili.sql"
+# Every drop_*.sql migration is applied in lexical (date) order; later waves may
+# add more (e.g. quiz bvid columns). Keep the glob in sync with db/migrations/.
+MIGRATIONS=()
+while IFS= read -r f; do MIGRATIONS+=("$f"); done < <(ls -1 "$ROOT"/db/migrations/*drop_*.sql 2>/dev/null | sort)
 
 ASSUME_YES=0
 PURGE_VOLUMES=0
@@ -56,10 +59,16 @@ for arg in "$@"; do
   esac
 done
 
-if [ ! -f "$MIGRATION" ]; then
-  echo "ERROR: missing migration: $MIGRATION" >&2
+if [ "${#MIGRATIONS[@]}" -eq 0 ]; then
+  echo "ERROR: no db/migrations/*drop_*.sql found under $ROOT/db/migrations" >&2
   exit 2
 fi
+for m in "${MIGRATIONS[@]}"; do
+  if [ ! -f "$m" ]; then
+    echo "ERROR: missing migration: $m" >&2
+    exit 2
+  fi
+done
 
 run() {
   if [ "$DRY_RUN" = "1" ]; then
@@ -90,21 +99,23 @@ compose_exec() {
 
 echo "=== MindBase Bilibili data deletion (IRREVERSIBLE) ==="
 echo "repo      : $ROOT"
-echo "migration : $MIGRATION"
+echo "migrations:"; for m in "${MIGRATIONS[@]}"; do echo "            $(basename "$m")"; done
 echo "mode      : $([ "$DRY_RUN" = "1" ] && echo dry-run || echo execute)"
 if [ "$ASSUME_YES" != "1" ] && [ "$DRY_RUN" != "1" ]; then
   echo "refusing to continue without --yes (this deletes production data)" >&2
   exit 1
 fi
 
-# ── 1. MySQL: Bilibili tables (FK-safe order inside the migration) ──────────
-echo "--- [1/5] MySQL mind_base: drop Bilibili tables ---"
-if [ "$DRY_RUN" = "1" ]; then
-  echo "[dry-run] $COMPOSE exec -T mysql mysql -uroot ... $MYSQL_DATABASE < $MIGRATION"
-else
-  $COMPOSE exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' < "$MIGRATION"
-  echo "MySQL Bilibili tables dropped."
-fi
+# ── 1. MySQL: Bilibili tables + unusable OAuth rows (each migration in order) ─
+echo "--- [1/5] MySQL mind_base: apply drop migrations ---"
+for m in "${MIGRATIONS[@]}"; do
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "[dry-run] $COMPOSE exec -T mysql mysql -uroot ... $MYSQL_DATABASE < $(basename "$m")"
+  else
+    $COMPOSE exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' < "$m"
+    echo "applied: $(basename "$m")"
+  fi
+done
 
 # ── 2. MySQL app_task: scheduler mirror database ────────────────────────────
 echo "--- [2/5] MySQL app_task: DROP DATABASE IF EXISTS app_task ---"

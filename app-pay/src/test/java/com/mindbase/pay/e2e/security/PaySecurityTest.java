@@ -187,21 +187,6 @@ class PaySecurityTest {
         expectCode("internal refund with wrong key", wrongKey, "UNAUTHORIZED");
     }
 
-    @Test
-    @DisplayName("timeout executor: 401 without/wrong token")
-    void timeoutExecutorRequiresToken() throws Exception {
-        String path = "/internal/pay/timeout/execute";
-        String body = "{\"orderNo\":\"PO1\",\"version\":1}";
-
-        PayTestHttpClient.HttpResult noToken = http.postJson(path, body, Map.of());
-        expectStatus("timeout executor without token", noToken, 401);
-        expectCode("timeout executor without token", noToken, "UNAUTHORIZED");
-
-        PayTestHttpClient.HttpResult wrongToken = http.postJson(path + "?token=wrong", body, Map.of());
-        expectStatus("timeout executor with wrong token", wrongToken, 401);
-        expectCode("timeout executor with wrong token", wrongToken, "UNAUTHORIZED");
-    }
-
     // ==================== 测试入口令牌 ====================
 
     @Test

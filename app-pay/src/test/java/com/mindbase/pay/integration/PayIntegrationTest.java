@@ -52,7 +52,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest(properties = {
         "server.ssl.enabled=false",
-        "pay.apptask.register-enabled=false",
         "pay.mock.enabled=true",
         "pay.test.enabled=true",
         "pay.test.token=test-token",

@@ -28,9 +28,6 @@ import java.security.MessageDigest;
  * - 未配置 api-key：fail-closed 503（资金服务不允许“未配置 = 放行”）；
  * - 缺失/错误：401 + 审计/指标，请求不进入业务层；
  * - 常量时间比较，避免计时侧信道。
- *
- * <p>例外：/internal/pay/timeout/execute 由 app-task 直接 POST（不经 APISIX，URL 携带一次性
- * executor token），该路径仅由控制器校验 token，并由 docker profile 启动自检强制 token 非空。
  */
 @Slf4j
 @Component
@@ -39,7 +36,6 @@ import java.security.MessageDigest;
 public class InternalAuthFilter extends OncePerRequestFilter {
 
     static final String HEADER = "X-Internal-Key";
-    private static final String EXEMPT_PATH = "/internal/pay/timeout/execute";
 
     private final PayProperties props;
     private final PayMetrics metrics;
@@ -47,11 +43,7 @@ public class InternalAuthFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String uri = request.getRequestURI();
-        if (!uri.startsWith("/internal/")) {
-            return true;
-        }
-        // app-task 的回调直接打容器端口（executor_url），不带 X-Internal-Key；由 token 单独守门
-        return EXEMPT_PATH.equals(uri);
+        return !uri.startsWith("/internal/");
     }
 
     @Override

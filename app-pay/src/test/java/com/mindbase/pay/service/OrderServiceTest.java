@@ -11,7 +11,6 @@ import com.mindbase.pay.model.PayProduct;
 import com.mindbase.pay.service.channel.ChannelQueryResult;
 import com.mindbase.pay.service.channel.PayChannelAdapter;
 import com.mindbase.pay.service.channel.PayChannelRouter;
-import com.mindbase.pay.service.timer.AppTaskTimerClient;
 import com.mindbase.pay.testutil.TestPayProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -70,8 +69,6 @@ class OrderServiceTest {
     @Mock
     private PayMetrics metrics;
     @Mock
-    private AppTaskTimerClient timerClient;
-    @Mock
     private PlatformTransactionManager txManager;
 
     private OrderService service;
@@ -81,7 +78,7 @@ class OrderServiceTest {
         Clock clock = Clock.fixed(Instant.parse("2026-09-06T04:00:00Z"), ZoneId.of("Asia/Shanghai"));
         // mock transaction manager: execute only invokes the callback, commit/rollback are no-ops, no transaction synchronization activated
         service = new OrderService(orderMapper, productService, membershipService, channelRouter,
-                paymentService, audit, timerClient, metrics, TestPayProperties.defaults(), clock,
+                paymentService, audit, metrics, TestPayProperties.defaults(), clock,
                 new TransactionTemplate(txManager));
     }
 
@@ -190,8 +187,6 @@ class OrderServiceTest {
         assertThat(order.getOpenSlot()).isEqualTo(1);
         assertThat(outcome.payParams()).containsEntry("type", "mock");
         verify(orderMapper).insert(order);
-        verify(timerClient).registerOrderTimeoutAfterCommit(
-                eq(10086L), eq(order.getOrderNo()), eq(1), eq(NOW.plusMinutes(30)));
     }
 
     @Test
@@ -253,7 +248,7 @@ class OrderServiceTest {
     @Test
     void globalGateRejectsBeyondLimit() {
         OrderService gated = new OrderService(orderMapper, productService, membershipService, channelRouter,
-                paymentService, audit, timerClient, metrics,
+                paymentService, audit, metrics,
                 TestPayProperties.builder().risk(new PayProperties.Risk(5, 500_000, 0, 2)).build(),
                 Clock.fixed(Instant.parse("2026-09-06T04:00:00Z"), ZoneId.of("Asia/Shanghai")),
                 new TransactionTemplate(txManager));
@@ -276,7 +271,7 @@ class OrderServiceTest {
     void orderCooldownBlocksRapidRepeatCreate() {
         // 独立 uid（900001）避免与其他用例共享静态冷却表
         OrderService cooled = new OrderService(orderMapper, productService, membershipService, channelRouter,
-                paymentService, audit, timerClient, metrics,
+                paymentService, audit, metrics,
                 TestPayProperties.builder().risk(new PayProperties.Risk(5, 500_000, 30, 0)).build(),
                 Clock.fixed(Instant.parse("2026-09-06T04:00:00Z"), ZoneId.of("Asia/Shanghai")),
                 new TransactionTemplate(txManager));
@@ -510,8 +505,6 @@ class OrderServiceTest {
 
         assertThat(outcome.order().getOrderNo()).isEqualTo("PO-EXIST");
         verify(orderMapper, never()).insert(any(PayOrder.class));
-        verify(timerClient, never()).registerOrderTimeoutAfterCommit(
-                anyLong(), anyString(), anyInt(), any());
     }
 
     @Test
@@ -559,8 +552,6 @@ class OrderServiceTest {
 
         assertThat(outcome.order().getOrderNo()).isEqualTo("PO-RACE");
         assertThat(outcome.payParams()).containsEntry("type", "mock");
-        verify(timerClient, never()).registerOrderTimeoutAfterCommit(
-                anyLong(), anyString(), anyInt(), any());
     }
 
     @Test

@@ -26,13 +26,8 @@ pay:
     enabled: false
     # production container: even if the test entry is mistakenly enabled, an empty token must not be allowed
     require-token: true
-  internal:
-    executor-token: ${PAY_EXECUTOR_TOKEN:}
   refund:
     enabled: true
     max-days-back: 365
     # 生产红线：退款必须双人复核（maker-checker），单操作人无法直接触发渠道退款
     require-approval: true
-  apptask:
-    base-url: ${APPTASK_BASE_URL:http://apisix:9080}
-    executor-base-url: ${PAY_EXECUTOR_BASE_URL:https://app-pay:8002}

@@ -29,7 +29,7 @@ func toServiceQuestions(items []quizdto.AgentQuestion) []service.AgentQuestion {
 			Question: q.Question, QuestionType: q.QuestionType, Difficulty: q.Difficulty,
 			Score: q.Score, Options: q.Options, Answer: q.Answer,
 			CorrectAnswer: q.CorrectAnswer, Explanation: q.Explanation, Keywords: q.Keywords,
-			BVID: q.BVID, ChunkID: q.ChunkID, SourceSegment: q.SourceSegment,
+			ChunkID: q.ChunkID, SourceSegment: q.SourceSegment,
 			AnswerTemplate: q.AnswerTemplate, ScoringRubric: q.ScoringRubric, ModelAnswer: q.ModelAnswer,
 		})
 	}
@@ -126,7 +126,7 @@ func finalizeQuizSet(svc *service.Store) gin.HandlerFunc {
 			apiErr(c, http.StatusForbidden, "uid 与身份不一致")
 			return
 		}
-		result, err := svc.FinalizeQuizSet(c.Request.Context(), uid, quizUUID, req.Status, toServiceQuestions(req.Questions), req.QualityMetrics, req.BVIDCount)
+		result, err := svc.FinalizeQuizSet(c.Request.Context(), uid, quizUUID, req.Status, toServiceQuestions(req.Questions), req.QualityMetrics)
 		if err != nil {
 			respondAgentError(c, err)
 			return

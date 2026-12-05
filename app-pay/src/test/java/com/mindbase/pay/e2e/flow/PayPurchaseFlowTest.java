@@ -239,23 +239,6 @@ class PayPurchaseFlowTest {
     }
 
     @Test
-    @DisplayName("timeout executor version mismatch leaves the order CREATED")
-    void timeoutVersionMismatchDoesNotCloseOrder() throws Exception {
-        long uid = nextUid();
-        String orderNo = createOrder(uid, "VIP_MONTHLY", "MOCK", null).path("orderNo").asText();
-        String body = "{\"orderNo\":\"" + orderNo + "\",\"version\":999}";
-        PayTestHttpClient.HttpResult result = http.postJson(
-                "/internal/pay/timeout/execute?token=" + config.executorToken(), body, Map.of());
-        expect(result.status(), 200, "timeout executor mismatch status");
-        JsonNode payload = json(result);
-        expectFalse(payload.path("executed").asBoolean(true),
-                "version mismatch must not execute timeout close");
-        expect(getOrder(uid, orderNo).path("status").asText(), "CREATED",
-                "order stays CREATED after version mismatch");
-        METRICS.transaction("timeout_guard");
-    }
-
-    @Test
     @DisplayName("QR endpoint for MOCK fails with 400 (not 500)")
     void mockQrFailsGracefully() throws Exception {
         long uid = nextUid();

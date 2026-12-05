@@ -185,12 +185,4 @@ public final class PayDtos {
                                String skuCode,
                                String orderNo) {
     }
-
-    // ---------- Timeout delegation executor (called by app-task at deadline, raw payload) ----------
-
-    public record TimeoutExecutionRequest(
-            @NotBlank @Size(max = 64) @Pattern(regexp = "^PO[A-Za-z0-9]{1,62}$",
-                    message = "orderNo must match PO[A-Za-z0-9]{1,62}") String orderNo,
-            @Min(1) int version) {
-    }
 }

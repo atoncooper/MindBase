@@ -96,7 +96,6 @@ func (s *Store) iterRecords(rows []repo.ExportRow, folderIDs []int, fn func(Expo
 			"is_correct":      r.IsCorrect != nil && *r.IsCorrect,
 			"explanation":     r.Explanation,
 			"context":         contextSegment,
-			"bvid":            r.Bvid,
 			"folder_id":       string(r.FolderIDs),
 			"quiz_uuid":       r.QuizUUID,
 			"submission_uuid": r.SubmissionUUID,
@@ -121,7 +120,7 @@ func (s *Store) exportJSONL(rows []repo.ExportRow, folderIDs []int, write func([
 
 var csvFieldnames = []string{
 	"question", "type", "difficulty", "correct_answer", "user_answer",
-	"is_correct", "explanation", "context", "bvid",
+	"is_correct", "explanation", "context",
 	"quiz_uuid", "submission_uuid", "timestamp",
 }
 
@@ -170,7 +169,6 @@ func (s *Store) exportSFT(rows []repo.ExportRow, folderIDs []int, write func([]b
 			"metadata": map[string]interface{}{
 				"type":       rec["type"],
 				"difficulty": rec["difficulty"],
-				"bvid":       rec["bvid"],
 			},
 		}
 		b, err := marshalNoHTMLEscape(sft)

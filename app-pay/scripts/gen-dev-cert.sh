@@ -3,13 +3,13 @@
 # app-pay local development/test TLS certificate generation: builds a mini-CA + server leaf certificate (PEM).
 #
 # Output to app-pay/certs/ (gitignored):
-#   ca.crt   self-built CA (callers must trust it: optional for APISIX/browser, required for app-task)
+#   ca.crt   self-built CA (callers must trust it: optional for APISIX/browser, required for M2M clients)
 #   pay.crt  server certificate (server.ssl.certificate)
 #   pay.key  server private key (server.ssl.certificate-private-key, PKCS#8 PEM)
 #
 # SAN covers every name used by callers (regenerate when adding a caller domain/IP):
 #   localhost / 127.0.0.1 / ::1           —— local browser and direct debugging
-#   app-pay / app-pay-test                —— service names inside the docker network (APISIX, app-task)
+#   app-pay / app-pay-test                —— service names inside the docker network (APISIX)
 #   192.168.138.1                         —— VM development host IP (local reverse-proxy/debug)
 #
 # Re-running overwrites the old certificate; after switching CA, redistribute the old ca.crt held by callers.
@@ -56,4 +56,4 @@ chmod 600 pay.key ca.key 2>/dev/null || true
 
 echo "==> Done. Certificate SAN summary:"
 openssl x509 -in pay.crt -noout -subject -dates -ext subjectAltName
-echo "==> Next: restart app-pay (local IDE/mvn or docker compose); app-task (which needs precise timeout delegation) mounts ca.crt."
+echo "==> Next: restart app-pay (local IDE/mvn or docker compose); internal clients validate its TLS leaf via ca.crt."

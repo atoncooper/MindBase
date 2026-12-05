@@ -21,7 +21,6 @@ type AgentQuestion struct {
 	CorrectAnswer  json.RawMessage `json:"correct_answer,omitempty"`
 	Explanation    string          `json:"explanation"`
 	Keywords       []string        `json:"keywords,omitempty"`
-	BVID           string          `json:"bvid,omitempty"`
 	ChunkID        string          `json:"chunk_id,omitempty"`
 	SourceSegment  string          `json:"source_segment,omitempty"`
 	AnswerTemplate string          `json:"answer_template,omitempty"`
@@ -113,7 +112,6 @@ type AgentQuizQuestionsRequest struct {
 	Status         string          `json:"status"`
 	Questions      []AgentQuestion `json:"questions"`
 	QualityMetrics json.RawMessage `json:"quality_metrics,omitempty"`
-	BVIDCount      int             `json:"bvid_count,omitempty"`
 }
 
 // AgentQuizProgressRequest reports checkpoint progress.
