@@ -1,4 +1,4 @@
-// Package db initializes the GORM MySQL connection against the SHARED bilirag
+// Package db initializes the GORM MySQL connection against the SHARED mind_base
 // database and applies app-cloud's schema ownership.
 //
 // Migration policy: CREATE TABLE IF NOT EXISTS — never schema drift. The

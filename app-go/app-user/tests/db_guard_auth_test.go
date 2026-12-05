@@ -9,7 +9,7 @@ import (
 // Guard: Migrate may only issue DDL against tables app-user owns. Every DDL
 // statement must start with "create table if not exists <name>" where <name>
 // is in authdb.OwnedTables(). Any drift (new table, renamed table, ALTER) fails here
-// before it can damage the shared bilirag database.
+// before it can damage the shared mind_base database.
 func TestAuthSchemaDDLOnlyTouchesOwnedTables(t *testing.T) {
 	allowed := make(map[string]bool, len(authdb.OwnedTables()))
 	for _, name := range authdb.OwnedTables() {

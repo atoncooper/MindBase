@@ -18,7 +18,7 @@ server:
     cert: /app/certs/server.crt
     key: /app/certs/server.key
 timezone: Asia/Shanghai
-# Shared bilirag database (same MySQL as app-user/app-cloud); the URL is
+# Shared mind_base database (same MySQL as app-user/app-cloud); the URL is
 # injected by docker-compose from RDBMS__URL. Connection only + the three
 # admin_* own tables; cloud_*/users/rbac tables are read-only for moderation.
 rdbms:

@@ -5,7 +5,7 @@ auth:
   # Identity & access service: session tokens, login methods, account
   # management, RBAC. Owns the auth tables (users/user_tokens/user_oauth/
   # user_profile/user_device/verification_codes/login_attempts/rbac_*) in the
-  # SHARED bilirag MySQL database — schema ownership moved here from the
+  # SHARED mind_base MySQL database — schema ownership moved here from the
   # Python backend (which keeps READ-ONLY access to user_oauth for SESSDATA).
   #
   # Merge order (later overrides earlier):
@@ -46,7 +46,7 @@ auth:
   timezone: Asia/Shanghai
 
   rdbms:
-    url: ""                    # inject via APPAUTH__RDBMS__URL (shared bilirag MySQL dsn)
+    url: ""                    # inject via APPAUTH__RDBMS__URL (shared mind_base MySQL dsn)
     max_open_conns: 30         # auth/settings pool — forward-auth hot path
     max_idle_conns: 10
     conn_max_lifetime: 1800    # seconds
@@ -169,7 +169,7 @@ settings:
   # app-settings (Go) - default configuration
   # ============================================================
   # User preferences (/preferences KV) + avatar (/avatar/upload,
-  # /avatar/file via app-cloud object storage) on the SHARED bilirag MySQL.
+  # /avatar/file via app-cloud object storage) on the SHARED mind_base MySQL.
   # Owns user_preferences only (CREATE-only) — the per-user API key
   # config tables (user_credentials / user_embedding_configs /
   # user_asr_configs) were retired with BYOK: nothing reads them.
@@ -194,7 +194,7 @@ settings:
   timezone: Asia/Shanghai
 
   rdbms:
-    url: ""                    # inject via APPSETTINGS__RDBMS__URL (shared bilirag MySQL dsn)
+    url: ""                    # inject via APPSETTINGS__RDBMS__URL (shared mind_base MySQL dsn)
     max_open_conns: 10
     max_idle_conns: 5
     conn_max_lifetime: 1800

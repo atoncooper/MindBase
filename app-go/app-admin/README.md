@@ -1,6 +1,6 @@
 # app-admin — 统一管理后台（Go + Gin）
 
-MindBase 的**统一管理后台**：分享审核+ 支付运营（原独立服务 app-pay-admin，2026-11-03 合并）+ 控制台账户管理 + 沙箱控制台代理。直连共享 bilirag MySQL；支付运营使用**第二 GORM 连接**直连 `app_pay`（schema 归 app-pay/Java Flyway，本服务绝不 migrate）。配套前端 `frontend-admin/`（Vite + React + antd）。
+MindBase 的**统一管理后台**：分享审核+ 支付运营（原独立服务 app-pay-admin，2026-11-03 合并）+ 控制台账户管理 + 沙箱控制台代理。直连共享 mind_base MySQL；支付运营使用**第二 GORM 连接**直连 `app_pay`（schema 归 app-pay/Java Flyway，本服务绝不 migrate）。配套前端 `frontend-admin/`（Vite + React + antd）。
 
 - 使用与 API 文档：[docs/app-admin.md](../../docs/app-admin.md)；架构/红线：根 `AGENTS.md`
 - Go API 端口 `8016`，**仅回环**、不经主站 APISIX/nginx；完整后台入口是 Compose `app-admin`（UI :3001）+ `app-admin-api`（本服务 API :8016）

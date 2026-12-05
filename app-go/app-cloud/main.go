@@ -78,7 +78,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// MySQL — shared bilirag database; schema ownership via db.Migrate below.
+	// MySQL — shared mind_base database; schema ownership via db.Migrate below.
 	if err := db.Init(cfg.RDBMS.URL, cfg.RDBMS.MaxOpenConns, cfg.RDBMS.MaxIdleConns,
 		cfg.RDBMS.ConnMaxLifetime, cfg.App.Debug); err != nil {
 		slog.Error("init mysql failed", "err", err)

@@ -4,6 +4,20 @@
 
 > 更早版本的完整记录见 git 历史；本文件只保留本次（2026-11-28）的改动。
 
+## [Unreleased] — 2026-12-05
+
+### Removed（BREAKING）
+
+- **Bilibili 域整体移除**：扫码登录、收藏夹同步/整理、视频与分P、ASR、视频向量化、知识图谱（KG）、知识盲区、收藏夹出题、定时出题执行器（app-task）及相关数据表/集合/网关路由/前端页面全部删除。
+  - 登录仅保留：邮箱密码、邮箱验证码、Google OAuth（B 站扫码、手机验证码、微信登录已移除）。
+  - 服务：删除 `app-go/app-kg`、app-task 集成与 compose 服务（app-task/app-task-mysql/neo4j）；app-pay 移除 app-task 超时委托（保留 OrderTimeoutJob 兜底关单）。
+  - 数据：`collection/favorite_folders/video/video_versions/async_tasks/quiz_task*/task_quiz_*/arc_meta` 及 bilibili/wechat OAuth 凭证由 `db/migrations/*drop_*.sql` 删除；Mongo/Milvus/Neo4j 清理见 `scripts/drop-bilibili-data.sh`。
+  - RAG 仅保留云盘文档 collection（`cloud_drive`）；聊天检索只支持调用者云盘范围。
+  - 前端删除 `/favorites /blindspot /graph /task-quiz` 等页面与相关 API/组件；文档与 AGENTS.md 改为笔记/云盘/科研边界。
+  - quiz 导出格式 BREAKING：CSV/JSONL/SFT 不再包含 `bvid` 字段。
+
+---
+
 ## [Unreleased] — 2026-11-28
 
 ### Added

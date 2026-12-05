@@ -1,7 +1,7 @@
 // Package model maps app-admin's OWN tables (admin_user / admin_session /
 // admin_audit / admin_invite - the only tables this service migrates, see
 // internal/infra/mysql) plus read-only row mappings of
-// the shared bilirag tables it moderates.
+// the shared mind_base tables it moderates.
 //
 // RED LINES (the guard test pins the Migrate side):
 //   - cloud_shares / cloud_files / cloud_folders / users / rbac_role /
@@ -90,7 +90,7 @@ type AdminAudit struct {
 
 func (AdminAudit) TableName() string { return "admin_audit" }
 
-// ` shared bilirag tables: read-only row mappings (never migrated) `
+// ` shared mind_base tables: read-only row mappings (never migrated) `
 
 // User maps users (identity authority = app-user). password_hash is mapped
 // but always excluded from any JSON payload.

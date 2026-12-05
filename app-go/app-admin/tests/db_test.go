@@ -1,7 +1,7 @@
 // Guard test (migrated from the former inline internal/db package, now
 // internal/infra/mysql): Migrate must
 // ONLY create the four admin-owned tables (admin_user / admin_session /
-// admin_audit / admin_invite). The shared bilirag
+// admin_audit / admin_invite). The shared mind_base
 // tables (cloud_*, users, rbac_*) belong to app-cloud / app-user — if this test
 // ever fails, a shared-table DDL leaked into the admin plane and a live schema
 // is at risk of drift (red line).
