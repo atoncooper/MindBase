@@ -11,3 +11,24 @@ apisix/*.yaml text eol=lf
 # OpenResty edge configs / Lua are bind-mounted into the Linux container too;
 # CRLF leaks trailing \r into directives and Lua strings. Keep them LF.
 openresty/** text eol=lf
+# Source/text files must be LF in the index: CI (Linux) runs gofmt/tsc/build
+# against the checked-out bytes, and CRLF in committed Go files makes
+# `gofmt -l` fail (whole-file line-ending diff). Windows checkouts also get LF.
+*.go     text eol=lf
+*.ts     text eol=lf
+*.tsx    text eol=lf
+*.js     text eol=lf
+*.mjs    text eol=lf
+*.cjs    text eol=lf
+*.json   text eol=lf
+*.yaml   text eol=lf
+*.yml    text eol=lf
+*.md     text eol=lf
+*.sql    text eol=lf
+*.java   text eol=lf
+*.xml    text eol=lf
+*.proto  text eol=lf
+*.conf   text eol=lf
+*.lua    text eol=lf
+*.css    text eol=lf
+*.html   text eol=lf

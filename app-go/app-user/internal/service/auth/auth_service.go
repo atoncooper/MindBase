@@ -148,25 +148,24 @@ type AuthService struct {
 	// driveFolders provisions the per-user default drive folder through
 	// app-cloud; nil disables provisioning.
 	driveFolders DriveFolderEnsurer
-
 }
 
 func NewAuthService(db *gorm.DB, cfg *config.AuthConfig, cipher *security.Cipher,
 	sf *security.Snowflake, tokens *TokenService, rbac *RBACService,
 	authz *cache.AuthzCache) *AuthService {
 	return &AuthService{
-		db:              db,
-		cfg:             cfg,
-		cipher:          cipher,
-		sf:              sf,
-		tokens:          tokens,
-		users:           repo.NewUserRepo(),
-		oauth:           repo.NewOAuthRepo(),
-		devices:         repo.NewDeviceRepo(),
-		rbac:            rbac.repoRef(),
-		passwords:       repo.NewPasswordHistoryRepo(),
-		events:          repo.NewSecurityEventRepo(),
-		authz:           authz,
+		db:        db,
+		cfg:       cfg,
+		cipher:    cipher,
+		sf:        sf,
+		tokens:    tokens,
+		users:     repo.NewUserRepo(),
+		oauth:     repo.NewOAuthRepo(),
+		devices:   repo.NewDeviceRepo(),
+		rbac:      rbac.repoRef(),
+		passwords: repo.NewPasswordHistoryRepo(),
+		events:    repo.NewSecurityEventRepo(),
+		authz:     authz,
 	}
 }
 
@@ -291,7 +290,6 @@ func (s *AuthService) EnsureUserFromOAuth(provider, providerUID string, data *Pr
 		s.EnsureDefaultDriveFolder(uid)
 		slog.Info("[USER] created user", "uid", uid, "provider", provider)
 	}
-
 
 	token, err := s.tokens.Issue(context.Background(), uid, deviceID, ip, userAgent)
 	if err != nil {
