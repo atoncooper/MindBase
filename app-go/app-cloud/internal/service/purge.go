@@ -27,8 +27,8 @@ type PurgeService struct {
 	minio    *minio.Client
 	mongo    *mongostore.MongoStore
 	files    *repo.FileRepo
-	pipeline *Pipeline        // nil-tolerant: Milvus delete skipped when absent
-	hls      *HLSService      // nil-tolerant: HLS assets/state cleanup skipped when absent
+	pipeline *Pipeline   // nil-tolerant: Milvus delete skipped when absent
+	hls      *HLSService // nil-tolerant: HLS assets/state cleanup skipped when absent
 }
 
 func NewPurgeService(db *gorm.DB, mc *minio.Client, mongo *mongostore.MongoStore, pipeline *Pipeline) *PurgeService {
