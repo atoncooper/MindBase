@@ -53,4 +53,4 @@ Remove-Item "$Dir\pay.csr", "$Dir\pay.ext", "$Dir\ca.srl" -ErrorAction SilentlyC
 
 Write-Host "==> Done. Certificate SAN summary:"
 & $openssl x509 -in "$Dir\pay.crt" -noout -subject -dates -ext subjectAltName
-Write-Host "==> Next: restart app-pay (local IDE/mvn or docker compose); app-task (which needs precise timeout delegation) mounts ca.crt."
+Write-Host "==> Next: restart app-pay (local IDE/mvn or docker compose); internal clients validate its TLS leaf via ca.crt."

@@ -114,11 +114,6 @@ public final class PayTestConfig {
         return str("pay.internal-key", "pay-test-internal-key");
     }
 
-    /** Token for the timeout executor endpoint (/internal/pay/timeout/execute?token=...). */
-    public String executorToken() {
-        return str("pay.executor-token", "pay-test-executor-token");
-    }
-
     // ---------- HTTP 客户端 ----------
 
     public int connectTimeoutMs() {

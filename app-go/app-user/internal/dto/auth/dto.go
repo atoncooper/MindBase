@@ -10,12 +10,11 @@ import (
 
 // ── Authentication ───────────────────────────────────────────────────
 
-// LoginRequest is POST /auth/login (email xor phone + password).
+// LoginRequest is POST /auth/login (email + password).
 type LoginRequest struct {
 	CaptchaID   *string           `json:"captcha_id"`
 	CaptchaCode *string           `json:"captcha_code"`
 	Email       *string           `json:"email"`
-	Phone       *string           `json:"phone"`
 	Password    string            `json:"password" binding:"required"`
 	Device      *utils.DeviceMeta `json:"device"`
 }
@@ -42,23 +41,6 @@ type RegisterEmailRequest struct {
 	Code        string  `json:"code" binding:"required"`
 }
 
-// PhoneSendCodeRequest is POST /auth/phone/send-code. Phone is optional
-// because purpose=unbind targets the currently bound number.
-type PhoneSendCodeRequest struct {
-	CaptchaID   *string `json:"captcha_id"`
-	CaptchaCode *string `json:"captcha_code"`
-	Phone       string  `json:"phone"`
-	Purpose     string  `json:"purpose"`
-}
-
-// PhoneLoginRequest is POST /auth/phone/login (register on first use).
-type PhoneLoginRequest struct {
-	CaptchaID   *string `json:"captcha_id"`
-	CaptchaCode *string `json:"captcha_code"`
-	Phone       string  `json:"phone" binding:"required"`
-	Code        string  `json:"code" binding:"required"`
-}
-
 // PasswordResetRequest is POST /auth/password/reset-request.
 type PasswordResetRequest struct {
 	CaptchaID   *string `json:"captcha_id"`
@@ -70,12 +52,6 @@ type PasswordResetRequest struct {
 type PasswordResetConfirmRequest struct {
 	ResetToken  string `json:"reset_token" binding:"required,min=10"`
 	NewPassword string `json:"new_password" binding:"required"`
-}
-
-// WeChatRequest is POST /auth/wechat/login and POST /auth/wechat/bind.
-type WeChatRequest struct {
-	Code  string `json:"code" binding:"required"`
-	State string `json:"state" binding:"required"`
 }
 
 // GoogleRequest is POST /auth/google/login and POST /auth/google/bind.
@@ -90,7 +66,6 @@ type GoogleRequest struct {
 type SetPasswordRequest struct {
 	Password  string  `json:"password" binding:"required"`
 	EmailCode *string `json:"email_code"`
-	SMSCode   *string `json:"sms_code"`
 }
 
 // ChangePasswordRequest is PATCH /auth/password.
@@ -98,7 +73,6 @@ type ChangePasswordRequest struct {
 	OldPassword string  `json:"old_password" binding:"required"`
 	NewPassword string  `json:"new_password" binding:"required"`
 	EmailCode   *string `json:"email_code"`
-	SMSCode     *string `json:"sms_code"`
 }
 
 // BindEmailRequest is PUT /auth/email (direct bind, unverified).
@@ -120,25 +94,6 @@ type EmailVerifyRequest struct {
 	Email           string `json:"email" binding:"required"`
 	Code            string `json:"code" binding:"required"`
 	Purpose         string `json:"purpose"`
-	CurrentPassword string `json:"current_password"`
-}
-
-// BindPhoneRequest is PUT /auth/phone (direct bind, unverified).
-type BindPhoneRequest struct {
-	Phone           string `json:"phone" binding:"required"`
-	CurrentPassword string `json:"current_password"`
-}
-
-// UnbindPhoneRequest is DELETE /auth/phone (body optional).
-type UnbindPhoneRequest struct {
-	Code            string `json:"code"`
-	CurrentPassword string `json:"current_password"`
-}
-
-// PhoneVerifyRequest is POST /auth/phone/verify.
-type PhoneVerifyRequest struct {
-	Phone           string `json:"phone" binding:"required"`
-	Code            string `json:"code" binding:"required"`
 	CurrentPassword string `json:"current_password"`
 }
 

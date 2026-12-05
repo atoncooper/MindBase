@@ -15,11 +15,12 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      - PURGE_TOKEN=${PURGE_TOKEN:-dev-purge-token}
+      # 空值 = 显式禁用 /_purge（OpenResty 侧空 token 直接关闭该接口），不再回落到开发口令
+      - PURGE_TOKEN=${PURGE_TOKEN:-}
       - HLS_REDIS_HOST=redis
       - HLS_REDIS_PORT=6380
       - HLS_REDIS_DB=1
-      - HLS_REDIS_PASSWORD=${REDIS_PASSWORD:-mind-base}
+      - HLS_REDIS_PASSWORD=${REDIS_PASSWORD:?set_REDIS_PASSWORD_in_.env}
     command:
       - /bin/sh
       - -c
@@ -93,13 +94,18 @@ services:
       - HTTPS_PROXY=
       - http_proxy=
       - https_proxy=
-      - NO_PROXY=etcd,app-task,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,localhost,127.0.0.1
-      - no_proxy=etcd,app-task,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,localhost,127.0.0.1
+      - NO_PROXY=etcd,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,localhost,127.0.0.1
+      - no_proxy=etcd,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,localhost,127.0.0.1
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
+      # Per-service M2M consumers rendered into the seed. Empty -> render-config
+      # falls back to APISIX_CONSUMER_KEY (APISIX rejects duplicate key-auth keys,
+      # so the startup sync logs an error unless these are distinct).
+      - APISIX_MCP_KEY=${APISIX_MCP_KEY:-}
+      - APISIX_SANDBOX_KEY=${APISIX_SANDBOX_KEY:-}
       - PAY_READONLY_KEY=${PAY_READONLY_KEY:-}
       - PAY_OPS_KEY=${PAY_OPS_KEY:-}
       - PAY_INTERNAL_KEY=${PAY_INTERNAL_KEY:-}
-      - APISIX_ADMIN_KEY=${APISIX_ADMIN_KEY:-}
+      - APISIX_ADMIN_KEY=${APISIX_ADMIN_KEY:?set_APISIX_ADMIN_KEY_in_.env}
     healthcheck:
       test: ["CMD-SHELL", "grep -q ':2382 .* 0A ' /proc/net/tcp || exit 1"]
       interval: 15s
@@ -121,7 +127,7 @@ services:
     ports:
       - "127.0.0.1:18080:8080"
       - "127.0.0.1:18443:8443"
-      - "18081:8001"
+      - "127.0.0.1:18081:8001"
     volumes:
       - ../data/higress:/data
       - ../data/higress/logs:/var/log/proxy

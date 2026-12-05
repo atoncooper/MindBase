@@ -4,9 +4,10 @@
 #   kubectl -n mind-base create secret generic mindbase-env --from-env-file=.env
 #   kubectl -n mind-base create secret generic api-key-encryption-key \
 #     --from-file=api_key_encryption_key=secrets/api_key_encryption_key
-#   kubectl -n mind-base create secret generic nginx-tls \
-#     --from-file=fullchain.pem=secrets/certs/nginx/fullchain.pem \
-#     --from-file=privkey.pem=secrets/certs/nginx/privkey.pem
+#   kubectl -n mind-base create secret generic openresty-tls \
+#     --from-file=fullchain.pem=secrets/certs/openresty/fullchain.pem \
+#     --from-file=privkey.pem=secrets/certs/openresty/privkey.pem \
+#     --from-file=dev-ca.crt=secrets/certs/openresty/dev-ca.crt
 #   kubectl -n mind-base create secret generic app-pay-tls \
 #     --from-file=pay.crt=app-pay/certs/pay.crt --from-file=pay.key=app-pay/certs/pay.key \
 #     --from-file=ca.crt=app-pay/certs/ca.crt
@@ -46,13 +47,12 @@ configMapGenerator:
       - MINIO__BUCKET=drive-videos
       # Pod CIDR of the cluster (UI Nginx -> API): trusted for X-Forwarded-*.
       - APPADMIN__SECURITY__TRUSTED_PROXIES=10.0.0.0/8
-      - APPTASK_MYSQL_USER=app_task
       - PAY_MYSQL_USER=app_pay
       - AI_GATEWAY__BASE_URL=http://higress:8080/v1
 
-# NOTE: mysql-init-sql / apisix-config / nginx-conf / mysql-conf / mongo-conf /
-# redis-conf / etcd-conf ConfigMaps are NOT generated here — their source files
-# live outside this directory (db/, apisix/, nginx/, deploy/config/), which
+# NOTE: mysql-init-sql / apisix-config / openresty-conf / openresty-lua / mysql-conf /
+# mongo-conf / redis-conf / etcd-conf ConfigMaps are NOT generated here — their source
+# files live outside this directory (db/, apisix/, openresty/, deploy/config/), which
 # kustomize's load restrictor forbids referencing. Create them once with kubectl
 # from those files (deploy/config ones are documented in deploy/config/README.md)
 # — see README.md §1.
@@ -66,21 +66,18 @@ resources:
   - 20-data/etcd.yaml
   - 20-data/minio.yaml
   - 20-data/milvus.yaml
-  - 20-data/neo4j.yaml
   - 30-apps/app-ts.yaml
   - 30-apps/app-user.yaml
   - 30-apps/app-cloud.yaml
   - 30-apps/app-content.yaml
-  - 30-apps/app-kg.yaml
   - 30-apps/app-content-mcp.yaml
-  - 30-apps/app-task.yaml
   - 30-apps/app-pay.yaml
   - 30-apps/app-admin.yaml
   - 30-apps/app-sandbox.yaml
   - 30-apps/frontend.yaml
   - 30-apps/apisix.yaml
   # - 30-apps/higress.yaml   # Higress 跑在独立服务器(106.53.220.71)，不随集群部署；恢复时取消注释
-  - 30-apps/nginx.yaml
+  - 30-apps/openresty.yaml
 
 # 数据层节点分工（README §7）：component 常驻启用，把 9 个带 PVC 的数据 workload
 # 钉到 database1/database2（tolerations 配套 dedicated=database 污点）；不想钉节点时注释掉本行

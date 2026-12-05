@@ -28,16 +28,6 @@ public interface PayOrderMapper extends BaseMapper<PayOrder> {
                            @Param("paidAt") LocalDateTime paidAt);
 
     /**
-     * Timeout delegation executor (plan/1.0.8): close the order at the version captured at registration.
-     *
-     * @return affected row count; 0 = version mismatch (the order was updated, e.g. paid, so the
-     * delegation is void) or the status is not CREATED
-     */
-    int closeOrderAtVersion(@Param("orderNo") String orderNo,
-                            @Param("version") int version,
-                            @Param("now") LocalDateTime now);
-
-    /**
      * Lock one order row for the delivery transaction. Concurrent callbacks for the SAME order
      * must serialize here: after the winner commits DELIVERED, the loser sees DELIVERED and
      * returns SKIPPED instead of evaluating the duplicate-purchase tier wall against its own

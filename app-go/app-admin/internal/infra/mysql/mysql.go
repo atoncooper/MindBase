@@ -1,7 +1,7 @@
 // Package mysql is app-admin's MySQL middleware package: it initializes the
 // TWO GORM MySQL connections and owns the schema of the admin plane's tables.
 //
-//   - DB    — the SHARED bilirag database (app-user / app-cloud schema);
+//   - DB    — the SHARED mind_base database (app-user / app-cloud schema);
 //   - PayDB — the app_pay database on app-pay-mysql (Java-owned schema), used
 //     only by the payment-operations console. It is optional: when
 //     pay_rdbms.url is unset or unreachable, main() leaves PayDB nil and every
@@ -40,14 +40,14 @@ import (
 )
 
 var (
-	// DB is the shared bilirag connection (main console + admin_* own tables).
+	// DB is the shared mind_base connection (main console + admin_* own tables).
 	DB *gorm.DB
 	// PayDB is the app_pay connection (payment console). nil = pay module
 	// disabled: /api/pay/** answers 503 and /health reports pay=disabled.
 	PayDB *gorm.DB
 )
 
-// Init opens the shared bilirag MySQL. dsn may be SQLAlchemy-style
+// Init opens the shared mind_base MySQL. dsn may be SQLAlchemy-style
 // (mysql+aiomysql://user:pass@host:port/db).
 func Init(dsn string, maxOpen, maxIdle, maxLife int, debug bool) error {
 	d, err := open(dsn, maxOpen, maxIdle, maxLife, debug)
@@ -158,7 +158,7 @@ func Migrate() error {
 		}
 	}
 	// Additive only: GORM compares the live columns/indexes against these model
-	// tags and adds what is missing. Shared bilirag tables and the app_pay
+	// tags and adds what is missing. Shared mind_base tables and the app_pay
 	// schema are deliberately absent.
 	if err := DB.AutoMigrate(&model.AdminUser{}, &model.AdminInvite{}); err != nil {
 		return fmt.Errorf("auto migrate admin tables: %w", err)

@@ -84,7 +84,7 @@ describe("POST /chat/ask/stream 多模态", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       headers: { "x-uid": "42" },
       payload: { query: "看这张图", images: [PNG_DATA_URL, JPG_DATA_URL] },
     });
@@ -97,7 +97,7 @@ describe("POST /chat/ask/stream 多模态", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       payload: { query: "看图", images: [PNG_DATA_URL] },
     });
     expect(res.statusCode).toBe(400);
@@ -109,7 +109,7 @@ describe("POST /chat/ask/stream 多模态", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       payload: { query: "看图", images: [PNG_DATA_URL] },
     });
     expect(res.statusCode).toBe(200);
@@ -121,7 +121,7 @@ describe("POST /chat/ask/stream 多模态", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       payload: { query: "看图", images: Array.from({ length: 5 }, () => PNG_DATA_URL) },
     });
     expect(res.statusCode).toBe(400);
@@ -133,7 +133,7 @@ describe("POST /chat/ask/stream 多模态", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       payload: { query: "看图", images: ["https://evil.example.com/x.png"] },
     });
     expect(res.statusCode).toBe(400);
@@ -146,7 +146,7 @@ describe("POST /chat/ask/stream 多模态", () => {
     const big = PNG_DATA_URL.slice(0, 30) + "A".repeat(3 * 1024 * 1024);
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       payload: { query: "看图", images: [big] },
     });
     expect(res.statusCode).toBe(400);
@@ -158,7 +158,7 @@ describe("POST /chat/ask/stream 多模态", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       payload: { query: "普通文本问" },
     });
     expect(res.statusCode).toBe(200);
@@ -179,7 +179,7 @@ describe("/v1/chat/completions image_url", () => {
 
     const res = await app.inject({
       method: "POST",
-      url: "/v1/chat/completions",
+      url: "/v1/chat/completions", headers: { "x-uid": "1" },
       headers: { "x-uid": "42" },
       payload: {
         messages: [
@@ -199,7 +199,7 @@ describe("/v1/chat/completions image_url", () => {
 
     const bad = await app.inject({
       method: "POST",
-      url: "/v1/chat/completions",
+      url: "/v1/chat/completions", headers: { "x-uid": "1" },
       payload: {
         messages: [
           {

@@ -114,7 +114,7 @@ describe("global error handler (integration)", () => {
       rag: fakeRag("ok"),
       sessionDocs: fakeDocs,
     });
-    const res = await app.inject({ method: "POST", url: "/chat/ask/stream", payload: { query: "hi" } });
+    const res = await app.inject({ method: "POST", url: "/chat/ask/stream", headers: { "x-uid": "1" }, payload: { query: "hi" } });
     const lines = res.body.split("\n").filter((l) => l.startsWith("data:"));
     const frames = lines.map((l) => JSON.parse(l.slice(5)));
     expect(frames[0].type).toBe("route");

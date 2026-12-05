@@ -24,7 +24,7 @@ func tokenResponse(d Deps, c *gin.Context, uid int64, sessionToken string, expir
 	})
 }
 
-// passwordLogin — POST /auth/login (email/phone + password).
+// passwordLogin — POST /auth/login (email + password).
 // Brute-force defense layers: /auth per-IP guard, per-identifier Redis
 // throttle, single-use captcha, DB cooldown + audit (login_attempts).
 func passwordLogin(d Deps) gin.HandlerFunc {
@@ -34,24 +34,13 @@ func passwordLogin(d Deps) gin.HandlerFunc {
 			apiErr(c, http.StatusUnprocessableEntity, "请求参数不合法")
 			return
 		}
-		identifier := ""
-		if req.Email != nil && *req.Email != "" {
-			e, err := utils.NormalizeEmail(*req.Email)
-			if err != nil {
-				apiErr(c, http.StatusUnprocessableEntity, err.Error())
-				return
-			}
-			identifier = e
-		} else if req.Phone != nil && *req.Phone != "" {
-			p, err := utils.NormalizePhone(*req.Phone)
-			if err != nil {
-				apiErr(c, http.StatusUnprocessableEntity, err.Error())
-				return
-			}
-			identifier = p
+		if req.Email == nil || *req.Email == "" {
+			apiErr(c, http.StatusUnprocessableEntity, "请输入邮箱")
+			return
 		}
-		if identifier == "" {
-			apiErr(c, http.StatusUnprocessableEntity, "请输入邮箱或手机号")
+		identifier, err := utils.NormalizeEmail(*req.Email)
+		if err != nil {
+			apiErr(c, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
 
@@ -150,7 +139,7 @@ func (d Deps) recordLoginAttempt(uid *int64, identifier, ip, deviceID string, su
 // 签发用途绑定的设备证明挑战（10 分钟时效）。用途白名单：只覆盖烧钱的
 // 公开发码端点（register_send / phone_send），authed 端点不参与。
 func attestChallenge(d Deps) gin.HandlerFunc {
-	allowed := map[string]bool{"register_send": true, "phone_send": true}
+	allowed := map[string]bool{"register_send": true}
 	return func(c *gin.Context) {
 		purpose := c.Query("purpose")
 		if !allowed[purpose] {
@@ -281,108 +270,6 @@ func registerEmail(d Deps) gin.HandlerFunc {
 			slog.Warn("[AUTH] consume register code failed", "uid", uid, "err", err)
 		}
 		slog.Info("[AUTH] email register ok", "uid", uid)
-		expires := time.Now().AddDate(0, 0, d.Cfg.Auth.TokenTTLDays)
-		tokenResponse(d, c, uid, token, &expires)
-	}
-}
-
-// phoneSendCode — POST /auth/phone/send-code (login public; bind/twofa/unbind authed).
-// The purpose→internal-purpose mapping and the target phone resolution (for
-// unbind always the currently bound+verified number, never a caller-supplied
-// one) live in Verification; this handler binds, gates and renders.
-func phoneSendCode(d Deps) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		var req authdto.PhoneSendCodeRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			apiErr(c, http.StatusUnprocessableEntity, "请求参数不合法")
-			return
-		}
-		uid, err := d.Auth.ResolvePhoneSendCaller(c.Request.Context(), extractToken(c), req.Purpose)
-		if err != nil {
-			apiFlowErr(c, err)
-			return
-		}
-		// 设备证明闸门：仅公开 login 路径（bind/twofa/unbind 有登录态）。
-		if uid == 0 {
-			if fp, tk := c.GetHeader("X-Fp"), c.GetHeader("X-Ticket"); !service.ValidAttestFingerprint(fp) ||
-				!d.Attestor.VerifyTicket("phone_send", fp, tk, time.Now()) {
-				apiErr(c, http.StatusPreconditionFailed, "请通过浏览器页面发送验证码")
-				return
-			}
-		}
-		plan, err := d.Verification.PlanPhoneSendCode(uid, req.Phone, req.Purpose)
-		if err != nil {
-			apiFlowErr(c, err)
-			return
-		}
-		captchaID, captchaCode := "", ""
-		if req.CaptchaID != nil {
-			captchaID = *req.CaptchaID
-		}
-		if req.CaptchaCode != nil {
-			captchaCode = *req.CaptchaCode
-		}
-		if !requireCaptcha(d, c, captchaID, captchaCode, "phone_send") {
-			return
-		}
-		// Per-IP / per-phone send windows (Python rl_phone_send_*).
-		if !rlIP(d, c, "phone_send_ip") {
-			return
-		}
-		if !rlKey(d, c, "phone_send_tgt", "tgt:"+plan.Target) {
-			return
-		}
-		if err := d.Verification.SendCode(c.Request.Context(), plan.UID, plan.Target, plan.Purpose); err != nil {
-			apiErr(c, http.StatusBadRequest, err.Error())
-			return
-		}
-		c.JSON(http.StatusOK, authdto.Message{Message: "短信验证码已发送"})
-	}
-}
-
-// phoneLogin — POST /auth/phone/login (public, register-on-first-use).
-func phoneLogin(d Deps) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		var req authdto.PhoneLoginRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			apiErr(c, http.StatusUnprocessableEntity, "请求参数不合法")
-			return
-		}
-		phone, err := utils.NormalizePhone(req.Phone)
-		if err != nil {
-			apiErr(c, http.StatusUnprocessableEntity, err.Error())
-			return
-		}
-		ip, deviceID, ua, meta := requestContext(c)
-		captchaID, captchaCode := "", ""
-		if req.CaptchaID != nil {
-			captchaID = *req.CaptchaID
-		}
-		if req.CaptchaCode != nil {
-			captchaCode = *req.CaptchaCode
-		}
-		if !requireCaptcha(d, c, captchaID, captchaCode, "phone_login") {
-			return
-		}
-		if !rlIP(d, c, "phone_login_ip") {
-			return
-		}
-
-		vcID, err := d.Verification.VerifyCode(phone, "login", strings.TrimSpace(req.Code), 0)
-		if err != nil {
-			apiErr(c, http.StatusBadRequest, err.Error())
-			return
-		}
-		uid, token, _, err := d.Auth.LoginOrRegisterByPhone(phone, &deviceID, &ip, &ua)
-		if err != nil {
-			apiErr(c, http.StatusBadRequest, err.Error())
-			return
-		}
-		if err := d.Verification.ConsumeCode(vcID); err != nil {
-			slog.Warn("[AUTH] consume phone code failed", "uid", uid, "err", err)
-		}
-		d.Auth.RecordDevice(uid, deviceID, meta)
-		slog.Info("[AUTH] phone code login ok", "uid", uid)
 		expires := time.Now().AddDate(0, 0, d.Cfg.Auth.TokenTTLDays)
 		tokenResponse(d, c, uid, token, &expires)
 	}

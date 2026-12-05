@@ -15,7 +15,6 @@ import com.mindbase.pay.model.PayProduct;
 import com.mindbase.pay.service.channel.ChannelQueryResult;
 import com.mindbase.pay.service.channel.PayChannelAdapter;
 import com.mindbase.pay.service.channel.PayChannelRouter;
-import com.mindbase.pay.service.timer.AppTaskTimerClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -65,7 +64,6 @@ public class OrderService {
     private final PayChannelRouter channelRouter;
     private final PaymentService paymentService;
     private final PayAuditLogger audit;
-    private final AppTaskTimerClient timerClient;
     private final PayMetrics metrics;
     private final PayProperties payProperties;
     private final Clock clock;
@@ -234,10 +232,6 @@ public class OrderService {
         order.setCreatedAt(now);
         // 未支付订单上限：数据库唯一槽位原子占位（并发无法绕过）
         insertOrderWithOpenSlot(order);
-
-        // Register the timeout delegation with app-task (runs after commit; failures only warn and fallback polling takes over, plan/1.0.8)
-        timerClient.registerOrderTimeoutAfterCommit(uid, order.getOrderNo(),
-                order.getVersion(), order.getExpiresAt());
 
         metrics.orderCreated();
         LAST_CREATE_BY_UID.put(uid, clock.millis());

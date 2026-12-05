@@ -40,7 +40,6 @@ func (m *MongoStore) EnsureIndexes(ctx context.Context) error {
 		{Keys: bson.D{{Key: "question_uuid", Value: 1}}, Options: options.Index().SetUnique(true)},
 		{Keys: bson.D{{Key: "quiz_uuid", Value: 1}, {Key: "created_at", Value: 1}}},
 		{Keys: bson.D{{Key: "uid", Value: 1}, {Key: "created_at", Value: -1}}},
-		{Keys: bson.D{{Key: "bvid", Value: 1}}},
 	})
 	return err
 }

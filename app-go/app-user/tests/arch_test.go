@@ -130,7 +130,7 @@ func TestInternalHasNoTestFiles(t *testing.T) {
 func domainOfPath(p string) string {
 	for _, seg := range strings.Split(p, "/") {
 		switch seg {
-		case "auth", "bili", "settings":
+		case "auth", "settings":
 			return seg
 		}
 	}

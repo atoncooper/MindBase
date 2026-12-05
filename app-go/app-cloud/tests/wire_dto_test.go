@@ -113,12 +113,9 @@ func TestFileWireShape(t *testing.T) {
 	detail := asJSON(t, dto.VideoDetailResponse{UploadUUID: "u", FolderName: "", VectorChunkCount: 0})
 	assertKeys(t, detail, "upload_uuid", "original_name", "file_size", "mime_type", "duration",
 		"asr_status", "vector_status", "title", "cover_url", "created_at", "description", "tags",
-		"folder_id", "folderName", "asrPreview", "vector_chunk_count")
+		"folder_id", "folderName", "vector_chunk_count")
 	if detail["tags"] != nil {
 		t.Fatalf("nil tags must serialize as null: %v", detail["tags"])
-	}
-	if detail["asrPreview"] != nil {
-		t.Fatalf("asrPreview must be null when absent: %v", detail["asrPreview"])
 	}
 
 	preview := asJSON(t, dto.DocumentPreviewResponse{UploadUUID: "u", HasMore: false})

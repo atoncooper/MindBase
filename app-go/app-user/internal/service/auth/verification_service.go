@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
-	"regexp"
 	"time"
 
 	"app-user/internal/config"
@@ -21,80 +20,52 @@ import (
 	"gorm.io/gorm"
 )
 
-// Verification — orchestrates the verification-code lifecycle:
+// Verification — orchestrates the email verification-code lifecycle:
 // generate → persist (per-target cooldown + per-uid window) → deliver
-// (Resend email / Aliyun SMS) → verify (single-use, brute-force cap) →
-// multi-step flows (password change with 2FA, email bind, password reset).
-// Port of the Python VerificationService.
+// (Resend email) → verify (single-use, brute-force cap) → multi-step flows
+// (password change with 2FA, email bind, password reset).
 type Verification struct {
 	cfg   *config.AuthConfig
 	email *EmailService
-	sms   *SMSService
 	auth  *AuthService
 	repo  *repo.VerificationRepo
 	users *repo.UserRepo
 }
 
-func NewVerification(cfg *config.AuthConfig, email *EmailService, sms *SMSService, auth *AuthService) *Verification {
+func NewVerification(cfg *config.AuthConfig, email *EmailService, auth *AuthService) *Verification {
 	return &Verification{
 		cfg:   cfg,
 		email: email,
-		sms:   sms,
 		auth:  auth,
 		repo:  repo.NewVerificationRepo(),
 		users: repo.NewUserRepo(),
 	}
 }
 
-var phoneRe = regexp.MustCompile(`^1[3-9]\d{9}$`)
-
-var (
-	emailPurposes = map[string]bool{"bind_email": true, "reset_password": true, "twofa": true, "register": true}
-	smsPurposes   = map[string]bool{"login": true, "bind_phone": true, "twofa_sms": true, "unbind_phone": true}
-)
+var emailPurposes = map[string]bool{"bind_email": true, "reset_password": true, "twofa": true, "register": true}
 
 var errInvalidPurpose = errors.New("无效的验证用途")
 
-func (v *Verification) channel(purpose string) (string, bool) {
-	if emailPurposes[purpose] {
-		return "email", true
-	}
-	if smsPurposes[purpose] {
-		return "sms", true
-	}
-	return "", false
+func (v *Verification) isEmailPurpose(purpose string) bool {
+	return emailPurposes[purpose]
 }
 
-// SendCode generates, persists and delivers a code for (uid, target, purpose).
-// uid may be 0 for pre-registration flows.
+// SendCode generates, persists and delivers an email code for
+// (uid, target, purpose). uid may be 0 for pre-registration flows.
 func (v *Verification) SendCode(ctx context.Context, uid int64, target, purpose string) error {
-	channel, ok := v.channel(purpose)
-	if !ok {
+	if !v.isEmailPurpose(purpose) {
 		return errInvalidPurpose
 	}
 	if target == "" {
 		return errors.New("接收方不能为空")
 	}
-	if channel == "sms" && !phoneRe.MatchString(target) {
-		return errors.New("手机号格式不正确")
-	}
 	db := v.auth.DB()
 	if err := v.enforceRateLimits(db, uid, target); err != nil {
 		return err
 	}
-	code := ""
-	if channel == "sms" && v.sms.UsesAliyunGeneratedCode() {
-		// Aliyun generates and verifies the SMS code: our DB only needs a sentinel
-		// row for rate limits / attempts / invalidation, never the real code.
-		// Email purposes must always get a real local numeric code, otherwise the
-		// email body would literally contain "##aliyun##".
-		code = "##aliyun##"
-	} else {
-		var err error
-		code, err = numericCode(v.cfg.Email.CodeLength)
-		if err != nil {
-			return err
-		}
+	code, err := numericCode(v.cfg.Email.CodeLength)
+	if err != nil {
+		return err
 	}
 	now := time.Now()
 	var uidPtr *int64
@@ -108,7 +79,7 @@ func (v *Verification) SendCode(ctx context.Context, uid int64, target, purpose 
 		return v.repo.Create(tx, &model.VerificationCode{
 			UID:     uidPtr,
 			Target:  target,
-			Type:    channel,
+			Type:    "email",
 			Purpose: purpose,
 			Code:    code,
 			// used column is nullable with no DB default; NULL never matches
@@ -123,19 +94,12 @@ func (v *Verification) SendCode(ctx context.Context, uid int64, target, purpose 
 	}
 
 	// Delivery outside the tx — a sent message with a persisted code is
-	// recoverable; the rate limit gates retries (parity with Python).
-	if channel == "sms" {
-		if err := v.sms.SendSms(ctx, target, code, purpose); err != nil {
-			slog.Warn("[VERIFY] sms send failed", "uid", uid, "purpose", purpose, "err", err)
-			return err
-		}
-	} else {
-		if err := v.email.SendVerificationCode(ctx, target, code, purpose); err != nil {
-			slog.Warn("[VERIFY] email send failed", "uid", uid, "purpose", purpose, "err", err)
-			return err
-		}
+	// recoverable; the rate limit gates retries.
+	if err := v.email.SendVerificationCode(ctx, target, code, purpose); err != nil {
+		slog.Warn("[VERIFY] email send failed", "uid", uid, "purpose", purpose, "err", err)
+		return err
 	}
-	slog.Info("[VERIFY] code sent", "channel", channel, "uid", uid, "purpose", purpose)
+	slog.Info("[VERIFY] code sent", "channel", "email", "uid", uid, "purpose", purpose)
 	return nil
 }
 
@@ -215,22 +179,6 @@ func (v *Verification) VerifyCode(target, purpose, code string, uid int64) (int6
 		slog.Warn("[VERIFY] brute-force cap reached", "target", target, "purpose", purpose)
 		return 0, errors.New("验证码错误次数过多，请重新获取")
 	}
-	channel, _ := v.channel(purpose)
-	if channel == "sms" && v.sms.UsesAliyunGeneratedCode() {
-		vctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		ok, err := v.sms.CheckCode(vctx, target, code)
-		if err != nil {
-			slog.Warn("[VERIFY] aliyun check failed", "purpose", purpose, "err", err)
-			return 0, errors.New("验证码校验失败，请稍后重试")
-		}
-		if !ok {
-			newAttempts, _ := v.repo.BumpAttempts(db, target, purpose, vc.Code)
-			slog.Info("[VERIFY] wrong code", "purpose", purpose, "attempts", newAttempts)
-			return 0, errors.New("验证码不正确")
-		}
-		return vc.ID, nil
-	}
 	if subtle.ConstantTimeCompare([]byte(vc.Code), []byte(code)) != 1 {
 		newAttempts, _ := v.repo.BumpAttempts(db, target, purpose, vc.Code)
 		slog.Info("[VERIFY] wrong code", "purpose", purpose, "attempts", newAttempts)
@@ -244,29 +192,23 @@ func (v *Verification) ConsumeCode(id int64) error {
 	return v.repo.MarkUsed(v.auth.DB(), id)
 }
 
-// VerifyAndChangePassword — change password with a mandatory second factor
-// when a verified contact exists: email code when an email is verified, SMS
-// code when only a phone is verified (either one is accepted when both are
-// verified). Verify → change → consume.
-func (v *Verification) VerifyAndChangePassword(uid int64, oldPassword, newPassword, emailCode, smsCode string) error {
+// VerifyAndChangePassword — change password with a mandatory email second
+// factor when a verified email exists. Verify → change → consume.
+func (v *Verification) VerifyAndChangePassword(uid int64, oldPassword, newPassword, emailCode string) error {
 	db := v.auth.DB()
 	user, err := v.users.GetByUID(db, uid)
 	if err != nil {
 		return err
 	}
 	emailReady := user != nil && user.EmailVerified != nil && *user.EmailVerified && user.Email != nil
-	phoneReady := user != nil && user.PhoneVerified != nil && *user.PhoneVerified && user.Phone != nil
-
 	var vcID int64
 	switch {
 	case emailReady && emailCode != "":
 		vcID, err = v.VerifyCode(*user.Email, "twofa", emailCode, uid)
-	case phoneReady && smsCode != "":
-		vcID, err = v.VerifyCode(*user.Phone, "twofa_sms", smsCode, uid)
 	case emailReady:
 		return errors.New("修改密码需要邮箱验证码")
-	case phoneReady:
-		return errors.New("修改密码需要短信验证码")
+	default:
+		return errors.New("请先绑定并验证邮箱后再修改密码")
 	}
 	if err != nil {
 		return err
@@ -286,7 +228,7 @@ func (v *Verification) VerifyAndChangePassword(uid int64, oldPassword, newPasswo
 }
 
 // NotifyContactChange sends a best-effort alert to the account's verified
-// mailbox after an email/phone bind, verify or unbind.
+// mailbox after an email bind, verify or unbind.
 func (v *Verification) NotifyContactChange(toEmail, change string) {
 	if toEmail == "" || change == "" {
 		return
@@ -315,11 +257,10 @@ func (v *Verification) notifyPasswordChanged(email string) {
 	}()
 }
 
-// VerifyAndSetPassword — first-time password set with a mandatory second
-// factor: email code when a verified email exists, SMS code when only a
-// verified phone exists, otherwise refused (parity with the Python flow —
-// a bare session must not be able to plant a persistent credential).
-func (v *Verification) VerifyAndSetPassword(uid int64, newPassword, emailCode, smsCode string) error {
+// VerifyAndSetPassword — first-time password set with a mandatory email code
+// second factor. A bare session must not be able to plant a persistent
+// credential.
+func (v *Verification) VerifyAndSetPassword(uid int64, newPassword, emailCode string) error {
 	db := v.auth.DB()
 	user, err := v.users.GetByUID(db, uid)
 	if err != nil {
@@ -328,26 +269,15 @@ func (v *Verification) VerifyAndSetPassword(uid int64, newPassword, emailCode, s
 	if user == nil {
 		return ErrUserNotFound
 	}
-	var vcID int64
-	switch {
-	case user.EmailVerified != nil && *user.EmailVerified && user.Email != nil:
-		if emailCode == "" {
-			return errors.New("设置密码需要邮箱验证码")
-		}
-		vcID, err = v.VerifyCode(*user.Email, "twofa", emailCode, uid)
-		if err != nil {
-			return err
-		}
-	case user.PhoneVerified != nil && *user.PhoneVerified && user.Phone != nil:
-		if smsCode == "" {
-			return errors.New("设置密码需要短信验证码")
-		}
-		vcID, err = v.VerifyCode(*user.Phone, "twofa_sms", smsCode, uid)
-		if err != nil {
-			return err
-		}
-	default:
-		return errors.New("请先绑定并验证邮箱或手机号，再设置密码")
+	if user.EmailVerified == nil || !*user.EmailVerified || user.Email == nil {
+		return errors.New("请先绑定并验证邮箱，再设置密码")
+	}
+	if emailCode == "" {
+		return errors.New("设置密码需要邮箱验证码")
+	}
+	vcID, err := v.VerifyCode(*user.Email, "twofa", emailCode, uid)
+	if err != nil {
+		return err
 	}
 	if err := v.auth.SetPassword(uid, newPassword); err != nil {
 		return err
@@ -366,18 +296,6 @@ func (v *Verification) VerifyAndBindEmail(uid int64, email, code, purpose string
 		if err := v.auth.ApplyVerifiedEmail(uid, email); err != nil {
 			return err
 		}
-	}
-	return v.ConsumeCode(vcID)
-}
-
-// VerifyAndBindPhone — verify SMS code and bind the phone (login state).
-func (v *Verification) VerifyAndBindPhone(uid int64, phone, code string) error {
-	vcID, err := v.VerifyCode(phone, "bind_phone", code, uid)
-	if err != nil {
-		return err
-	}
-	if err := v.auth.ApplyVerifiedPhone(uid, phone); err != nil {
-		return err
 	}
 	return v.ConsumeCode(vcID)
 }

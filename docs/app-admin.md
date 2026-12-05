@@ -7,7 +7,7 @@
 
 ## 定位与红线
 
-- **数据访问（主库）**：直连共享 bilirag MySQL（`RDBMS__URL` 同 app-user/app-cloud）。读 `users` / `user_profile` / `rbac_user_role` / `rbac_role` / `cloud_shares` / `cloud_files` / `cloud_folders`；**写** = `cloud_shares` 的 `moderation_status/moderation_reason/moderation_time/moderation_by`（与 `admin_audit` 同事务）。
+- **数据访问（主库）**：直连共享 mind_base MySQL（`RDBMS__URL` 同 app-user/app-cloud）。读 `users` / `user_profile` / `rbac_user_role` / `rbac_role` / `cloud_shares` / `cloud_files` / `cloud_folders`；**写** = `cloud_shares` 的 `moderation_status/moderation_reason/moderation_time/moderation_by`（与 `admin_audit` 同事务）。
 - **数据访问（支付库）**：第二 GORM 连接直连 `app_pay`（`app-pay-mysql` 实例）。只读 `pay_order` / `pay_membership` / `pay_membership_event` / `pay_callback_log` / `pay_refund_approval`；**唯一资金写** = 会员补偿开通（直写 `pay_membership` + `pay_membership_event`，同事务）；退款复核**不直写**，经 app-pay internal 端点执行。**`pay_product` 为权威 SKU 目录，本服务是唯一写入口**（admin CRUD，见「SKU 商品目录」）；`pay_*` schema 仍归 Java（app-pay/Flyway）所有，**本服务绝不 AutoMigrate 这些表**（守护测试锁定：只建四张自有表，DDL 禁列包含 `pay_*`）。
 - **支付模块关闭条件**（任一）：未配置 `pay_rdbms.url`，或 PayDB 初始化失败 → 所有 `/api/pay/**` 返回 503 `{"detail":"支付管理未配置"}`；分享审核/用户/沙箱/账户/审计不受影响。
 - **受控内容预览（Issue #154，审核员可查看）**：仅 admin 角色；app-admin 校验分享存在 + 文件在分享范围（文件分享 = 目标文件；文件夹分享 = 子树存活成员）并落 `admin_audit`（action=`preview_content`），再调 app-cloud `GET /internal/cloud/admin-review/shares/{id}/files/{fid}/preview`（Bearer 共享令牌 `APP_CLOUD_ADMIN_REVIEW_TOKEN`，两边同值）。**审核员可查看任意已存在的分享**（含 banned / 已撤销 / 已过期 / 历史未确认告知的分享）；app-cloud 只校验分享存在与文件归属范围，不校验公开可访问性。预览返回：pdf / 图片 / 音视频 → 短时效内联 URL（`/minio-proxy/...`，admin UI 内置 Nginx 同源代理到 MinIO，PDF 以 `X-Frame-Options: SAMEORIGIN` 允许同源 iframe 展示）；docx / xlsx / pptx / html / markdown / txt 等 → 后端提取的纯文本（`viewMode:"text"`，不生成对象 URL、不渲染 HTML，防存储型 XSS）；暂不支持类型 / 无文本 / 过大文件返回 422/413 并带原因。viewer 角色一律 403。
@@ -299,7 +299,7 @@ cd frontend-admin && pnpm i && pnpm dev   # http://localhost:3001，/api 代理�
 
 - 两机 compose：`deploy/docker/96-app-admin.yml`（启动 UI + API；共享数据库与 app-user/app-cloud 仍由主栈提供）；浏览器经 SSH 隧道 `ssh -L 3001:127.0.0.1:3001 <server2>`。支付运营读 `25-app-pay-mysql.yml` 起的库，退款复核需 `.env` 的 `PAY_OPS_KEY`。原 `95-app-pay-admin.yml` 已删除。
 - k8s：`deploy/k8s/30-apps/app-admin.yaml`（ClusterIP，无 Ingress；`kubectl -n mind-base port-forward svc/app-admin 8016:8016`）；支付库地址由 `mindbase-defaults` 的 `APPADMIN__PAY_RDBMS__URL` 注入，ops key 取 `mindbase-env` 的 `PAY_OPS_KEY`（可选）。原 `app-pay-admin.yaml` 已删除。
-- swarm：`deploy/swarm/docker-stack.yml` 的 `app-admin-api` + `app-admin`（UI 发布 3001，需防火墙限源或改 SSH 隧道）；原 `app-pay-admin` 服务已移除。
+- 已归档的 swarm 单文件栈（`deploy/archive/swarm/docker-stack.yml`，不再维护，勿用于新部署）；原 `app-pay-admin` 服务已移除。
 - 镜像 `atoncooper/mind-base-app-admin` / `atoncooper/mind-base-app-admin-ui`；CI `.github/workflows/ci-app-admin.yml`（gofmt/vet/test/build）+ docker-build 矩阵。原 `ci-pay-admin.yml` 已删除。
 
 ## 从 app-pay-admin 迁移（2026-11-03）
@@ -413,7 +413,7 @@ cd app-go/app-admin && go test ./...   # 纯 httptest/内存（含 sqlite），�
 cd frontend-admin && pnpm build        # tsc --noEmit + vite build
 ```
 
-测试面为**单一黑盒包 `tests/`**（`package tests`，项目惯例对齐 app-cloud / app-kg；`internal/**` 下不再有 `_test.go`），全部只经导出的公开面验证：`config.Load/Validate`、`internal/infra/mysql` 句柄与迁移守护、`repo` 函数、`service` 构造器、`payops.Client`、`router.New(cfg, router.Deps)` + httptest，以及 `internal/integration/{cloud,sandbox}` 两个客户端的线上契约。测试用两个内存 SQLite（主库 admin_* / 支付库 pay_*）替代真实 MySQL。
+测试面为**单一黑盒包 `tests/`**（`package tests`，项目惯例对齐 app-cloud / app-content；`internal/**` 下不再有 `_test.go`），全部只经导出的公开面验证：`config.Load/Validate`、`internal/infra/mysql` 句柄与迁移守护、`repo` 函数、`service` 构造器、`payops.Client`、`router.New(cfg, router.Deps)` + httptest，以及 `internal/integration/{cloud,sandbox}` 两个客户端的线上契约。测试用两个内存 SQLite（主库 admin_* / 支付库 pay_*）替代真实 MySQL。
 
 - **路由 / 服务 / 配置 / DB 守护**：配置覆盖优先级与校验、迁移守护（只建四张自有表，禁建 `pay_*`，含 device_hash 就地升级）、登录/限流/会话、设备与 IP 绑定、可信代理、CORS/安全头、角色闸门、分页参数校验、审核 reason 必填与审计、内容预览审计与非分享范围 404 语义、企业账户生命周期（邀请创建/激活/登录、过期与已用 token、邀请轮换、停用/邀请/锁定登录拒绝、5 次失败锁定 15 分钟 + 解锁、邮箱唯一、PATCH 资料、不能删/停用/改自己角色、最后 active admin 保护、撤销全部会话、密码策略）、沙箱代理读写审计与上游错误映射、支付查询/过滤与 DTO（uid string / 金额分）、grant 语义三例（新建/活跃顺延/过期起算）+ 日额度熔断、退款复核代理与未配置 404、SKU 目录 CRUD（authz / 校验 / 唯一冲突 409 / 删除下架安全 / 最后在售 409 / 商品介绍字段创建-更新-清空-校验 / 非法 highlights JSON 防御式解析）。
 - **客户端契约**（`tests/cloud_client_test.go`、`tests/sandbox_client_test.go`）：httptest 假上游锁定预览 URL 与 Bearer 头、管理面 `/internal/admin` 前缀与 `X-Admin-Token`、查询/请求体逐字透传、4xx `{detail}` 回显、5xx/传输/JSON 解码失败折叠为统一错误（sandbox 401/403 折为不可用，避免误踢登录）。

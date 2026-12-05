@@ -47,7 +47,6 @@ type VideoDetailResponse struct {
 	Tags             []string   `json:"tags"`
 	FolderID         *int64     `json:"folder_id"`
 	FolderName       string     `json:"folderName"`
-	AsrPreview       *string    `json:"asrPreview"`
 	VectorChunkCount int        `json:"vector_chunk_count"`
 }
 

@@ -27,7 +27,7 @@ var commonPasswords = map[string]struct{}{
 	"master123": {}, "shadow123": {}, "superman1": {}, "starwars1": {},
 	"trustno1": {}, "whatever1": {}, "hello123": {}, "freedom1": {},
 	"changeme1": {}, "test1234": {}, "test12345": {}, "guest1234": {},
-	"qq123456": {}, "wx123456": {}, "bilibili1": {}, "mindbase1": {},
+	"qq123456": {}, "wx123456": {}, "mindbase1": {},
 }
 
 // ValidatePasswordForUser applies the generic strength policy, the common

@@ -20,10 +20,7 @@
 ```
 CREATED ──条件更新──► PAID ──交付(会员顺延,同事务)──► DELIVERED
    │                                                    │ 交付失败回滚留 PAID
-   │ 超时关单：app-task 精确定时委托(trigger_time=expires_at)      ▼ DeliveryRetryJob 补偿
-   │   /internal/pay/timeout/execute（payload 带 version，    DeliveryRetryJob 重试
-   │   不匹配=已支付，委托作废；队列满 503 → app-task 退避重试）
-   │ 兜底：OrderTimeoutJob(抖动+空跑退避, 超 30min 关单)
+   │ OrderTimeoutJob(抖动+空跑退避, 超 30min 关单)         DeliveryRetryJob 重试
    └──► CLOSED            已支付后关单 → 无条件重开交付（ORDER_REOPENED 审计）
 ```
 
@@ -62,14 +59,11 @@ CREATED ──条件更新──► PAID ──交付(会员顺延,同事务)─
 > 2026-11 起：APISIX 在 key-auth/consumer-restriction 之后用 `proxy-rewrite` 注入 `X-Internal-Key`；
 > app-pay 的 `InternalAuthFilter` 做常量时间比较（未配置 fail-closed 503，缺失/错误 401）。
 > 这样即使同网络容器绕过网关直连 `app-pay:8002`，也无法调用开通/退款接口。
-> 例外：`/internal/pay/timeout/execute` 由 app-task 直接 POST（不经 APISIX），只校验 executor token；
-> docker profile 启动自检强制 `PAY_EXECUTOR_TOKEN` 非空。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/internal/pay/membership/{uid}` | 主 app 查会员态（非会员 `active:false`，不报错）；M3 接入后主 app 侧短 TTL 缓存，**主 app/前端禁止直读 `pay_*` 表** |
 | POST | `/internal/pay/grant` | 运营补偿开通 `{uid, durationDays, reason(必填), tier?, requestId?}` → `ADMIN_GRANT` 审计事件；`requestId` 幂等（同一值只生效一次） |
-| POST | `/internal/pay/timeout/execute` | app-task 超时委托执行器：入队（容量 10000、8 worker），满则 503 `EXECUTOR_BUSY` 由 app-task 退避重试 |
 
 ### 测试入口 `/test/pay/*`
 
@@ -91,11 +85,8 @@ ALIPAY_GATEWAY_URL / ALIPAY_NOTIFY_URL
 PAY_TLS_ENABLED=true              # 应急逃生 false 仅限本机排查
 PAY_TLS_CERT / PAY_TLS_KEY        # 缺省 certs/pay.crt|key
 PAY_TEST_TOKEN=...                # 测试入口令牌
-APISIX_CONSUMER_KEY=...           # 服务间 key-auth 密钥（与 app-task/主 app 一致）
 APP_PAY_PORT=8002 / APP_PAY_TEST_PORT=18002 / APP_PAY_IMAGE=...
 ```
-
-**TLS 证书**：`app-pay/scripts/gen-dev-cert.sh|.ps1` 生成 mini-CA + 叶子证书到 `app-pay/certs/`（gitignored；SAN 覆盖 localhost/127.0.0.1/::1/app-pay/app-pay-test）。APISIX 的 `upstream-app-pay` 走 https（自签阶段 `verify: false` 只加密不验身份）；app-task 侧委托回调经 `PAY_EXECUTOR_CA_FILE`（→ `APPTASK__HTTP_EXECUTOR__CA_FILE`）严格校验。
 
 **环境自检**：`EnvSummaryRunner` 启动打印 tls/cert/test-mock 状态，拒绝「测试入口 × 真实渠道」同开、拒绝证书缺失。
 
@@ -128,7 +119,6 @@ mvn spring-boot:run
 - 访问：`https://127.0.0.1:18002`（MySQL `127.0.0.1:13307`，库 `app_pay_test`）；证书复用
   `app-pay/certs`（缺失先跑 `scripts/gen-dev-cert.ps1|sh`）。
 - 配置：`config-test.yaml` 通过 `--spring.config.additional-location=file:/app/config-test.yaml`
-  叠加在 `application.yaml` 上：独立库、MOCK 渠道、`/test/pay/*` 开启、关闭 app-task 注册与压测风控。
 - 令牌（仅测试）：`X-Test-Token: pay-test-token`、`X-Internal-Key: pay-test-internal-key`
   （直接写在 `config-test.yaml`，compose 不再注入环境变量）。
 - 测试目录结构：
@@ -215,7 +205,7 @@ cd app-pay && mvn test    # 38 个测试类 / 245 个用例（244 执行 + 性�
 ### P0 认证边界与资金竞态
 
 - **内部接口服务侧鉴权**：`InternalAuthFilter` + APISIX `X-Internal-Key` 注入（未配置 fail-closed 503）；
-  `/internal/pay/timeout/execute` 豁免（token 单独守门）；docker profile 启动自检要求内部 key / executor token / TLS 非空。
+  docker profile 启动自检要求内部 key / TLS 非空。
 - **退款**：自动退款/人工退款统一按数据库 `refund_prev_status` 判断是否已交付（并发交付后仍会回收会员）；
   审批表 `(order_no,status)` 唯一 + `WHERE status=PENDING` 条件更新（并发首次请求/双人复核不再竞态）。
 - **重复购买第二道墙下沉到 `DeliveryService`（唯一交付入口）**：回调、重复回调自愈、DeliveryRetryJob 补偿
@@ -231,8 +221,6 @@ cd app-pay && mvn test    # 38 个测试类 / 245 个用例（244 执行 + 性�
 
 - **健康检查拆分**：新增 `/health/live`（不碰 DB/连接池），APISIX 探活改用它；`/health` 仍真实探测 DB，
   仅作 readiness/告警。连接池饱和不再触发网关把实例整站摘除。
-- **超时执行器异步化**：`/internal/pay/timeout/execute` 返回 `DeferredResult`（25s 预算），不再用 Tomcat 线程
-  同步等 30s；入队增加“在途信号量（worker×4）”，超限立即 503。
 - **渠道出网保护**：用户面建单/取码/读单查单统一走 32 并发信号量（2s 获取超时 → 429 CHANNEL_BUSY）；
   precreate 参数按订单缓存 5 分钟，`/pay/orders/{no}/qr` 不再每次请求都打支付宝。
 - **兜底任务公平调度**：`pay_order.last_checked_at` + 索引，四个 Job 按“最久未检查”轮转，消除
@@ -253,13 +241,13 @@ cd app-pay && mvn test    # 38 个测试类 / 245 个用例（244 执行 + 性�
   `pay_internal_auth_rejected_total`、`pay_channel_throttled_total`。
 - **审计链**：新增 `logs/pay-audit.head` 原子链头文件，logback 按大小/日期转动后重启仍可续链；外部输入
   （回调 form / reason / operator）统一 `LogSanitizer` 清洗，防日志伪造。
-- **启动自检**：docker profile 拒绝 TLS 关闭 / 内部 key 为空 / executor token 为空；默认 DB 口令改为告警
+- **启动自检**：docker profile 拒绝 TLS 关闭 / 内部 key 为空；默认 DB 口令改为告警
   （本地栈友好，生产替换）。
 
 ### 仍需运维执行（代码外）
 
 - MySQL 主从/定期异地备份与恢复演练；app-admin 独立只读 DB 账号（当前仍复用 `app_pay` 账号）。
-- 生产强随机 `PAY_MYSQL_PASSWORD` / `PAY_EXECUTOR_TOKEN` / `PAY_INTERNAL_KEY`（如不回落共享 key）；
+- 生产强随机 `PAY_MYSQL_PASSWORD` / `PAY_INTERNAL_KEY`（如不回落共享 key）；
   正式 CA 后收紧 APISIX upstream TLS verify 与 JDBC `verifyServerCertificate=true`。
 - 容器非 root + 资源限制；审计链如需抗“有写权限的攻击者重算”，再引入 HMAC 密钥。
 
@@ -296,8 +284,6 @@ cd app-pay && mvn test    # 38 个测试类 / 245 个用例（244 执行 + 性�
   （`OrderService`），前端轮询同步退避 2.5s→5s→7.5s→10s（membership-view）—— 1000 并发支付者的渠道查询
   QPS 约 330 → 约 40，消除"限频→未支付→更密轮询"死亡螺旋。`notify_url` 上线后（`ALIPAY_NOTIFY_URL`，需公网可达）
   回调成为主路径，轮询仅兜底。
-- **timer 注册异步化**：afterCommit 只投递到有界线程池（`pay.apptask.register-threads=2` /
-  `register-queue-capacity=1000`），出网 HTTP 不再占用请求线程；队列满 warn+审计，兜底轮询接管。
 - **池与线程显式配置**：`server.tomcat.threads.max=200`；Hikari 池由 `pay.rdbms.pool-size=20` 控制
   （DataSourceConfig 手工建池，启动断言 executor-workers <= pool-2），connection-timeout 5s fail-fast。
 - **Job 并行化**：`pay.job.scan-limit=200`（原 50），ChannelQueryJob/OrderTimeoutJob 每单处理在 8 线程
@@ -306,7 +292,6 @@ cd app-pay && mvn test    # 38 个测试类 / 245 个用例（244 执行 + 性�
   冷却（`order-cooldown-seconds=30`）+ 滚动 24h 支付频次（已有），全部 429 + `pay_risk_blocked_total{reason}` 指标。
   多实例说明：闸门/冷却/查单节流均为单实例内存态（强度 = 配置值 × 实例数）；JobLease 已保证 job 不翻倍；
   Redis 集中化评估结论 —— 当前 1~3 实例规模下收益不抵新依赖，暂缓（触发条件：实例数 >3 或出现跨实例滥用）。
-- **PAY_EXECUTOR_TOKEN**：已激活（.env），超时执行器直连调用的唯一鉴权；旧注册定时器回调 401 由兜底轮询关单。
 - **告警与压测**：`ops/archive/app-pay/monitoring/app-pay-alerts.rules.yml`（对账差异/回调拒绝/渠道 QPS/风控激增/Hikari 饱和）+
   `ops/archive/app-pay/loadtest/app-pay-loadtest.md` 压测基线手册（/test/pay/burst 幂等与吞吐场景）。
 
@@ -348,7 +333,6 @@ cd app-pay && mvn test    # 38 个测试类 / 245 个用例（244 执行 + 性�
 - **约束**：同一会员同时仅允许一张待支付升级单（`UPGRADE_ORDER_PENDING`）；赠送/人工开通的会员无基准单，走人工流程（`UPGRADE_BASE_INVALID`）。
 - **档位墙豁免**：升级单支付确认时豁免第二道墙，权益事件标记 `UPGRADE`。
 - **接口**：`GET /pay/upgrade-quotes`（报价，前端商品卡展示差价）；建单复用 `POST /pay/orders`（服务端按同一公式计价，前端零信任）。
-
 
 ## Let's Encrypt 证书存储路径（常见坑，2026-10）
 

@@ -9,9 +9,6 @@ import {
 } from "../../repository/ai-tasks.js";
 import { runWithRequestContext } from "../../context/request-context.js";
 import { createLogger } from "../../logger.js";
-import type { AppTaskClient } from "../../clients/app-task-client.js";
-import type { AppUserAuthClient } from "../../clients/app-user-auth-client.js";
-import { renderTaskEmail } from "./email-html.js";
 
 const log = createLogger("AI_TASKS");
 const MAX_REPORT_CHARS = 200_000;
@@ -23,10 +20,6 @@ export class AiTaskRunner {
     private readonly chat: ChatService,
     private readonly messages?: MessageRepository,
     private readonly timeoutMs: number = DEFAULT_TASK_TIMEOUT_MS,
-    private readonly notifier?: {
-      appTask: Pick<AppTaskClient, "sendEmail">;
-      appAuth: Pick<AppUserAuthClient, "getUserEmail">;
-    },
     private readonly cleanup?: {
       sessions: Pick<ChatSessionRepository, "delete">;
       messages: Pick<MessageRepository, "deleteBySession">;
@@ -130,7 +123,6 @@ export class AiTaskRunner {
       "[AI_TASKS] run " + run.id + " task=" + task.id + " status=" + status +
         " session=" + sessionId + " chars=" + report.length,
     );
-    await this.notifyByEmail(task, run, status, report, error);
     await this.cleanupTaskSession(sessionId);
   }
 
@@ -141,38 +133,6 @@ export class AiTaskRunner {
     await this.cleanup.sessions.delete(sessionId).catch(() => undefined);
   }
 
-  /** Best-effort email notification; never changes the run result. */
-  private async notifyByEmail(
-    task: AiTask,
-    run: AiTaskRun,
-    status: "succeeded" | "failed" | "cancelled",
-    content: string,
-    error: string | undefined,
-  ): Promise<void> {
-    if (task.notifyEmail === false || !this.notifier) return;
-    try {
-      const email = await this.notifier.appAuth.getUserEmail(task.uid);
-      if (!email) return;
-      await this.notifier.appTask.sendEmail({
-        to: [email],
-        cc: [],
-        subject: "[MindBase] 定时任务「" + task.title + "」" + (status === "succeeded" ? "已完成" : status === "cancelled" ? "已取消" : "执行失败"),
-        html: renderTaskEmail({
-          title: task.title,
-          status,
-          when: new Date(run.startedAt ?? run.createdAt).toLocaleString("zh-CN", {
-            timeZone: task.schedule.timezone,
-          }),
-          content,
-          ...(error ? { error } : {}),
-        }),
-        reference_id: "ai-task-" + run.id,
-      });
-      log.info("[AI_TASKS] email sent task=" + task.id + " run=" + run.id);
-    } catch (err) {
-      log.warn("[AI_TASKS] email notification failed task=" + task.id + ": " + (err instanceof Error ? err.message : err));
-    }
-  }
 }
 
 function buildTaskPrompt(task: AiTask): string {

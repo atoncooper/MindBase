@@ -2,7 +2,8 @@
 
 在本地把 MindBase 跑起来并开始改代码。本文只讲**开发环境**：前置依赖、`.env` 配置、两条启动路径（容器起基础设施 + 本地跑应用 / 全 Docker）、验证链路、测试与常见问题。
 
-> **技术栈现状**：AI 域在 **app-ts**（Node + Fastify + tsx，端口 8000）；业务 CRUD 在 **app-go/** 下的 Go 微服务（app-user〔auth/bili/settings 三域合一〕/ app-content〔note/quiz/board 三域合一〕/ cloud / kg / admin）、**app-pay**（Java 21 / Spring Boot，HTTPS-only）、**app-task**（独立仓库镜像）；沙箱控制层是 **app-go/app-sandbox**；前端是 **frontendv2/**（Next.js 16）与 **frontend-admin/**（Vite + React + antd）。
+> **技术栈现状**：AI 域在 **app-ts**（Node + Fastify + tsx，端口 8000）；业务 CRUD 在 **app-go/** 下的 Go 微服务（app-user〔auth/settings 合并〕/ app-content〔note/quiz/board 三域合一〕/ cloud / admin）、**app-pay**（Java 21 / Spring Boot，HTTPS-only）；沙箱控制层是 **app-go/app-sandbox**；前端是 **frontendv2/**（Next.js 16）与 **frontend-admin/**（Vite + React + antd）。
+> 2026-12 起 B 站域（收藏夹/视频 ASR/视频向量化/知识图谱/知识盲区/收藏夹出题/定时出题）已移除。
 > 旧 Python backend（`app/`）已于 2026-10-06 彻底退役，任何 `pip install` / `uvicorn app.main:app` / `app/config/default.yaml` 的说法都已失效。
 >
 > 服务清单、端口、网关路由以 [architecture.md](architecture.md) 为权威；配置体系（各服务 YAML / env 前缀 / 密钥清单）见 [configuration.md](configuration.md)；生产部署见 [deployment.md](deployment.md)。
@@ -20,10 +21,9 @@
 | Go | **1.25+**（`app-go/*/go.mod`；`app-sandbox` 为 1.24） | app-go 各服务（含内容域 MCP server `app-content-mcp`） |
 | Java + Maven | **JDK 21** + Maven 3.9+ | 仅 app-pay（`pom.xml` `java.version=21`） |
 | Docker + Compose | Docker Engine/Desktop，**Compose v2**（`docker compose version`） | 基础设施与全栈启动 |
-| ffmpeg / ffprobe | 任意近期版本 | **仅本地直跑 app-user（bili 路由）做 ASR 时需要**；容器镜像已内置静态 ffmpeg |
 | openssl | 任意近期版本 | 生成主密钥文件（本地跑 app-pay 时也用它生成 HTTPS 证书） |
 
-> 你不需要在本机装 MySQL / Mongo / Redis / Milvus / MinIO / Neo4j / APISIX：它们都跑在容器里。
+> 你不需要在本机装 MySQL / Mongo / Redis / Milvus / MinIO / APISIX：它们都跑在容器里。
 > Windows 建议 Docker Desktop + WSL2 后端；下文命令以 bash 为例，PowerShell 差异见 §2.2 与 §3.3。
 
 ---
@@ -59,15 +59,14 @@ openssl rand -base64 32 | Out-File -Encoding ascii secrets/api_key_encryption_ke
 
 | 项 | 说明 |
 |----|------|
-| `secrets/api_key_encryption_key` | app-user（auth/bili 域）/ app-cloud 共用的用户凭证加密主密钥（一行 base64）。**不是**环境变量文件内容，而是独立密钥文件；compose 把它挂到 `/run/secrets/`。文件缺失时容器会反复重启（Docker 会把缺失的绑定源建成目录），日志报读取失败。**部署后不可更换**，否则已加密数据无法解密。 |
+| `secrets/api_key_encryption_key` | app-user（auth 域）/ app-cloud 共用的用户凭证加密主密钥（一行 base64）。**不是**环境变量文件内容，而是独立密钥文件；compose 把它挂到 `/run/secrets/`。文件缺失时容器会反复重启（Docker 会把缺失的绑定源建成目录），日志报读取失败。**部署后不可更换**，否则已加密数据无法解密。 |
 | `APISIX_CONSUMER_KEY` | 服务间 key-auth 共享密钥。compose 强制要求（未设置直接报错 `err_APISIX_CONSUMER_KEY_not_set_in_.env`）。**唯一来源是 `.env`**：APISIX 容器启动时由 `apisix/render-config.sh` 把它渲染进 `apisix.yaml`（模板 `apisix/apisix.yaml.template` 只含占位符，standalone 模式不读 env 由渲染补齐）。轮换 = 改 `.env` 后重启 apisix。 |
-| `AI_GATEWAY__API_KEY` | **唯一模型凭证**（LLM / embedding / rerank / OCR 全走 AI 网关，不需要也不允许再配各模型 provider key）。用 `--profile ai` 的 Higress 时填 Higress consumer `mindbase-backend` 的 key（在网关控制台 `http://127.0.0.1:18081` 配置，详见 configuration.md）；不用 Higress 时可直接填供应商 key，并把 `AI_GATEWAY__BASE_URL` 指向供应商的 OpenAI 兼容口。**留空时 app-user（bili 路由）会启动失败**（`asr.api_key` 必填），app-ts 的 AI 调用也会在调用时报错。 |
+| `AI_GATEWAY__API_KEY` | **唯一模型凭证**（LLM / embedding / rerank / OCR 全走 AI 网关，不需要也不允许再配各模型 provider key）。用 `--profile ai` 的 Higress 时填 Higress consumer `mindbase-backend` 的 key（在网关控制台 `http://127.0.0.1:18081` 配置，详见 configuration.md）；不用 Higress 时可直接填供应商 key，并把 `AI_GATEWAY__BASE_URL` 指向供应商的 OpenAI 兼容口。**留空时 app-ts 的 AI 调用会在调用时报错**（OCR/聊天/云盘文档向量化均依赖网关）。 |
 
 ### 2.4 按需开启的可选项
 
 | 变量 | 作用 |
 |------|------|
-| `APPTASK_EMAIL_API_KEY` | 定时出题邮件（Resend）；为空时邮件 worker 走 dry-run |
 | `PAY_OPS_KEY` | 可选；app-admin「退款复核」经 APISIX pay-ops consumer 调 app-pay 资金写端点，留空则该页 404 隐藏 |
 | `SANDBOX_ADMIN_TOKEN` | app-admin 的沙箱管理代理令牌（与 app-sandbox `SANDBOX__ADMIN__TOKEN` 同值） |
 | `APP_CLOUD_ADMIN_REVIEW_TOKEN` | 管理后台「分享内容受控预览」（app-admin ↔ app-cloud 同值） |
@@ -94,7 +93,7 @@ docker compose stop app-ts frontend
 
 ### 3.2 让宿主能访问 APISIX(:9080) 与 MinIO(:9000)
 
-默认 compose **不把 APISIX 和 MinIO 的 API 端口映射到宿主**（只走容器网络与 OpenResty）。但本地 app-ts 的出站调用（app-task / app-pay / app-content / 沙箱）走 `127.0.0.1:9080`，frontendv2 的 dev 代理也指向 `localhost:9080`，所以本地开发要加一个 override：
+默认 compose **不把 APISIX 和 MinIO 的 API 端口映射到宿主**（只走容器网络与 OpenResty）。但本地 app-ts 的出站调用（app-pay / app-content / 沙箱）走 `127.0.0.1:9080`，frontendv2 的 dev 代理也指向 `localhost:9080`，所以本地开发要加一个 override：
 
 ```yaml
 # docker-compose.override.yml —— 本地开发用，不要提交
@@ -133,7 +132,6 @@ npm run dev                # tsx watch，监听 127.0.0.1:8000
 PowerShell 里把 `export KEY='value'` 换成 `$env:KEY='value'`（逐条执行），或直接写进 `app-ts/.env`。
 
 - `MILVUS__ADDRESS` 默认就是 `127.0.0.1:19530`（`app-ts/config/default.yaml`），正好命中容器映射，通常不用设。
-- `KG_GRPC__TARGET` 默认 `127.0.0.1:8013`，app-kg 容器也映射了 8013，本地 app-ts 可直接用 KG。
 - 内容域 MCP server（`app-content-mcp`）的默认地址是 `127.0.0.1:8019/mcp`，容器已映射，无需改。本地 app-ts 若要用 note/quiz/board 工具，对应 `CONTENT_MCP__URL=http://127.0.0.1:8019/mcp`（默认值已如此）。
 - 缺少 `MONGO__URI` / `REDIS__URL` / `MINIO__ENDPOINT` 时对应能力**显式降级**（会话落内存、不订阅事件、skills 关闭），启动不会崩；需要持久化就按上面导出。
 - 个人非敏感覆盖可写 `app-ts/config/local.yaml`（gitignored），优先级高于 `default.yaml`。
@@ -169,17 +167,15 @@ go run ./cmd/app-content
 
 | 服务 | 端口 | 本地启动必填 |
 |------|------|--------------|
-| app-user | 8006（auth）/ 8006（auth/bili/settings 单 listener） | `APPAUTH__RDBMS__URL` + `APPBILI__RDBMS__URL` + `AI_GATEWAY__API_KEY` + `APPSETTINGS__RDBMS__URL`；本地 ASR 需 `ffmpeg`/`ffprobe` 在 PATH |
+| app-user | 8006（auth+settings 单 listener） | `APPAUTH__RDBMS__URL` + `APPSETTINGS__RDBMS__URL` + `AI_GATEWAY__API_KEY` |
 | app-cloud | 8007 | `APPCLOUD__RDBMS__URL` + `MINIO__ACCESS_KEY`/`MINIO__SECRET_KEY`（缺访问密钥直接拒启；另需 `MINIO__ENDPOINT=http://127.0.0.1:9000`） |
 | app-content | 8004（HTTPS，单端口承载 board/note/quiz） | `CONTENT__DATABASE__MYSQL__URL` + `CONTENT__DATABASE__MONGO__URI`（Redis 可选；旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 数据源变量兼容但必须一致） |
-| app-kg | 8013 gRPC / 8014 health | `APPKG__RDBMS__URL` + `KG__URI`（+ `KG__PASSWORD` 或 `NEO4J_PASSWORD`） |
 | app-admin | 8016 | `APPADMIN__RDBMS__URL`（种子账户 `admin` / `app-admin`，首登强制改密） |
 | app-sandbox | 8017 | `SANDBOX__DATABASE__DSN`（或 `RDBMS__URL`）+ `SANDBOX__AUTH__API_KEY`；本机无 OpenSandbox 时用 `SANDBOX__RUNTIME__TYPE=fake` |
 
 不适合本地直跑、建议直接用容器的：
 
 - **app-pay**（Java）：`cd app-pay && mvn spring-boot:run`，但服务端强制 HTTPS，先跑 `app-pay/scripts/gen-dev-cert.ps1`（或 `.sh`）生成 `app-pay/certs/`；
-- **app-task**：本仓无源码（镜像来自独立仓库），compose 默认拉取；
 - **app-content**（8004，单端口 HTTPS）：宿主调试口 `APP_CONTENT_PORT`；三域 AI 操作经 app-content-mcp（8019 单端点）访问。
 
 ---
@@ -199,8 +195,8 @@ docker compose ps
 
 | 命令 | 实际启动 |
 |------|----------|
-| `docker compose up -d` | **28 个服务 = 全栈**：frontend / openresty / apisix / etcd / mysql / mongo / redis / milvus / neo4j / minio / app-ts / app-user / app-cloud / app-content / app-kg / app-admin(+api) / app-content-mcp / app-task(+独立 MySQL) / app-pay(+独立 MySQL) / **app-sandbox + sandbox-tls + opensandbox-server（沙箱默认启动）** |
-| `docker compose --profile full up -d` | **34 个服务**：全栈（含沙箱）+ higress + app-pay-test(+MySQL) + redis-commander / mongo-express（管理台默认已含支付运营） |
+| `docker compose up -d` | **24 个服务 = 全栈**：frontend / openresty / apisix / etcd / mysql / mongo / redis / milvus / minio / app-ts / app-user / app-cloud / app-content / app-admin(+api) / app-content-mcp / app-pay(+独立 MySQL) / **app-sandbox + sandbox-tls + opensandbox-server（沙箱默认启动）** |
+| `docker compose --profile full up -d` | **30 个服务**：全栈（含沙箱）+ higress + app-pay-test(+MySQL) + redis-commander / mongo-express（管理台默认已含支付运营） |
 | `docker compose --profile ai up -d` | 只有 5 个：higress + mysql/mongo/redis + cert-gen |
 | `docker compose --profile sandbox up -d` | 只有 8 个：app-sandbox + sandbox-tls + opensandbox-server + mysql/mongo/redis/minio + cert-gen（**默认 `up -d` 已包含，无需再单独执行**） |
 
@@ -222,12 +218,10 @@ docker compose up -d app-sandbox sandbox-tls opensandbox-server  # 仅单独补�
 | 用户端（frontend 容器直连） | http://localhost:3000 | compose `frontend` 服务 |
 | 管理后台 UI | http://127.0.0.1:3001 | app-admin 静态站（分享审核 / 用户 / 沙箱 / 支付运营 / 账户 / 审计），同源代理 `/api` 到 8016 |
 | 管理后台 API | http://127.0.0.1:8016 | 仅回环，不经 APISIX |
-| app-task 控制台 | http://127.0.0.1:8001/ | 默认账户 `admin` / `app-task-admin`，首登改密 |
 | Higress 控制台（`--profile ai`） | http://127.0.0.1:18081 | 配置供应商与 consumer key |
 | MinIO 控制台 | http://127.0.0.1:9001 | 默认 `minioadmin` / `minioadmin` |
-| Neo4j Browser | http://127.0.0.1:7474 | 密码取 `NEO4J_PASSWORD`（默认 `mind-base`） |
 
-其余服务只在 `127.0.0.1` 暴露调试端口（app-ts 8000、app-user 8006、app-cloud 8007、app-content 8004（单端口 HTTPS）、app-kg 8013/8014、app-sandbox 8017、app-pay 8002 HTTPS、app-content-mcp 8019）；**APISIX 不映射宿主端口**，业务流量一律经 OpenResty 进入。
+其余服务只在 `127.0.0.1` 暴露调试端口（app-ts 8000、app-user 8006、app-cloud 8007、app-content 8004（单端口 HTTPS）、app-sandbox 8017、app-pay 8002 HTTPS、app-content-mcp 8019）；**APISIX 不映射宿主端口**，业务流量一律经 OpenResty 进入。
 
 ---
 
@@ -237,10 +231,9 @@ docker compose up -d app-sandbox sandbox-tls opensandbox-server  # 仅单独补�
 
 ```bash
 curl -s http://127.0.0.1:8000/health     # app-ts：{"status":"ok","milvus":{...}}
-for p in 8006 8007 8004 8010 8015 8016; do
+for p in 8006 8007 8004 8015 8016; do
   printf '%s ' "$p"; curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$p/health"
 done
-curl -s  http://127.0.0.1:8014/health    # app-kg：MySQL/Neo4j 不可用 → 503
 curl -sk https://127.0.0.1:8002/health   # app-pay：HTTPS-only，-k 跳过自签校验
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost/   # OpenResty → 前端页面
 ```
@@ -249,9 +242,9 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost/   # OpenResty → 前
 
 ### 5.2 最小端到端
 
-打开 http://localhost（或本地 dev 的 http://localhost:3000）→ B 站 App 扫码登录（app-user auth 路由 + MySQL + Redis 正常即可）→ 进「收藏夹」同步一个收藏夹触发知识库构建（ASR + 向量化，需要几分钟）→ 构建完成后在聊天里就收藏内容提问，应看到流式回答与来源。
+打开 http://localhost（或本地 dev 的 http://localhost:3000）→ 邮箱密码/验证码或 Google 登录（app-user auth 路由 + MySQL + Redis 正常即可）→ 进「云盘」上传一个文档并等待解析/向量化 → 在聊天里就该文档提问，应看到流式回答与来源。
 
-前提：AI 网关 / 供应商 key 可用（否则聊天报错）、Milvus 就绪（`milvus.available=true`）、app-user（bili 路由）能出公网访问 B 站与语音识别服务。
+前提：AI 网关 / 供应商 key 可用（否则聊天报错）、Milvus 就绪（`milvus.available=true`）、app-user auth 与 MySQL/Redis 正常。
 
 ---
 

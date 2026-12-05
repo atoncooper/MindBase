@@ -33,7 +33,7 @@ const nextConfig: NextConfig = {
       destination: `${MINIO_PROXY_DEST}/minio-proxy/:path*`,
     };
     if (backend) return { beforeFiles: [minioProxy] }; // 生产模式：仅保留 minio 代理
-    // dev: /tasks/* 和 /task-quiz/* 既是 Next.js 页面路由又是后端 API 路径。
+    // dev: /notes 与 /quiz 既是 Next.js 页面路由又是后端 API 路径。
     // fallback rewrites 在页面路由之后，会让 API fetch 命中页面返回 HTML（JSON parse 失败）。
     // 用 beforeFiles + X-Requested-With header 区分：
     //   fetch(API，带 header) -> APISIX（页面前拦截）
@@ -41,21 +41,6 @@ const nextConfig: NextConfig = {
     return {
       beforeFiles: [
         minioProxy,
-        {
-          source: "/tasks",
-          destination: `http://${APISIX_HOST}/tasks`,
-          has: [{ type: "header", key: "X-Requested-With", value: "XMLHttpRequest" }],
-        },
-        {
-          source: "/tasks/:path*",
-          destination: `http://${APISIX_HOST}/tasks/:path*`,
-          has: [{ type: "header", key: "X-Requested-With", value: "XMLHttpRequest" }],
-        },
-        {
-          source: "/task-quiz/:path*",
-          destination: `http://${APISIX_HOST}/task-quiz/:path*`,
-          has: [{ type: "header", key: "X-Requested-With", value: "XMLHttpRequest" }],
-        },
         // /notes 既是页面路由 (app/notes/page.tsx) 又是后端 API 根路径 (GET /notes)。
         // 不加 beforeFiles 的话 fallback 在页面路由之后，fetch("/notes") 会命中页面返回
         // HTML，JSON parse 失败 -> 列表空。靠 X-Requested-With 区分 API fetch 与页面导航。
@@ -83,7 +68,7 @@ const nextConfig: NextConfig = {
         },
       ],
       fallback: [
-        // 其他非页面路由的 API（/chat /favorites /knowledge 等）-> APISIX
+        // 其他非页面路由的 API（/chat /cloud /ai-tasks 等）-> APISIX
         {
           source: "/:path((?!_next|favicon).*)",
           destination: `http://${APISIX_HOST}/:path*`, // via APISIX data plane (forward-auth injects X-Uid)

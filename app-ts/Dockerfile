@@ -14,9 +14,8 @@ RUN npm install --registry=$NPM_REGISTRY
 ENV NODE_ENV=production
 ENV LANG=C.UTF-8
 
-# 源码 + gRPC proto（运行时加载）
+# 源码（无 gRPC：app-kg/proto/kg 已随 2026-12 B 站域移除）
 COPY app-ts/ ./
-COPY proto/ ./proto/
 
 # 日志目录必须存在且可写，否则 pino 启动失败
 RUN mkdir -p /app/logs && chown -R node:node /app/logs

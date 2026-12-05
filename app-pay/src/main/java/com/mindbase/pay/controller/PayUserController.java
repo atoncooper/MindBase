@@ -42,7 +42,7 @@ import static com.mindbase.pay.dto.PayDtos.UpgradeQuote;
 
 /**
  * User endpoints (/pay/*). APISIX forward-auth validates session_token and injects X-Uid; this
- * service does not verify login itself (same trust model as app-task). Direct debugging requires
+ * service does not verify login itself (same trust model as the other M2M services). Direct debugging requires
  * manually supplying X-Uid.
  */
 @Validated

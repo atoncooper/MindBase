@@ -15,25 +15,16 @@ import type { Document, DocumentMetadata } from "./types.js";
 
 const log = createLogger("MILVUS");
 
-/** Collection flavor: bilibili videos vs cloud-drive documents (different scalar fields). */
-export type StoreKind = "video" | "cloud";
-
+/** One cloud-drive chunk row (the only RAG corpus since the Bilibili domain was dropped). */
 export interface InsertRow {
-  bvid?: string;
-  cid?: number;
-  pageIndex?: number;
-  chunkIndex?: number;
+  uploadUuid: string;
+  uid: string;
+  sourceType?: string;
+  chunkIndex: number;
   chunkId: string;
   title?: string;
-  pageTitle?: string;
-  source?: string;
   sectionTitle?: string;
   contentType?: string;
-  url?: string;
-  /** cloud flavor */
-  uploadUuid?: string;
-  uid?: string;
-  sourceType?: string;
   text: string;
   embedding: number[];
 }
@@ -48,11 +39,11 @@ export interface SearchOptions {
 }
 
 /**
- * Milvus vector store (standalone mind_base_ts database, isolated from the Python/Go backends).
- * Mirrors Python MilvusVectorStore semantics: degraded mode (empty results, never crash),
- * delete-then-insert idempotency at the service layer, monthly partitions, dimension guard.
- * hybridSearch adds a BM25 sparse field (server-side function) searched with the raw query
- * text; dense + sparse results are fused with RRF. Requires Milvus 2.5+.
+ * Milvus vector store for the cloud-drive collection (standalone mind_base_ts database).
+ * Degraded mode (empty results, never crash), delete-then-insert idempotency at the
+ * service layer, monthly partitions, dimension guard.
+ * hybridSearch adds a BM25 sparse field (server-side function) searched with the raw
+ * query text; dense + sparse results are fused with RRF. Requires Milvus 2.5+.
  */
 export class MilvusStore {
   private client: MilvusClient | null = null;
@@ -61,9 +52,7 @@ export class MilvusStore {
   private initPromise: Promise<void> | null = null;
 
   constructor(
-    private readonly kind: StoreKind = "video",
-    private readonly collectionName: string =
-      kind === "cloud" ? config.milvus.cloudCollection : config.milvus.collection,
+    private readonly collectionName: string = config.milvus.cloudCollection,
     private readonly dimension: number = config.milvus.dimension,
   ) {}
 
@@ -166,10 +155,10 @@ export class MilvusStore {
   }
 
   private buildSchema(): FieldType[] {
-    const common: FieldType[] = [
+    return [
       { name: "id", data_type: DataType.Int64, is_primary_key: true, autoID: true },
       { name: "chunk_index", data_type: DataType.Int64 },
-      { name: "chunk_id", data_type: DataType.VarChar, max_length: this.kind === "cloud" ? 128 : 64 },
+      { name: "chunk_id", data_type: DataType.VarChar, max_length: 128 },
       { name: "title", data_type: DataType.VarChar, max_length: 512 },
       { name: "source", data_type: DataType.VarChar, max_length: 32 },
       { name: "section_title", data_type: DataType.VarChar, max_length: 256 },
@@ -179,30 +168,25 @@ export class MilvusStore {
         ? [{ name: "sparse_embedding", data_type: DataType.SparseFloatVector } as FieldType]
         : []),
       { name: "embedding", data_type: DataType.FloatVector, dim: this.dimension },
-    ];
-    if (this.kind === "cloud") {
-      return [
-        ...common,
-        { name: "upload_uuid", data_type: DataType.VarChar, max_length: 64 },
-        { name: "uid", data_type: DataType.Int64 },
-        { name: "source_type", data_type: DataType.VarChar, max_length: 16 },
-      ];
-    }
-    return [
-      ...common,
-      { name: "bvid", data_type: DataType.VarChar, max_length: 20 },
-      { name: "cid", data_type: DataType.Int64 },
-      { name: "page_index", data_type: DataType.Int64 },
-      { name: "page_title", data_type: DataType.VarChar, max_length: 512 },
-      { name: "url", data_type: DataType.VarChar, max_length: 512 },
+      { name: "upload_uuid", data_type: DataType.VarChar, max_length: 64 },
+      { name: "uid", data_type: DataType.Int64 },
+      { name: "source_type", data_type: DataType.VarChar, max_length: 16 },
     ];
   }
 
   private outputFields(): string[] {
-    const base = ["chunk_index", "chunk_id", "title", "source", "section_title", "content_type", "text"];
-    return this.kind === "cloud"
-      ? [...base, "upload_uuid", "uid", "source_type"]
-      : [...base, "bvid", "cid", "page_index", "page_title", "url"];
+    return [
+      "chunk_index",
+      "chunk_id",
+      "title",
+      "source",
+      "section_title",
+      "content_type",
+      "text",
+      "upload_uuid",
+      "uid",
+      "source_type",
+    ];
   }
 
   // ---------- Write ----------
@@ -215,37 +199,19 @@ export class MilvusStore {
       await this.client.insert({
         collection_name: this.collectionName,
         ...(partitionName ? { partition_name: partitionName } : {}),
-        data: rows.map((r) =>
-          this.kind === "cloud"
-            ? {
-                upload_uuid: r.uploadUuid ?? "",
-                uid: r.uid ?? 0,
-                source_type: r.sourceType ?? "document",
-                chunk_index: r.chunkIndex ?? 0,
-                chunk_id: r.chunkId,
-                title: r.title ?? "",
-                source: r.source ?? "",
-                section_title: r.sectionTitle ?? "",
-                content_type: r.contentType ?? "content",
-                text: r.text,
-                embedding: r.embedding,
-              }
-            : {
-                bvid: r.bvid ?? "",
-                cid: r.cid ?? 0,
-                page_index: r.pageIndex ?? 0,
-                chunk_index: r.chunkIndex ?? 0,
-                chunk_id: r.chunkId,
-                title: r.title ?? "",
-                page_title: r.pageTitle ?? "",
-                source: r.source ?? "",
-                section_title: r.sectionTitle ?? "",
-                content_type: r.contentType ?? "content",
-                url: r.url ?? "",
-                text: r.text,
-                embedding: r.embedding,
-              },
-        ),
+        data: rows.map((r) => ({
+          upload_uuid: r.uploadUuid,
+          uid: r.uid,
+          source_type: r.sourceType ?? "document",
+          chunk_index: r.chunkIndex,
+          chunk_id: r.chunkId,
+          title: r.title ?? "",
+          source: "",
+          section_title: r.sectionTitle ?? "",
+          content_type: r.contentType ?? "content",
+          text: r.text,
+          embedding: r.embedding,
+        })),
       });
       await this.client.flush({ collection_names: [this.collectionName] });
       return rows.length;
@@ -265,27 +231,6 @@ export class MilvusStore {
       });
     } catch (err) {
       log.error(`[MILVUS] delete failed: ${err instanceof Error ? err.message : err}`);
-    }
-  }
-
-  /**
-   * Count rows matching a filter (capped at the query limit — large matches
-   * return the cap, which is fine for existence checks and page-level counts).
-   * 0 when Milvus is unavailable (callers must treat 0 as "unknown" semantics).
-   */
-  async countByFilter(filterExpr: string): Promise<number> {
-    if (!this.client || !this._available) return 0;
-    try {
-      const res = await this.client.query({
-        collection_name: this.collectionName,
-        filter: filterExpr,
-        output_fields: ["id"],
-        limit: 16384,
-      });
-      return res.data?.length ?? 0;
-    } catch (err) {
-      log.error(`[MILVUS] count failed: ${err instanceof Error ? err.message : err}`);
-      return 0;
     }
   }
 
@@ -351,16 +296,10 @@ export class MilvusStore {
     return hits.map((m) => {
       const metadata: DocumentMetadata = {
         chunkId: String(m.chunk_id ?? ""),
-        bvid: (m.bvid as string) || undefined,
-        cid: m.cid ? Number(m.cid) : undefined,
-        pageIndex: m.page_index !== undefined ? Number(m.page_index) : undefined,
         chunkIndex: m.chunk_index !== undefined ? Number(m.chunk_index) : undefined,
         title: (m.title as string) || undefined,
-        pageTitle: (m.page_title as string) || undefined,
-        source: (m.source as string) || undefined,
         sectionTitle: (m.section_title as string) || undefined,
         contentType: (m.content_type as string) || undefined,
-        url: (m.url as string) || undefined,
         uploadUuid: (m.upload_uuid as string) || undefined,
         uid: m.uid !== undefined ? String(m.uid) : undefined,
         sourceType: (m.source_type as string) || undefined,
@@ -375,33 +314,31 @@ export class MilvusStore {
 
   // ---------- Stats ----------
 
-  async getStats(): Promise<{ totalChunks: number; totalVideos: number; available: boolean }> {
+  async getStats(): Promise<{ totalChunks: number; totalDocuments: number; available: boolean }> {
     if (!this.client || !this._available) {
-      return { totalChunks: 0, totalVideos: 0, available: false };
+      return { totalChunks: 0, totalDocuments: 0, available: false };
     }
     try {
       const stats = await this.client.getCollectionStatistics({ collection_name: this.collectionName });
       const totalChunks = Number(stats.data?.row_count ?? 0);
-      let totalVideos = 0;
+      let totalDocuments = 0;
       if (totalChunks > 0) {
-        const groupField = this.kind === "cloud" ? "upload_uuid" : "bvid";
-        const filter = this.kind === "cloud" ? 'upload_uuid != ""' : 'bvid != ""';
         const res = await this.client.query({
           collection_name: this.collectionName,
-          filter,
-          output_fields: [groupField],
+          filter: 'upload_uuid != ""',
+          output_fields: ["upload_uuid"],
           limit: 16384,
         });
-        totalVideos = new Set((res.data ?? []).map((r) => (r as Record<string, unknown>)[groupField])).size;
+        totalDocuments = new Set((res.data ?? []).map((r) => (r as Record<string, unknown>).upload_uuid)).size;
       }
-      return { totalChunks, totalVideos, available: true };
+      return { totalChunks, totalDocuments, available: true };
     } catch (err) {
       log.error(`[MILVUS] stats failed: ${err instanceof Error ? err.message : err}`);
-      return { totalChunks: 0, totalVideos: 0, available: false };
+      return { totalChunks: 0, totalDocuments: 0, available: false };
     }
   }
 
-  // ---------- Filter expression (mirrors Python _build_filter_expr) ----------
+  // ---------- Filter expression ----------
 
   buildFilterExpr(filters: Record<string, string[] | string | number>): string {
     const parts: string[] = [];
@@ -421,8 +358,6 @@ export class MilvusStore {
 
   // ---------- Partitions ----------
 
-  // Partition naming follows the configured local timezone (mirrors Python server-local behavior).
-  // NOTE: renaming partitions after data exists orphans rows — treat TZ changes as a rebuild.
   private partitionNameFor(dt: Date): string {
     return partitionNameForMonth(dt);
   }
@@ -432,8 +367,6 @@ export class MilvusStore {
     const s = start ?? end!;
     const e = end ?? start!;
     const names: string[] = [];
-    // walk UTC month starts; for TZ east of UTC (e.g. Asia/Shanghai) a UTC month start
-    // always formats into the same local month, so the label sequence is correct
     const cur = new Date(Date.UTC(s.getUTCFullYear(), s.getUTCMonth(), 1));
     while (cur <= e) {
       names.push(this.partitionNameFor(cur));

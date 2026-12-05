@@ -1,4 +1,4 @@
-// app-admin entrypoint: load config, init the shared bilirag MySQL, run the
+// app-admin entrypoint: load config, init the shared mind_base MySQL, run the
 // owned-table Migrate (admin_user / admin_session / admin_audit / admin_invite
 // ONLY — the guard test in internal/infra/mysql pins this), seed the default
 // console admin account, optionally open the SECOND app_pay connection
@@ -111,7 +111,7 @@ func main() {
 			"(set both APPADMIN__PAY__OPS__BASE_URL and APPADMIN__PAY__OPS__KEY)")
 	}
 
-	// MySQL (GORM): the shared bilirag database. cloud_shares / users / rbac_*
+	// MySQL (GORM): the shared mind_base database. cloud_shares / users / rbac_*
 	// rows are read or the four moderation columns are UPDATEd — mysql.Migrate
 	// must only ever create the FOUR admin_* own tables (admin_user /
 	// admin_session / admin_audit / admin_invite), then additive-AutoMigrate

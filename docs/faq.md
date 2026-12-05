@@ -8,7 +8,7 @@
 
 **Q：本地开发最少要装什么？**
 
-Docker（Compose v2）、Node.js ≥ 22.17（app-ts 与前端）、Go 1.24+（Go 服务；只跑 app-ts 则不需要）、Git。跑 ASR 需要 ffmpeg；跑 app-pay 需要 Java 21。完整步骤见 [getting-started.md](getting-started.md)。
+Docker（Compose v2）、Node.js ≥ 22.17（app-ts 与前端）、Go 1.24+（Go 服务；只跑 app-ts 则不需要）、Git。跑 app-pay 需要 Java 21。完整步骤见 [getting-started.md](getting-started.md)。
 
 **Q：最小可运行集是什么？**
 
@@ -28,15 +28,11 @@ compose 的 `env_file` 只在容器创建时注入，需要 `docker compose up -
 
 **Q：MySQL 是必须的吗？**
 
-是。结构化数据（用户、收藏夹、笔记元数据、测验、云盘、订单等）都在 MySQL；默认 YAML 不提供 SQLite 兜底，需配置 `RDBMS__URL`。compose 会自动起库并注入连接串。
+是。结构化数据（用户、笔记元数据、测验、云盘、订单等）都在 MySQL；默认 YAML 不提供 SQLite 兜底，需配置 `RDBMS__URL`。compose 会自动起库并注入连接串。
 
 **Q：MongoDB 是必须的吗？**
 
 持久化能力（聊天会话与消息、笔记正文与修订、学术项目/文献/稿件、ASR 正文、板正文）都在 MongoDB。未连接时相关能力降级或用内存实现，重启即丢，不适合长期运行。
-
-**Q：Milvus / Neo4j 可以不起吗？**
-
-可以。Milvus 不可用时向量检索与向量化降级（以启动日志为准）；Neo4j 不可用时知识图谱能力整体降级：`kg_search` 不注册、图谱面板显示不可用，其余功能不受影响。
 
 **Q：MinIO 是必须的吗？**
 
@@ -44,15 +40,13 @@ compose 的 `env_file` 只在容器创建时注入，需要 `docker compose up -
 
 **Q：Redis 是必须的吗？**
 
-限流、验证码、quiz 配额、分享缓存、`bili:page_ready` 事件桥依赖 Redis。不可用时相关旁路能力降级，核心问答仍可用。
+限流、验证码、quiz 配额、分享缓存、云盘事件桥依赖 Redis。不可用时相关旁路能力降级，核心问答仍可用。
 
 **Q：MikroORM 是什么？什么时候用？**
 
 MongoDB 访问在 app-ts 侧有两种实现：官方驱动与 MikroORM（当前试点 = 学术 evidence 仓储，集合 `academic_runs`）。由 `mongo.orm` 配置切换（默认 `mikro`，异常时回退官方驱动）。新增仓储不必强制迁移，详见 [mikro-orm.md](mikro-orm.md)。
 
 **Q：数据怎么备份？**
-
-MySQL 用 `mysqldump`（业务库 `mind_base`、`mind_base_ts` 相关集合在 Mongo、交易库 `app_pay`、任务库 `app_task`）；Mongo 用 `mongodump`；MinIO 用 `mc mirror`；Neo4j 用 `neo4j-admin database dump`。学术集合可按前缀备份，命令见 [academic-agent.md](academic-agent.md)。
 
 ---
 
@@ -107,10 +101,6 @@ Smart Sandbox 禁止运行期安装：镜像移除了 pip/ensurepip，`pip`/`pip
 ---
 
 ## 功能
-
-**Q：知识图谱必须装 Neo4j 吗？**
-
-构建与检索都依赖 Neo4j（compose 已内置，默认 profile 自动拉起）。未连接时自动降级，不影响其他功能。
 
 **Q：思维导图 / 白板数据存哪里？**
 

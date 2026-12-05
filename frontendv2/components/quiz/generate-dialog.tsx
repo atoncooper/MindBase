@@ -4,7 +4,7 @@
  * GenerateDialog - 新建练习全屏向导（Google Material 3 视觉）。
  *
  * 两步占满视口：
- *   1. source    - 出题来源（知识库 / AI 自由 / 错题强化 / 错题图片上传）+ 个性化出题面板
+ *   1. source    - 出题来源（AI 自由 / 错题强化 / 错题图片上传 / 大纲出题）+ 个性化出题面板
  *   2. config    - 题量 / 难度 / 标题
  *
  * 顶部 M3 步骤条跟踪进度；底部导航按钮驱动上一步/下一步。
@@ -14,17 +14,14 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Loader2, AlertCircle, Check, ChevronLeft, ChevronRight, BookOpen, Sparkles, Target, ImagePlus, Wand2, Upload, FolderOpen, FileText } from "lucide-react";
+import { X, Loader2, AlertCircle, Check, ChevronLeft, ChevronRight, Sparkles, Target, ImagePlus, Wand2, Upload, FileText } from "lucide-react";
 import {
     quizApi,
     type QuizExamBlueprint,
-    favoritesV2Api,
     skillsApi,
-    type FavoriteFolderV2,
     type InstalledSkill,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { PaperStyle } from "@/lib/exam-paper";
 
 interface GenerateDialogProps {
     open: boolean;
@@ -148,17 +145,14 @@ function DialogBody({
     onClose: () => void;
     onSubmitted: (quizUuid: string, specReason?: string) => void;
 }) {
-    const [folders, setFolders] = useState<FavoriteFolderV2[]>([]);
-    const [selected, setSelected] = useState<Set<number>>(new Set());
     // "auto" = 不传该参数，由后端按默认值出题（10 题 / 中等难度）——
     // 用户只写一句话描述即可生成，题量/难度/标题全部可跳过。
     const [count, setCount] = useState<number | "auto">("auto");
     const [difficulty, setDifficulty] = useState<string | "auto">("auto");
     const [title, setTitle] = useState("");
-    const [loadingFolders, setLoadingFolders] = useState(true);
-    // 出题模式:kb=知识库检索(原能力) / free=AI 围绕主题自由出题 / wrong=错题强化 /
-    // image=错题图片/文件上传(OCR 识别后强化或模仿出题)
-    const [mode, setMode] = useState<"kb" | "free" | "wrong" | "image" | "standard">("kb");
+    // 出题模式:free=AI 围绕主题自由出题 / wrong=错题强化 /
+    // image=错题图片/文件上传(OCR 识别后强化或模仿出题) / standard=大纲/规范出题
+    const [mode, setMode] = useState<"free" | "wrong" | "image" | "standard">("free");
     const [topic, setTopic] = useState("");
     // 上传出题(image 模式)
     const [files, setFiles] = useState<File[]>([]);
@@ -181,31 +175,6 @@ function DialogBody({
     const [error, setError] = useState<string | null>(null);
     // 提交中（auto 时后端先做语义配卷，需 3-6s，按钮要有反馈）
     const [submitting, setSubmitting] = useState(false);
-
-    // Load favorite folders once.
-    useEffect(() => {
-        let cancelled = false;
-        (async () => {
-            try {
-                const list = await favoritesV2Api.listFolders();
-                if (cancelled) return;
-                setFolders(list);
-                // Pre-select folders already marked selected on the server.
-                setSelected(
-                    new Set(
-                        list.filter((f) => f.is_selected).map((f) => f.media_id),
-                    ),
-                );
-            } catch {
-                // Leave empty; user will see the empty hint.
-            } finally {
-                if (!cancelled) setLoadingFolders(false);
-            }
-        })();
-        return () => {
-            cancelled = true;
-        };
-    }, []);
 
     // 个性化面板展开时懒加载考试蓝本目录 + 已安装技能
     useEffect(() => {
@@ -251,15 +220,6 @@ function DialogBody({
     const stepIndex = STEPS.findIndex((s) => s.key === step);
     // 自动档在后端默认 10 题，进度条按此展示
 
-    function toggleFolder(mediaId: number) {
-        setSelected((prev) => {
-            const next = new Set(prev);
-            if (next.has(mediaId)) next.delete(mediaId);
-            else next.add(mediaId);
-            return next;
-        });
-    }
-
     function addFiles(incoming: FileList | File[] | null) {
         if (!incoming) return;
         const list = Array.from(incoming);
@@ -295,7 +255,6 @@ function DialogBody({
                         if (examStyle !== "standard") form.append("style", examStyle);
                         if (skillIds.length) form.append("skill_ids", skillIds.join(","));
                         if (instructions.trim()) form.append("instructions", instructions.trim());
-                        if (selected.size) form.append("folder_ids", Array.from(selected).join(","));
                         for (const file of files) form.append("files", file, file.name);
                         return form;
                     })())
@@ -315,15 +274,6 @@ function DialogBody({
                         return form;
                     })())
                 )
-                : mode === "kb" ? (
-                    await quizApi.generate({
-                        folder_ids: Array.from(selected),
-                        question_count: effCount,
-                        difficulty: effDifficulty,
-                        title: title.trim() || undefined,
-                        ...personalization,
-                    })
-                )
                 : (
                     await quizApi.generateAI({
                         mode: mode === "wrong" ? "wrong_answers" : "free",
@@ -335,7 +285,7 @@ function DialogBody({
                     })
                 );
             // 后台生成已启动：立即回父级（关闭对话框 + 引导去练习列表），不原地等待
-            onSubmitted(res.quiz_uuid, "spec" in res ? res.spec?.reason : undefined);
+            onSubmitted(res.quiz_uuid);
         } catch (e) {
             setError(e instanceof Error ? e.message : "出题请求失败");
         } finally {
@@ -344,46 +294,37 @@ function DialogBody({
     }
 
     const canNextFromSource =
-        mode === "kb"
-            ? selected.size > 0
-            : mode === "free"
-              ? topic.trim().length > 0
-              : mode === "image"
+        mode === "free"
+            ? topic.trim().length > 0
+            : mode === "image"
+              ? files.length > 0
+              : mode === "standard"
                 ? files.length > 0
-                : mode === "standard"
-                  ? files.length > 0
-                  : true;
+                : true;
 
     const sourceSummary =
-        mode === "kb"
-            ? folders
-                    .filter((f) => selected.has(f.media_id))
-                    .map((f) => f.title)
-                    .join("、") || "未选择"
-            : mode === "free"
-              ? topic.trim() || "未填写主题"
-              : mode === "image"
+        mode === "free"
+            ? topic.trim() || "未填写主题"
+            : mode === "image"
+              ? files.length > 0
+                  ? files.length + " 个文件：" + files.map((f) => f.name).slice(0, 3).join("、") + (files.length > 3 ? " 等" : "")
+                  : "未上传文件"
+              : mode === "standard"
                 ? files.length > 0
-                    ? files.length + " 个文件：" + files.map((f) => f.name).slice(0, 3).join("、") + (files.length > 3 ? " 等" : "")
-                    : "未上传文件"
-                : mode === "standard"
-                  ? files.length > 0
-                    ? files.length + " 个大纲/规范文件：" + files.map((f) => f.name).slice(0, 3).join("、") + (files.length > 3 ? " 等" : "")
-                    : "未上传文件"
-                  : "历史错题薄弱点（AI 读取错题本，由易到难出变式新题）";
+                  ? files.length + " 个大纲/规范文件：" + files.map((f) => f.name).slice(0, 3).join("、") + (files.length > 3 ? " 等" : "")
+                  : "未上传文件"
+                : "历史错题薄弱点（AI 读取错题本，由易到难出变式新题）";
 
     const sourceLabel =
-        mode === "kb"
-            ? selected.size + " 个收藏夹"
-            : mode === "free"
-              ? "AI 自由出题"
-              : mode === "image"
-                ? imageMode === "mimic"
-                    ? "模仿出题"
-                    : "错题图片强化"
-                : mode === "standard"
-                  ? "按大纲/规范出题"
-                  : "错题强化";
+        mode === "free"
+            ? "AI 自由出题"
+            : mode === "image"
+              ? imageMode === "mimic"
+                  ? "模仿出题"
+                  : "错题图片强化"
+              : mode === "standard"
+                ? "按大纲/规范出题"
+                : "错题强化";
 
     return (
         <div className="flex h-full flex-col">
@@ -414,10 +355,9 @@ function DialogBody({
                         >
                             <div className="mx-auto max-w-[680px] px-6 pb-8">
                                 {/* 出题模式（M3 卡片 + 主色圆图标） */}
-                                <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3">
+                                <div className="grid grid-cols-2 gap-2.5">
                                     {([
-                                        { v: "kb", label: "知识库出题", desc: "检索已向量化视频", icon: BookOpen },
-                                        { v: "free", label: "AI 自由出题", desc: "任意主题，无需知识库", icon: Sparkles },
+                                        { v: "free", label: "AI 自由出题", desc: "任意主题，直接生成", icon: Sparkles },
                                         { v: "wrong", label: "错题强化", desc: "基于错题本由易到难", icon: Target },
                                         { v: "image", label: "错题图片", desc: "上传错题/试卷强化出题", icon: ImagePlus },
                                         { v: "standard", label: "大纲出题", desc: "上传考试大纲/规范按标准出题", icon: FileText },
@@ -452,55 +392,6 @@ function DialogBody({
                                         );
                                     })}
                                 </div>
-
-                                {mode === "kb" && (
-                                    <>
-                                        <p className="mt-5 text-[13px] text-[#444746]">
-                                            选择作为出题来源的收藏夹，可多选。仅已向量化的内容会被检索。
-                                        </p>
-                                        <div className="g-card mt-3 space-y-0.5 p-1.5">
-                                            {loadingFolders ? (
-                                                <div className="flex items-center justify-center gap-2 py-16 text-[13px] text-[#747775]">
-                                                    <Loader2 className="h-4 w-4 animate-spin text-[#0b57d0]" />
-                                                    加载收藏夹…
-                                                </div>
-                                            ) : folders.length === 0 ? (
-                                                <div className="flex flex-col items-center gap-2 py-14 text-center">
-                                                    <FolderOpen className="h-7 w-7 text-[#747775]" />
-                                                    <p className="text-[13px] text-[#444746]">暂无收藏夹，请先在收藏夹页同步</p>
-                                                </div>
-                                            ) : (
-                                                folders.map((f) => {
-                                                    const active = selected.has(f.media_id);
-                                                    return (
-                                                        <button
-                                                            key={f.media_id}
-                                                            type="button"
-                                                            onClick={() => toggleFolder(f.media_id)}
-                                                            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-[rgba(31,31,31,0.04)]"
-                                                        >
-                                                            <span
-                                                                className={cn(
-                                                                    "g-check",
-                                                                    active && "g-check-selected",
-                                                                )}
-                                                            >
-                                                                {active && <Check className="h-3 w-3" />}
-                                                            </span>
-                                                            <FileText className="h-4 w-4 shrink-0 text-[#747775]" />
-                                                            <span className="min-w-0 flex-1 truncate text-[14px] text-[#1f1f1f]">
-                                                                {f.title}
-                                                            </span>
-                                                            <span className="shrink-0 text-[12px] text-[#747775]">
-                                                                {f.media_count}
-                                                            </span>
-                                                        </button>
-                                                    );
-                                                })
-                                            )}
-                                        </div>
-                                    </>
-                                )}
 
                                 {mode === "free" && (
                                     <div className="mt-5">
@@ -694,34 +585,8 @@ function DialogBody({
                                             </div>
                                         )}
 
-                                        {folders.length > 0 && (
-                                            <div className="mt-4">
-                                                <p className="text-[12px] font-medium uppercase tracking-wider text-[#747775]">
-                                                    关联知识库（可选 · 大纲定标准，知识库供内容）
-                                                </p>
-                                                <div className="mt-2 flex flex-wrap gap-1.5">
-                                                    {folders.map((fold) => {
-                                                        const active = selected.has(fold.media_id);
-                                                        return (
-                                                            <button
-                                                                key={fold.media_id}
-                                                                type="button"
-                                                                onClick={() => toggleFolder(fold.media_id)}
-                                                                className={cn(
-                                                                    "g-chip",
-                                                                    active && "g-chip-selected",
-                                                                )}
-                                                            >
-                                                                {fold.title}
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
-                                            </div>
-                                        )}
-
                                         <p className="mt-3 text-[11px] leading-relaxed text-[#747775]">
-                                            生成前先做语义配卷（题量 / 题型 / 分值蓝图来自大纲）；题目内容同时受大纲约束与知识库素材支撑，约需 1-3 分钟。
+                                            生成前先做语义配卷（题量 / 题型 / 分值蓝图来自大纲）；题目内容由大纲约束，约需 1-3 分钟。
                                         </p>
                                     </div>
                                 )}

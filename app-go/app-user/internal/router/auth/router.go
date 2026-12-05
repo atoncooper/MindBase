@@ -38,9 +38,7 @@ type Deps struct {
 	Throttle     *service.LoginThrottle
 	IPGuard      *service.FixedWindowLimiter
 	RateLimits   *service.RateLimits
-	WeChat       *service.WeChatService
 	Google       *service.GoogleService
-	Passport     *service.BilibiliPassport
 }
 
 // New builds the engine.

@@ -22,21 +22,8 @@ export interface AppConfig {
     };
   };
   redis: {
-    /** pub/sub for bili:page_ready (per-page vectorization trigger); empty = no subscriber */
+    /** quota counters (rolling 5h/day/month windows); empty = in-process fallback */
     url: string;
-  };
-  appBili: {
-    /** acquisition service (Go): ASR delegation + read-only knowledge scope */
-    baseUrl: string;
-    apiKey: string;
-    timeoutMs: number;
-    cacheTtlMs: number;
-  };
-  appTask: {
-    /** app-task scheduler service (task register / email / completion callbacks) */
-    baseUrl: string;
-    apiKey: string;
-    timeoutMs: number;
   };
   appAuth: {
     /** auth service internal user lookup (email resolution for task delivery) */
@@ -55,17 +42,6 @@ export interface AppConfig {
     baseUrl: string;
     apiKey: string;
     timeoutMs: number;
-  };
-  taskQuiz: {
-    /** false = /task-quiz/* + /internal/quiz/generate-llm not served */
-    enabled: boolean;
-    /** shared Mongo database holding the task_quiz_questions collection */
-    sourceDatabase: string;
-    docCollection: string;
-    /** executor_url handed to app-task (via APISIX key-auth internal route) */
-    executorUrl: string;
-    /** structured-output retries for the generation LLM call */
-    genRetries: number;
   };
   aiTasks: {
     /** Master switch for user-scheduled AI tasks. */
@@ -98,15 +74,6 @@ export interface AppConfig {
     storeApiUrl: string;
     storeTopic: string;
     storeApiKey: string;
-  };
-  vectorize: {
-    /** false = per-page vectorization pipeline + /vec/page/* not served */
-    enabled: boolean;
-    /** pipeline tasks running concurrently */
-    concurrency: number;
-    /** total budget for delegated ASR (transcribe + poll margin) */
-    asrTimeoutMs: number;
-    pollIntervalMs: number;
   };
   aiGateway: {
     baseUrl: string;
@@ -153,10 +120,6 @@ export interface AppConfig {
     sessionsCollection: string;
     messagesCollection: string;
   };
-  toolsStub: {
-    /** false = list_videos/get_video_summaries not registered (VideoMetaRepository is a stub) */
-    videoMeta: boolean;
-  };
   appPay: {
     /** membership tier lookup via APISIX key-auth internal route (app-pay) */
     baseUrl: string;
@@ -172,43 +135,6 @@ export interface AppConfig {
     baseUrl: string;
     apiKey: string;
     timeoutMs: number;
-  };
-  kg: {
-    /** false = kg_search tool + /knowledge/kg/* routes not registered (graceful degradation) */
-    enabled: boolean;
-    /** entity-vector collection inside the mind_base_ts Milvus database */
-    collectionName: string;
-    extractModel: string;
-    maxTextChars: number;
-    seedTopN: number;
-    linkScoreThreshold: number;
-    maxHops: number;
-    expandLimitPerHop: number;
-    evidenceLimit: number;
-    concurrency: number;
-    pageBatchSize: number;
-    /** ASR transcript source — the Python backend's Mongo database (cross-DB read-only by design) */
-    sourceDatabase: string;
-    sourceCollection: string;
-    /** cloud-doc build: max documents per build (paging stops at this cap) */
-    cloudMaxDocs: number;
-    /** cloud-doc listing page size for GET /internal/cloud/kg/documents (service caps at 100) */
-    cloudListPageSize: number;
-  };
-  kgGrpc: {
-    /** false = KG capability fully disabled (app-kg not deployed) */
-    enabled: boolean;
-    /** host:port of the app-kg gRPC data face */
-    target: string;
-    /** path to the shared proto/kg/v1/kg.proto (loaded at runtime, no codegen) */
-    protoPath: string;
-    timeoutMs: number;
-    /** outbound gRPC TLS: enabled → createSsl(caFile); false → createInsecure */
-    tls: {
-      enabled: boolean;
-      /** trust anchor bundle used to verify the app-kg server certificate */
-      caFile: string;
-    };
   };
   contentMcp: {
     /**
@@ -471,8 +397,7 @@ export interface AppConfig {
       fiveHourTokens: number;
     }>;
     /**
-     * 旧版按次限额，仅保留两类非 token 语义：
-     *  - task_quiz_active：活跃任务存量上限（不是用量）
+     * 旧版按次限额，仅保留一类非 token 语义：
      *  - coding_plan：用户自带第三方套餐的每日轮次上限（不消耗平台 token；
      *    实际 token 用量另由 QuotaService.recordExternalTurn 独立计量）
      */

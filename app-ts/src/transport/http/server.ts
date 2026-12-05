@@ -28,13 +28,11 @@ import { registerPlanRoutes } from "././routes/plans.js";
 import type { PlanRunner, PlanRuntimeStats } from "../../agent/dag/runner.js";
 import type { PlanRunEngine } from "../../agent/dag/state.js";
 import { registerOpenAiCompat } from "././routes/openai.js";
-import { registerKgRoutes } from "././routes/kg.js";
+
 import { registerBoardRoutes } from "././routes/board.js";
 import { registerSessionSummaryRoutes } from "././routes/session-summary.js";
 import { registerQuizRoutes } from "././routes/quiz.js";
-import { registerVectorPageRoutes } from "././routes/vector-page.js";
-import { registerTaskQuizRoutes } from "././routes/task-quiz.js";
-import { registerBlindspotRoutes } from "././routes/blindspot.js";
+
 import { registerSkillsRoutes } from "././routes/skills.js";
 import { registerAcademicRoutes } from "././routes/academic.js";
 import { registerNotificationRoutes } from "././routes/notifications.js";
@@ -49,14 +47,7 @@ import type { UserMcpBridge } from "../../mcp/user-connections.js";
 import type { ResearchRouteDeps } from "././routes/research.js";
 import type { SandboxRouteDeps } from "././routes/sandbox.js";
 import type { SkillManager, SkillStoreClient } from "../../skills/manager.js";
-import type { BlindspotService } from "../../services/blindspot.js";
-import { registerKnowledgeRoutes } from "././routes/knowledge.js";
-import type { VideoVectorizerService } from "../../services/video-vectorizer.js";
-import type { AppUserBiliClient } from "../../clients/app-user-bili-client.js";
-import type { TaskQuizGenerationService } from "../../services/task-quiz-generation.js";
-import type { AppTaskClient } from "../../clients/app-task-client.js";
-import type { AppUserAuthClient } from "../../clients/app-user-auth-client.js";
-import type { KgService } from "../../kg/service.js";
+
 import type { BoardCompletionService } from "../../services/board-completion.js";
 import type { SessionSummaryService } from "../../services/session-summary.js";
 import type { QuizGenerationService } from "../../services/quiz-generation.js";
@@ -102,9 +93,6 @@ export interface BuildServerOptions {
   /** chat model catalog (config/model.json); absent = routes load the default file */
   chatModels?: ChatModelCatalog;
   ocr: OcrClient;
-  /** cloud file records (repository layer; Mongo preferred, memory fallback) */
-  /** KG facade (service + retriever); absent = kg routes/tool not registered */
-  kg?: KgService;
   /** chat session/message stores (exposed as /chat/sessions + /chat/history REST);
    * optional — tests that don't exercise the session routes may omit it */
   chatStores?: { sessions: ChatSessionRepository; messages: MessageRepository };
@@ -116,8 +104,6 @@ export interface BuildServerOptions {
   ledger?: UsageLedgerRepository | null;
   /** 双账本对账 job（snapshot 进 /agent/runtime）；absent = 无对账段 */
   recon?: UsageReconciliationJob | null;
-  /** folder_ids → bvids via app-kg; absent = chat folder scope unresolvable (fail-open unscoped) */
-  resolveFolderScope?: (uid: string, folderIds: number[]) => Promise<string[]>;
   /** Office document service (structured Word preview); absent = /chat/office/document returns 503 */
   officeDocuments?: OfficeDocumentService;
   /** board AI completion (POST /chat/board/complete); absent = route not registered */
@@ -128,12 +114,6 @@ export interface BuildServerOptions {
   quizGen?: QuizGenerationService;
   /** quiz grading (POST /quiz/submit); absent = route not registered */
   quizGrade?: QuizGradingService;
-  /** per-page vectorization pipeline; absent = /vec/page/* not registered */
-  vectorizer?: VideoVectorizerService;
-  /** acquisition-service scope client (knowledge folder status / ownership) */
-  appBili?: AppUserBiliClient;
-  /** blindspot map service; absent = routes not registered */
-  blindspot?: BlindspotService;
   /** skills subsystem; absent = routes not registered */
   skills?: { manager: SkillManager; store: SkillStoreClient };
   /** academic workspace; absent = /academic/* not registered */
@@ -173,16 +153,6 @@ export interface BuildServerOptions {
   planMetrics?: () => PlanRuntimeStats;
   /** per-user MCP discovery (connections live in app-user); absent = /mcp/servers/:id/discover not registered */
   userMcp?: UserMcpBridge;
-  /** scheduled-quiz flow (agent chat + register + executor callback); absent = routes not registered */
-  taskQuiz?: {
-    generation: TaskQuizGenerationService;
-    appTask: AppTaskClient;
-    appAuth: AppUserAuthClient;
-    /** member usage quota (task-quiz active-task cap); absent = unlimited */
-    quota?: QuotaService;
-    /** test-only model override for the chat agent */
-    agentModel?: Parameters<typeof import("../../services/task-quiz-agent.js").streamTaskQuizAgent>[0]["model"];
-  };
 }
 
 export async function buildServer(opts: BuildServerOptions) {
@@ -306,18 +276,8 @@ export async function buildServer(opts: BuildServerOptions) {
   if (opts.quota) {
     registerQuotaRoutes(app, { quota: opts.quota, ledger: opts.ledger ?? null });
   }
-  registerChatRoutes(app, { chat: opts.chat, sessionDocs: opts.sessionDocs, chatImages: opts.chatImages, ocr: opts.ocr, limiter, capabilities: opts.capabilities, resolveFolderScope: opts.resolveFolderScope, rag: opts.rag, chatModels: opts.chatModels });
+  registerChatRoutes(app, { chat: opts.chat, sessionDocs: opts.sessionDocs, chatImages: opts.chatImages, ocr: opts.ocr, limiter, capabilities: opts.capabilities, rag: opts.rag, chatModels: opts.chatModels });
   if (opts.plans) registerPlanRoutes(app, opts.plans);
-  if (opts.vectorizer && opts.appBili) {
-    registerVectorPageRoutes(app, { vectorizer: opts.vectorizer });
-    registerKnowledgeRoutes(app, { rag: opts.rag, vectorizer: opts.vectorizer, appBili: opts.appBili, kg: opts.kg });
-  }
-  if (opts.taskQuiz) {
-    registerTaskQuizRoutes(app, opts.taskQuiz);
-  }
-  if (opts.blindspot) {
-    registerBlindspotRoutes(app, { blindspot: opts.blindspot });
-  }
   if (opts.skills) {
     registerSkillsRoutes(app, opts.skills);
   }
@@ -363,9 +323,6 @@ export async function buildServer(opts: BuildServerOptions) {
     registerSandboxRoutes(app, opts.sandbox);
   }
   registerOpenAiCompat(app, { harness: opts.harness, model: config.llm.model, limiter });
-  if (opts.kg) {
-    registerKgRoutes(app, { kg: opts.kg, quota: opts.quota });
-  }
   if (opts.boardCompletion) {
     registerBoardRoutes(app, { completion: opts.boardCompletion, quota: opts.quota });
   }

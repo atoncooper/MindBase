@@ -76,8 +76,6 @@ wait_ready() {
 echo "==> [1/4] 数据层"
 up 20-redis.yml redis;                          wait_ready mind-base-redis
 up 21-mongo.yml mongo;                          wait_ready mind-base-mongo
-up 22-neo4j.yml neo4j;                          wait_ready mind-base-neo4j 180
-up 24-app-task-mysql.yml app-task-mysql;        wait_ready mind-base-app-task-mysql
 up 25-app-pay-mysql.yml app-pay-mysql;          wait_ready mind-base-app-pay-mysql
 
 echo "==> [1.5/4] 远程依赖门（server1 边缘层：minio / apisix —— 跨机 depends_on 等价物）"
@@ -89,14 +87,13 @@ up 23-milvus.yml milvus
 sleep 10   # milvus 无健康检查，给初始化留时间
 
 echo "==> [3/4] Go 服务 + MCP"
-for f in 30-app-user 30-app-content 34-app-cloud 35-app-kg 38-app-content-mcp; do
+for f in 30-app-user 30-app-content 34-app-cloud 38-app-content-mcp; do
   up "$f.yml" "${f#*-}"
 done
 wait_ready mind-base-app-user 120
 # app-user 镜像 distroless（无 shell/curl，不能配 compose healthcheck）→ 在 overlay 内
-# 起一次性 curl 容器按三监听口探活：8006 auth / 8010 bili / 8015 settings
+# 起一次性 curl 容器探活：8006 auth / 8015 settings
 wait_http http://app-user:8006/health 120
-wait_http http://app-user:8010/health 60
 wait_http http://app-user:8015/health 60
 wait_ready mind-base-app-content 120
 # app-content 镜像 distroless（无 shell/curl，不能配 compose healthcheck）→ 在 overlay 内
@@ -106,7 +103,6 @@ wait_ready mind-base-app-content-mcp 60
 
 echo "==> [4/4] 支付 / 任务 / AI 核心"
 up 42-app-pay.yml app-pay;                      wait_ready mind-base-app-pay 240
-up 41-app-task.yml app-task;                    wait_ready mind-base-app-task 60
 up 43-app-ts.yml app-ts;                        wait_ready mind-base-app-ts 180
 
 echo

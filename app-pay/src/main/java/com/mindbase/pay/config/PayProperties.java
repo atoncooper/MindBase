@@ -8,7 +8,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  */
 @ConfigurationProperties(prefix = "pay")
 public record PayProperties(Rdbms rdbms, Mock mock, Order order, Alipay alipay, Test test,
-                            Apptask apptask, Job job, Internal internal, Refund refund,
+                            Job job, Internal internal, Refund refund,
                             Grant grant, Risk risk) {
 
     /**
@@ -52,15 +52,6 @@ public record PayProperties(Rdbms rdbms, Mock mock, Order order, Alipay alipay, 
     }
 
     /**
-     * Timeout delegation registration (plan/1.0.8): after the order transaction commits, register an exact timer delegation with app-task.
-     * When register-enabled=false or registration fails, fallback polling (jittered backoff) takes over, ensuring eventual consistency.
-     */
-    public record Apptask(String baseUrl, String consumerKey, boolean registerEnabled,
-                          String executorBaseUrl,
-                          int registerThreads, int registerQueueCapacity) {
-    }
-
-    /**
      * Concurrency control parameters for fallback jobs and the executor. workers is anchored to the DB connection pool (Hikari 10 -> 8).
      *
      * @param schedulerPoolSize  scheduler thread pool size (&gt;1, so a slow job does not block the other jobs)
@@ -81,10 +72,8 @@ public record PayProperties(Rdbms rdbms, Mock mock, Order order, Alipay alipay, 
      * - apiKey：/internal/pay/* 的服务端二次校验头 X-Internal-Key。APISIX key-auth 之外再加一道，
      *   服务不信任“只要在容器网络里就能调用”。APISIX 在 proxy-rewrite 注入；未配置时 fail-closed（503）。
      *   默认回落到 APISIX_CONSUMER_KEY，与 app-content / app-cloud 的 M2M 约定一致。
-     * - executorToken：超时执行器回调 token（app-task 直接 POST executor_url，不经 APISIX，
-     *   因此该路径豁免 X-Internal-Key，仅校验 query token；docker profile 启动自检要求非空）。
      */
-    public record Internal(String executorToken, String apiKey) {
+    public record Internal(String apiKey) {
     }
 
     /**

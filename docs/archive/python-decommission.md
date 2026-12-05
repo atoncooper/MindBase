@@ -177,7 +177,7 @@ compose 起全栈后逐项验证（对应 2026-10-06 切流域）：
 
 ## 2026-10-06 后续清理
 
-- `app/` Python 代码树整体删除；MySQL 初始化 schema 迁 `db/system.sql`（compose ×2 + deploy/china + deploy/k8s 挂载同步；完整历史可从 git commit b2edb5d 找回）。
+- `app/` Python 代码树整体删除；MySQL 初始化 schema 迁 `db/system.sql`（compose ×2 + deploy/archive/china（归档） + deploy/k8s 挂载同步；完整历史可从 git commit b2edb5d 找回）。
 - `/cloud/documents*`（app-ts 未接线的云盘文档摄取面，4 端点）删除：前端零调用、`/cloud/*` 网关与 nginx 全部指向 app-go/app-cloud（自带 Higress 向量化管线）；连带删除 `services/cloud-documents.ts` + `repository/cloud-files*` 三层与对应测试。
 - `/agent/runtime`、`/agent/models` 保留：运维/调试面，frontend-admin 首页规划消费。
 - `/chat/documents` 保留：前端尚无上传 UI，但 session-docs 检索侧已接线进 main agent 上下文。

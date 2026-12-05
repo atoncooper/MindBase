@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 个人中心右侧的分区内容：B 站授权 / 会员订阅 / 用量额度 / 安全加载态。
+ * 个人中心右侧的分区内容：会员订阅 / 用量额度 / 安全加载态。
  *
  * 全部使用 Google Account 风格的白色描边卡片；数据只来自 account-view
  * 已经拉取的 profile/security/membership/quota，不在这里发请求。
@@ -17,9 +17,7 @@ import {
     Crown,
     Gauge,
     Loader2,
-    ShieldCheck,
     Sparkles,
-    Tv,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -29,7 +27,6 @@ import {
     type QuotaKindSummary,
     type QuotaSummary,
     type QuotaUsageHistory,
-    type SecurityOverview,
 } from "@/lib/api";
 import {
     AccountCard,
@@ -50,102 +47,6 @@ import {
     QUOTA_KIND_LABELS,
     tierDisplayName,
 } from "./account-utils";
-
-/* ── B 站授权 ────────────────────────────────────────────────────── */
-
-const BILIBILI_SCOPES = [
-    { title: "收藏夹与视频列表", description: "用于选择要构建知识库的内容。" },
-    { title: "视频标题、简介与封面", description: "用于生成可检索的知识条目。" },
-    { title: "登录态与同步状态", description: "仅用于维持收藏夹同步，不修改 B 站数据。" },
-];
-
-export function BilibiliSection({
-    security,
-    onBind,
-}: {
-    security: SecurityOverview;
-    onBind: () => void;
-}) {
-    const b = security.bilibili;
-    const tone = b.valid ? "success" : b.bound ? "warning" : "neutral";
-    const status = b.valid ? "可用" : b.bound ? "已失效" : "未绑定";
-    const description =
-        b.message ||
-        (b.valid
-            ? "授权正常，收藏夹同步可用。"
-            : b.bound
-              ? "当前授权已失效，重新绑定后即可继续同步。"
-              : "尚未绑定 B 站账号，绑定后即可同步收藏夹。");
-
-    return (
-        <div className="w-full space-y-4">
-            <AccountCard>
-                <CardHeader
-                    icon={<Tv className="h-5 w-5" />}
-                    title="B 站账号"
-                    description="用于同步收藏夹与视频列表。"
-                    action={<StatusChip tone={tone}>{status}</StatusChip>}
-                />
-                <div className="px-5 pb-5">
-                    <div className="flex items-center gap-3 rounded-lg bg-[#f8f9fa] p-3.5">
-                        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#fce8e6] text-[#d93025]">
-                            <Tv className="h-5 w-5" />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                            <p className="truncate text-[13px] font-medium text-foreground">
-                                {b.nickname || "未绑定 B 站账号"}
-                            </p>
-                            <p className="truncate text-[11px] text-secondary">
-                                {b.mid ? `MID ${b.mid}` : "扫码后自动关联当前账户"}
-                            </p>
-                        </div>
-                    </div>
-
-                    <p className="mt-4 text-[12px] leading-relaxed text-secondary">{description}</p>
-
-                    <div className="mt-4 flex flex-wrap items-center gap-2">
-                        <GoogleButton
-                            variant={b.valid ? "outlined" : "filled"}
-                            onClick={onBind}
-                        >
-                            {b.valid ? "重新授权" : b.bound ? "重新绑定" : "扫码绑定"}
-                        </GoogleButton>
-                        {b.valid && (
-                            <span className="text-[11px] text-tertiary">
-                                授权有效，可随时重新扫码刷新
-                            </span>
-                        )}
-                    </div>
-                </div>
-            </AccountCard>
-
-            <AccountCard>
-                <CardHeader
-                    icon={<ShieldCheck className="h-5 w-5" />}
-                    title="授权范围"
-                    description="MindBase 只读取以下信息，不会修改你的 B 站数据。"
-                />
-                <ul className="space-y-3 px-5 pb-5 pt-1">
-                    {BILIBILI_SCOPES.map((scope) => (
-                        <li key={scope.title} className="flex items-start gap-3">
-                            <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-success/10 text-success">
-                                <Check className="h-3.5 w-3.5" />
-                            </span>
-                            <span className="min-w-0">
-                                <span className="block text-[13px] font-medium text-foreground">
-                                    {scope.title}
-                                </span>
-                                <span className="block text-[12px] leading-relaxed text-secondary">
-                                    {scope.description}
-                                </span>
-                            </span>
-                        </li>
-                    ))}
-                </ul>
-            </AccountCard>
-        </div>
-    );
-}
 
 /* ── 会员与订阅 ──────────────────────────────────────────────────── */
 
@@ -934,7 +835,7 @@ export function SecurityPending() {
                         正在检查账户安全信息…
                     </h2>
                     <p className="mt-1 text-[12px] leading-relaxed text-secondary">
-                        B 站授权状态需要实时校验，通常需要几秒钟；其他资料不受影响。
+                        安全信息正在加载，通常只需要几秒钟；其他资料不受影响。
                     </p>
                 </div>
             </div>

@@ -45,7 +45,7 @@ Palette and reload.
 
 ## Scope and Boundaries
 
-- Standalone service (Java 21 + Spring Boot 3.5), modeled after `app-task/`: dedicated MySQL (`app-pay-mysql`, database `app_pay`), unified APISIX authentication, **single configuration entry point = application.yaml (+ docker/test profile variants; sensitive values reference .env via placeholders)**.
+- Standalone service (Java 21 + Spring Boot 3.5): dedicated MySQL (`app-pay-mysql`, database `app_pay`), unified APISIX authentication, **single configuration entry point = application.yaml (+ docker/test profile variants; sensitive values reference .env via placeholders)**.
 - Does not `import` the main app; the membership ID is the main app's `users.uid` (`X-Uid` is injected by APISIX forward-auth; this service does not verify login itself).
 - All data access goes through **MyBatis-Plus** (`mapper/`: BaseMapper's built-in CRUD; hand-written SQL always goes in `resources/mapper/*.xml`); schema is managed by **Flyway** (`db/migration/V*.sql`, applied at startup).
 - All amounts are long cents; order state transitions always use conditional updates (`WHERE status=...`), and callbacks are idempotent.
@@ -94,7 +94,6 @@ Tests: `mvn test`. Health check: `GET https://127.0.0.1:8002/health` (for self-s
 | Internal | `GET /internal/pay/membership/{uid}` | Main app queries membership status (non-member `active:false`) |
 | Internal | `POST /internal/pay/grant` | Operations compensation grant (reason required, audited; invalid tier 400) |
 | Internal | `POST /internal/pay/orders/{orderNo}/refund` | **M4**: operations refund (channel refund + optional membership revocation; idempotent, replayable) |
-| Internal | `POST /internal/pay/timeout/execute` | app-task timeout delegation execution (token enforced once configured; SQL-side `expires_at<=now` guard) |
 
 User endpoints require the `X-Uid` header (injected by the gateway; send it manually for direct debugging). See plan document §5/§6 for the full contract and sequence.
 
@@ -108,11 +107,8 @@ User endpoints require the `X-Uid` header (injected by the gateway; send it manu
 | `ALIPAY_ENABLED` / `ALIPAY_APP_ID` / `ALIPAY_PRIVATE_KEY` / `ALIPAY_PUBLIC_KEY` | `pay.alipay.*` | `false` / empty (fails if enabled but missing) |
 | `ALIPAY_GATEWAY_URL` / `ALIPAY_NOTIFY_URL` | `pay.alipay.*` | production gateway / empty = query-order-based |
 | `PAY_TEST_TOKEN` | test profile test endpoint token | `local-test-token` |
-| `APPTASK_BASE_URL` / `APISIX_CONSUMER_KEY` / `PAY_EXECUTOR_BASE_URL` | `pay.apptask.*` timeout delegation | gateway URL, etc. |
 | `PAY_MYSQL_PORT` | compose host mapping | `3307` |
 | `PAY_TLS_ENABLED` / `PAY_TLS_CERT` / `PAY_TLS_KEY` | `server.ssl.*` (HTTPS-only switch and certificate path overrides) | `true` / `certs/pay.crt` / `certs/pay.key` |
-| `PAY_EXECUTOR_TOKEN` | `pay.internal.executor-token` (executor endpoint token, delivered via the registration URL query string) | empty = no check (compatible with older app-task) |
-| `PAY_EXECUTOR_CA_FILE` | compose -> app-task `APPTASK__HTTP_EXECUTOR__CA_FILE` (trusts the app-pay development CA) | `/app/pay-certs/ca.crt` |
 
 Non-sensitive configuration (timeout minutes, job parameters, mock switches, etc.) is always changed in the corresponding yaml, not via environment variables.
 
@@ -120,7 +116,7 @@ Non-sensitive configuration (timeout minutes, job parameters, mock switches, etc
 
 | Job | Frequency | Responsibility |
 |-----|------|------|
-| **Primary path** | Each order's own `expires_at` | app-task precise timed delegation: a task is registered at order creation (payload carries version) and calls `/internal/pay/timeout/execute` when due (inside the executor, FIFO + worker pool self-limits concurrency; a version mismatch means already paid and the delegation is discarded) |
+| **Closing path** | Each order's own `expires_at` | `OrderTimeoutJob` fallback polling (jitter + adaptive backoff) closes expired CREATED orders; no external scheduler is involved |
 | OrderTimeoutJob | from 120s, jitter ±30%, idle backoff cap 10min | Timeout closure **fallback** (takes over when the primary path fails; eventually consistent) |
 | DeliveryRetryJob | from 60s, jitter, backoff cap 5min | Stuck in `PAID` >1min -> retry delivery (idempotent) |
 | ChannelQueryJob | 60s, jitter, no backoff | Actively query the channel for lost orders (M2 primary path) |
@@ -187,5 +183,5 @@ The test instance works out of the box (baked into application-test.yaml). **The
 ## TLS (HTTPS-only)
 
 - **Server side**: Spring Boot `server.ssl` mounts PEM certificates (`application.yaml`), effective uniformly across all three forms (local base / docker / test); the startup self-check prints `tls_enabled/cert/key` and refuses to start when the certificate is missing.
-- **Callers**: APISIX `upstream-app-pay` has switched to `scheme: https` (`apisix/apisix.yaml.template`; during the self-signed phase `tls.verify: false` encrypts only; tighten to `verify: true` after switching to a real CA); the app-task timeout delegation callback (`executor_url=https://app-pay:8002/...`) is strictly verified via `ca_file` (the CA is loaded lazily, so pure scheduling stacks are unaffected).
+- **Callers**: APISIX `upstream-app-pay` has switched to `scheme: https` (`apisix/apisix.yaml.template`; during the self-signed phase `tls.verify: false` encrypts only; tighten to `verify: true` after switching to a real CA). Internal M2M clients validate the app-pay leaf against the shared development CA.
 - **Certificates**: for development/testing, `scripts/gen-dev-cert.sh|.ps1` builds a mini-CA + leaf certificate (SAN: localhost/127.0.0.1/::1/app-pay/app-pay-test/192.168.138.1); importing `ca.crt` into the browser removes the warning; after switching to a real certificate in production, update trust on every caller accordingly.

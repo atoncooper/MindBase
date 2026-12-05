@@ -23,12 +23,6 @@ pay:
     max-days-back: 365
     # 测试形态关闭双人复核（本地联调便捷）；生产 docker profile 强制开启
     require-approval: false
-  apptask:
-    # registered through APISIX inside the container network; the delegation callback points at the test
-    # instance (naturally isolated from production delegations).
-    # executor-base-url https: app-task trusts the dev CA (injected by compose) and then validates the certificate
-    base-url: http://apisix:9080
-    executor-base-url: https://app-pay-test:8002
   alipay:
     # sandbox integration: set true and configure the ALIPAY_* sandbox keys in .env (the gateway already points at the sandbox)
     enabled: false

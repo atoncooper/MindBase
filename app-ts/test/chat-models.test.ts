@@ -230,7 +230,7 @@ describe("POST /chat/ask/stream model selection", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       headers: { "x-uid": "42" },
       payload: { query: "hi", model: "  z-ai/glm-5.3  " },
     });
@@ -244,7 +244,7 @@ describe("POST /chat/ask/stream model selection", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       payload: { query: "hi" },
     });
     expect(res.statusCode).toBe(200);
@@ -256,7 +256,7 @@ describe("POST /chat/ask/stream model selection", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       payload: { query: "hi", model: "no-such-model" },
     });
     expect(res.statusCode).toBe(400);
@@ -270,7 +270,7 @@ describe("POST /chat/ask/stream model selection", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       payload: { query: "hi", model: "x".repeat(CHAT_MODEL_ID_MAX_CHARS + 1) },
     });
     expect(res.statusCode).toBe(400);
@@ -286,7 +286,7 @@ describe("POST /chat/ask/stream model selection", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       payload: { query: "看图", images: [PNG_DATA_URL] },
     });
     expect(res.statusCode).toBe(400);
@@ -300,7 +300,7 @@ describe("POST /chat/ask/stream model selection", () => {
     app = built.app;
     const res = await app.inject({
       method: "POST",
-      url: "/chat/ask/stream",
+      url: "/chat/ask/stream", headers: { "x-uid": "1" },
       payload: { query: "看图", images: [PNG_DATA_URL] },
     });
     expect(res.statusCode).toBe(400);

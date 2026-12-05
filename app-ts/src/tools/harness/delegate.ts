@@ -86,7 +86,13 @@ function truncate(content: string): string {
   return `${content.slice(0, MAX_DELEGATE_RETURN)}\n…（结果过长已截断；完整产物已由子 agent 保存，可继续委托查询细节）`;
 }
 
-/** Sub-agents do not inherit the RAG retrieval scope (memory and other sub-agents are unrelated to the knowledge-base scope) */
+/**
+ * Sub-agents INHERIT the main turn's cloud-file scope (uploadUuids). Identity is
+ * inherited separately via ctx.uid, so a delegated vector_search still runs inside
+ * the caller's own uid scope; narrowing to the attached files is preserved.
+ */
 function delegateScopeFor(scope: SearchScope): SearchScope {
-  return {};
+  return {
+    ...(scope.uploadUuids && scope.uploadUuids.length > 0 ? { uploadUuids: [...scope.uploadUuids] } : {}),
+  };
 }

@@ -8,10 +8,11 @@ venv/
 dist/
 *.egg
 
-# Node
-node_modules/
-.next/
-out/
+# Node (match at any depth: app-ts/, frontendv2/, frontend-admin/)
+**/node_modules/
+**/.next/
+**/out/
+**/.turbo/
 
 # Data directories (volume-mounted, do not bake into image)
 data/

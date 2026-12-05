@@ -10,7 +10,7 @@
 #   docker compose -f docker-compose.test.yml restart app-pay-test
 #
 # Test-only: isolated database app_pay_test, MOCK channel, /test/pay/*
-# enabled, no APISIX/app-task, risk controls disabled for load tests.
+# enabled, no APISIX, risk controls disabled for load tests.
 # Do not reference this file in production deployments.
 #
 # [Performance tuning] relationship between threads/connections/buffers:
@@ -108,15 +108,8 @@ pay:
     require-token: true
 
   internal:
-    # /internal/pay/* server-side key + timeout executor token
-    # (the test environment has no app-task)
-    executor-token: pay-test-executor-token
+    # /internal/pay/* server-side key (test environment)
     api-key: pay-test-internal-key
-
-  apptask:
-    # no APISIX/app-task: disable timer registration; payment detection uses
-    # /test/pay/mock-pay plus fallback polling
-    register-enabled: false
 
   risk:
     # disable risk controls for load tests so create/confirm loops are not

@@ -6,7 +6,6 @@ import (
 
 	"app-user/internal/config"
 	authrouter "app-user/internal/router/auth"
-	bilirouter "app-user/internal/router/bili"
 	settingsrouter "app-user/internal/router/settings"
 
 	"github.com/gin-gonic/gin"
@@ -17,7 +16,6 @@ import (
 // would break the frontend even though the process changed.
 func TestRouteParity(t *testing.T) {
 	authEngine := authrouter.New(authrouter.Deps{Cfg: &config.AuthConfig{}})
-	biliEngine := bilirouter.New(bilirouter.Deps{Cfg: &config.BiliConfig{}})
 	settingsEngine := settingsrouter.New(settingsrouter.Deps{Cfg: &config.SettingsConfig{}})
 
 	cases := []struct {
@@ -34,10 +32,6 @@ func TestRouteParity(t *testing.T) {
 			"GET /internal/auth/user/:uid",
 			"GET /auth/features",
 			"GET /auth/captcha",
-			"GET /auth/qrcode",
-			"GET /auth/qrcode/poll/:qrcode_key",
-			"GET /auth/wechat/qrcode",
-			"POST /auth/wechat/login",
 			"GET /auth/google/options",
 			"POST /auth/google/login",
 			"POST /auth/login",
@@ -45,8 +39,6 @@ func TestRouteParity(t *testing.T) {
 			"POST /auth/attest",
 			"POST /auth/register/email/send-code",
 			"POST /auth/register/email",
-			"POST /auth/phone/send-code",
-			"POST /auth/phone/login",
 			"POST /auth/password/reset-request",
 			"POST /auth/password/reset",
 			"GET /auth/me",
@@ -62,34 +54,9 @@ func TestRouteParity(t *testing.T) {
 			"DELETE /auth/email",
 			"POST /auth/email/send-code",
 			"POST /auth/email/verify",
-			"PUT /auth/phone",
-			"DELETE /auth/phone",
-			"POST /auth/phone/verify",
 			"GET /auth/devices",
 			"GET /auth/security",
-			"POST /auth/wechat/bind",
 			"POST /auth/google/bind",
-		}},
-		{"bili", "8010", biliEngine, []string{
-			"GET /health",
-			"GET /internal/bili/scope",
-			"GET /internal/bili/owns",
-			"GET /favorites/v2/list",
-			"POST /favorites/v2/sync",
-			"PATCH /favorites/v2/:folder_id/selected",
-			"DELETE /favorites/v2/:folder_id",
-			"GET /favorites/v2/video/:bvid/pages",
-			"GET /favorites/v2/media/:media_id/videos",
-			"POST /knowledge/folders/sync",
-			"POST /knowledge/build",
-			"GET /knowledge/build/active",
-			"GET /knowledge/build/status/:task_id",
-			"GET /asr/content",
-			"POST /asr/create",
-			"POST /asr/update",
-			"POST /asr/reasr",
-			"GET /asr/status/:task_id",
-			"GET /asr/versions",
 		}},
 		{"settings", "8015", settingsEngine, []string{
 			"GET /health",

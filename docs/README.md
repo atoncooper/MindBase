@@ -49,13 +49,14 @@
 
 | 文档 | 内容 |
 |---|---|
-| [app-task.md](app-task.md) | 定时出题任务：调度模型、数据表、WebUI、executor 对接、配置 |
 | [app-content.md](app-content.md) | 内容域服务 app-content（笔记 / 测验 / 板存储三域合一）：端口、API、TLS、配置、域边界 |
 | [app-content-mcp.md](app-content-mcp.md) | 内容域 MCP server（board/note/quiz 12 工具合并）：工具面、resources/prompts、双模式鉴权、TLS、部署与迁移 |
 | [app-pay.md](app-pay.md) | 交易/会员服务：订单状态机、支付渠道、审计、TLS、配置 |
 | [app-admin.md](app-admin.md) | 统一管理后台：分享审核（封杀/解封/放行）、支付运营（订单/会员/权益事件/SKU/补偿开通/退款复核）、沙箱、统一账户与审计、部署 |
 | [app-cloud.md](app-cloud.md) | 云盘服务：分块上传、配额记账、分享/回收站、向量化管道、多实例扩容 |
-| [app-kg.md](app-kg.md) | 知识图谱：app-kg（gRPC 存储）+ app-ts（AI 编排）、proto 契约、已知取舍 |
+
+> 2026-12 起 B 站域（收藏夹/视频 ASR/视频向量化/知识图谱/知识盲区/收藏夹出题/定时出题）已整体移除；
+> 定时出题与知识图谱两份旧文档已移入 [archive/](archive/) 存档。
 
 ### 2.4 内容能力
 
@@ -78,7 +79,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [features.md](features.md) | 功能全景：知识库问答、科研工作台与沙箱、KG、笔记、云盘、测验、会员、管理台 |
+| [features.md](features.md) | 功能全景：云盘文档问答、科研工作台与沙箱、笔记、云盘、测验、会员、管理台 |
 | [project-structure.md](project-structure.md) | 仓库目录、代码落位、依赖方向与测试矩阵 |
 | [api.md](api.md) | API 概览：请求入口、鉴权、按域前缀、SSE 帧与错误约定 |
 | [faq.md](faq.md) | 常见问题：运行环境、数据存储、AI 密钥、科研沙箱、管理台与运维 |
@@ -96,7 +97,7 @@
 | 服务间调用为什么要 API Key？怎么防串用？ | [service-key-auth.md](service-key-auth.md) |
 | 学术 Agent / 科研项目 / 文献核验怎么工作？ | [academic-agent.md](academic-agent.md) |
 | 代码执行和产物记录怎么存、怎么回放？ | [code-execution.md](code-execution.md) |
-| 定时出题、内容域（笔记/测验/白板）、支付、云盘、KG 各服务怎么配？ | [app-task.md](app-task.md) / [app-content.md](app-content.md) / [app-pay.md](app-pay.md) / [app-cloud.md](app-cloud.md) / [app-kg.md](app-kg.md) |
+| 内容域（笔记/测验/白板）、支付、云盘各服务怎么配？ | [app-content.md](app-content.md) / [app-pay.md](app-pay.md) / [app-cloud.md](app-cloud.md) |
 | 笔记/分享的存储与防护？ | [notes.md](notes.md) / [sharing.md](sharing.md) |
 | 桌面端怎么跑/怎么打包？ | 独立仓库 [atoncooper/mind-base-desktop](https://github.com/atoncooper/mind-base-desktop) |
 | VS Code 里为什么总在构建 / 没有 Rust 补全？ | [vscode-setup.md](vscode-setup.md) |

@@ -1,4 +1,4 @@
-# APISIX 业务网关 —— server1（不暴露宿主端口，入口只有 nginx）
+# APISIX 业务网关 —— server1（不暴露宿主端口，入口只有 OpenResty）
 #   docker compose --env-file ../../.env -f 13-apisix.yml up -d
 name: mb-apisix
 
@@ -27,8 +27,8 @@ services:
       - HTTPS_PROXY=
       - http_proxy=
       - https_proxy=
-      - NO_PROXY=etcd,app-task,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,app-user,app-cloud,app-kg,app-ts,app-pay,app-content-mcp,localhost,127.0.0.1
-      - no_proxy=etcd,app-task,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,app-user,app-cloud,app-kg,app-ts,app-pay,app-content-mcp,localhost,127.0.0.1
+      - NO_PROXY=etcd,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,app-user,app-cloud,app-ts,app-pay,app-content-mcp,localhost,127.0.0.1
+      - no_proxy=etcd,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,app-user,app-cloud,app-ts,app-pay,app-content-mcp,localhost,127.0.0.1
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
       - PAY_READONLY_KEY=${PAY_READONLY_KEY:-}
       - PAY_OPS_KEY=${PAY_OPS_KEY:-}

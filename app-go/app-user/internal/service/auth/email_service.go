@@ -24,7 +24,7 @@ func NewEmailService(cfg *config.AuthConfig) *EmailService { return &EmailServic
 const resendAPIURL = "https://api.resend.com/emails"
 
 // sharedHTTPClient is the package-level outbound HTTP client shared by the
-// auth e-mail and WeChat calls: one client (and connection pool) per process
+// auth e-mail calls: one client (and connection pool) per process
 // instead of a fresh transport per request. Per-call deadlines still come
 // from the request context; Timeout is the hard upper bound.
 var sharedHTTPClient = &http.Client{

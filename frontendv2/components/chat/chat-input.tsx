@@ -29,10 +29,9 @@ interface ChatInputProps {
   onStop?: () => void;
   placeholder?: string;
   hideDisclaimer?: boolean;
-  // Slash-menu wiring (skills forced-injection + quiz wizard)
+  // Slash-menu wiring (skills forced-injection)
   selectedSkills?: SelectedSkill[];
   onToggleSkill?: (skill: SelectedSkill) => void;
-  onOpenQuizWizard?: () => void;
   // 会话文档上传（pdf/docx/pptx/txt/md/html）— 由视图上传到 /chat/documents
   onAttachDocuments?: (files: File[]) => void;
   // 当前会话已上传的文档 + 删除入口：统一在「附件」抽屉里展示（不再常驻 chips）
@@ -124,11 +123,10 @@ export function ChatInput({
   isStreaming = false,
   streamStartedAt,
   onStop,
-  placeholder = "问我任何关于你收藏的视频…",
+  placeholder = "问我任何关于你云盘资料的问题…",
   hideDisclaimer = false,
   selectedSkills = [],
   onToggleSkill,
-  onOpenQuizWizard,
   onAttachDocuments,
   sessionFiles = [],
   onDeleteSessionFile,
@@ -254,30 +252,16 @@ export function ChatInput({
   const canSend = (input.trim().length > 0 || images.length > 0) && !disabled;
   const attachmentCount = images.length + sessionFiles.length;
 
-  const handlePickCommand = useCallback(
-    (id: string) => {
-      if (id === "quiz-from-summary") {
-        setInput("");
-        onOpenQuizWizard?.();
-      }
-    },
-    [onOpenQuizWizard]
-  );
-
   const pickItem = useCallback(
     (index: number) => {
       const item = items[index];
       if (!item) return;
-      if (item.kind === "command") {
-        if (item.commandId) handlePickCommand(item.commandId);
-        return;
-      }
       // Skills: toggle selection, keep the menu open for multi-select.
       if (item.skill && onToggleSkill) {
         onToggleSkill({ skill_id: item.skill.skill_id, name: item.skill.name });
       }
     },
-    [items, handlePickCommand, onToggleSkill]
+    [items, onToggleSkill]
   );
 
   // 多模态：选择/粘贴图片 → 压缩后附为 data URL（≤4 张；大图自动缩放/转码，不再拒绝）
@@ -376,7 +360,6 @@ export function ChatInput({
         selectedSkillIds={selectedSkills.map((s) => s.skill_id)}
         activeIndex={activeIndex}
         onActiveIndexChange={setActiveIndex}
-        onPickCommand={handlePickCommand}
         onToggleSkill={(s) =>
           onToggleSkill?.({ skill_id: s.skill_id, name: s.name })
         }

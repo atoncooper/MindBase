@@ -5,8 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
-	"sync"
 	"time"
 
 	authdto "app-user/internal/dto/auth"
@@ -39,10 +37,6 @@ func registerAuth(e *gin.Engine, d Deps) {
 	// public
 	g.GET("/features", featuresHandler(d))
 	g.GET("/captcha", getCaptcha(d))
-	g.GET("/qrcode", generateQRCode(d))
-	g.GET("/qrcode/poll/:qrcode_key", pollQRCode(d))
-	g.GET("/wechat/qrcode", wechatQROptions(d))
-	g.POST("/wechat/login", wechatLogin(d))
 	g.GET("/google/options", googleOptions(d))
 	g.POST("/google/login", googleLogin(d))
 	g.POST("/login", passwordLogin(d))
@@ -50,8 +44,6 @@ func registerAuth(e *gin.Engine, d Deps) {
 	g.POST("/attest", attestDevice(d))
 	g.POST("/register/email/send-code", registerSendCode(d))
 	g.POST("/register/email", registerEmail(d))
-	g.POST("/phone/send-code", phoneSendCode(d))
-	g.POST("/phone/login", phoneLogin(d))
 	g.POST("/password/reset-request", passwordResetRequest(d))
 	g.POST("/password/reset", passwordReset(d))
 
@@ -70,12 +62,8 @@ func registerAuth(e *gin.Engine, d Deps) {
 	authed.DELETE("/email", unbindEmail(d))
 	authed.POST("/email/send-code", emailSendCode(d))
 	authed.POST("/email/verify", emailVerify(d))
-	authed.PUT("/phone", bindPhone(d))
-	authed.DELETE("/phone", unbindPhone(d))
-	authed.POST("/phone/verify", phoneVerify(d))
 	authed.GET("/devices", listDevices(d))
 	authed.GET("/security", getSecurity(d))
-	authed.POST("/wechat/bind", wechatBind(d))
 	authed.POST("/google/bind", googleBind(d))
 
 	// Coding Plan moved to the settings domain (user configuration, not
@@ -89,7 +77,6 @@ func featuresHandler(d Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.JSON(http.StatusOK, authdto.Features{
 			EmailRegisterEnabled: d.Cfg.Email.Enabled,
-			SMSEnabled:           d.Cfg.SMS.Configured(),
 			GoogleEnabled:        d.Google != nil && d.Google.Enabled(),
 		})
 	}
@@ -172,84 +159,6 @@ func rlKey(d Deps, c *gin.Context, name, value string) bool {
 		return false
 	}
 	return true
-}
-
-// qrcodeClientPool shares B站 passport clients (cookie jars) between the
-// generate and poll calls. Unauthenticated /auth/qrcode is rate-limited but
-// callers may never poll a generated key, so the pool is TTL-bounded and hard
-// capped instead of growing forever.
-type qrcodeClientEntry struct {
-	client *service.BilibiliPassport
-	at     time.Time
-}
-
-type qrcodeClientPool struct {
-	mu      sync.Mutex
-	clients map[string]qrcodeClientEntry
-}
-
-const (
-	qrPoolMax = 5000
-	qrPoolTTL = 10 * time.Minute
-)
-
-func newQRCodeClientPool() *qrcodeClientPool {
-	return &qrcodeClientPool{clients: map[string]qrcodeClientEntry{}}
-}
-
-func (p *qrcodeClientPool) pruneLocked(now time.Time) {
-	for key, entry := range p.clients {
-		if now.Sub(entry.at) > qrPoolTTL {
-			delete(p.clients, key)
-		}
-	}
-	if len(p.clients) < qrPoolMax {
-		return
-	}
-	var oldestKey string
-	var oldest time.Time
-	for key, entry := range p.clients {
-		if oldestKey == "" || entry.at.Before(oldest) {
-			oldestKey, oldest = key, entry.at
-		}
-	}
-	if oldestKey != "" {
-		delete(p.clients, oldestKey)
-	}
-}
-
-// get pops one entry and reports whether it came from the pool (a fallback
-// client must not be re-pooled).
-func (p *qrcodeClientPool) get(key string) (*service.BilibiliPassport, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pruneLocked(time.Now())
-	entry, ok := p.clients[key]
-	if ok {
-		delete(p.clients, key) // single poll per key; callers re-add for "waiting"
-	}
-	return entry.client, ok
-}
-
-func (p *qrcodeClientPool) put(key string, c *service.BilibiliPassport) {
-	if c == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pruneLocked(time.Now())
-	p.clients[key] = qrcodeClientEntry{client: c, at: time.Now()}
-}
-
-func (p *qrcodeClientPool) pop(key string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	delete(p.clients, key)
-}
-
-// normalizeKey strips accidental "{}" wrapping from URL interpolation.
-func normalizeKey(key string) string {
-	return strings.Trim(key, "{}")
 }
 
 // userPayload builds the TokenResponse.user_info object.

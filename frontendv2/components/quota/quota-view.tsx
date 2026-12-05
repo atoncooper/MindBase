@@ -35,8 +35,6 @@ const KIND_LABELS: Record<string, string> = {
   chat_images: "聊天图片附件",
   generate: "出题",
   grade: "批改",
-  kg_build: "知识图谱构建",
-  vectorize: "视频向量化",
   ocr: "OCR 识别",
   board: "AI 补全",
   academic_analysis: "科研分析",

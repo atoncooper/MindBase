@@ -172,14 +172,14 @@ describe("inheritScopeFromHistory", () => {
     expect(inheritScopeFromHistory([])).toEqual({});
   });
 
-  it("inherits bvids from the latest assistant message with sources", () => {
+  it("inherits cloud upload_uuids from the latest assistant message with sources", () => {
     const history = [
-      msg({ role: "assistant", sources: [{ bvid: "BV1" }, { bvid: "BV2" }] }),
+      msg({ role: "assistant", sources: [{ uploadUuid: "u1" }, { uploadUuid: "u2" }] }),
       msg({ role: "user" }),
-      msg({ role: "assistant", sources: [{ bvid: "BV3" }, { chunkId: "c" }] }),
+      msg({ role: "assistant", sources: [{ uploadUuid: "u3" }, { chunkId: "c" }] }),
       msg({ role: "user" }),
     ];
-    expect(inheritScopeFromHistory(history)).toEqual({ bvids: ["BV3"] });
+    expect(inheritScopeFromHistory(history)).toEqual({ uploadUuids: ["u3"] });
   });
 
   it("skips assistant messages without sources", () => {
@@ -187,8 +187,8 @@ describe("inheritScopeFromHistory", () => {
     expect(inheritScopeFromHistory(history)).toEqual({});
   });
 
-  it("dedupes bvids", () => {
-    const history = [msg({ role: "assistant", sources: [{ bvid: "BV1" }, { bvid: "BV1" }] as Source[] })];
-    expect(inheritScopeFromHistory(history)).toEqual({ bvids: ["BV1"] });
+  it("dedupes upload_uuids", () => {
+    const history = [msg({ role: "assistant", sources: [{ uploadUuid: "u1" }, { uploadUuid: "u1" }] as Source[] })];
+    expect(inheritScopeFromHistory(history)).toEqual({ uploadUuids: ["u1"] });
   });
 });

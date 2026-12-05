@@ -15,7 +15,7 @@ const echoTool = defineTool({
   async execute(args) {
     return {
       content: args.text,
-      sources: [{ chunkId: "c1", bvid: "BV1" }],
+      sources: [{ chunkId: "c1", uploadUuid: "u1" }],
     };
   },
 });
@@ -60,7 +60,7 @@ describe("AgentRuntime", () => {
     const ctx = makeCtx();
     const out = await runtime.execute(r.get("echo")!, { text: "hello" }, ctx);
     expect(out.content).toBe("hello");
-    expect(ctx.collector.sources).toEqual([{ chunkId: "c1", bvid: "BV1" }]);
+    expect(ctx.collector.sources).toEqual([{ chunkId: "c1", uploadUuid: "u1" }]);
   });
 
   it("工具异常被隔离为错误文本", async () => {

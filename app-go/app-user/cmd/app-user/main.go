@@ -1,4 +1,4 @@
-// app-user entrypoint: one process, one HTTP listener (8006). Auth, bili and
+// app-user entrypoint: one process, one HTTP listener (8006). Auth and
 // settings are in-process Gin engines mounted behind a path dispatcher; there
 // are no cross-domain HTTP calls and no separate listener ports.
 package main
@@ -25,18 +25,9 @@ import (
 	authrouter "app-user/internal/router/auth"
 	authservice "app-user/internal/service/auth"
 
-	"app-user/internal/bili/asr"
-	"app-user/internal/bili/bili"
-	"app-user/internal/bili/events"
-	bilidb "app-user/internal/infra/db/bili"
 	"app-user/internal/infra/httpserver"
-	"app-user/internal/infra/mongo"
-	"app-user/internal/repo/bili"
-	bilirouter "app-user/internal/router/bili"
-	biliservice "app-user/internal/service/bili"
 	settingsservice "app-user/internal/service/settings"
 
-	"app-user/internal/contracts"
 	avatarcloud "app-user/internal/infra/cloud"
 	settingsdb "app-user/internal/infra/db/settings"
 	appmysql "app-user/internal/infra/mysql"
@@ -46,8 +37,8 @@ import (
 )
 
 func main() {
-	// ── config: each domain keeps its legacy env prefix (APPAUTH__/APPBILI__/
-	// APPSETTINGS__) so compose/.env need no rename in this cutover. ──
+	// ── config: each domain keeps its legacy env prefix (APPAUTH__ /
+	// APPSETTINGS__) so compose/.env needs no rename. ──
 	cfg, err := config.Load()
 	if err != nil {
 		fatal("load config", err)
@@ -56,7 +47,6 @@ func main() {
 		fatal("validate config", err)
 	}
 	cfgAuth := &cfg.Auth
-	cfgBili := &cfg.Bili
 	cfgSettings := &cfg.Settings
 
 	// ── logger: one process-wide slog handler (formerly three). ──
@@ -101,8 +91,7 @@ func main() {
 		"port", cfgAuth.Server.Port,
 		"tz", cfgAuth.Timezone)
 
-	// ── MySQL: auth and bili keep separate pools on the same DSN (loc=UTC)
-	// so heavy acquisition/ASR queries cannot starve the forward-auth hot path. ──
+	// ── MySQL: one pool for the whole process (loc=UTC). ──
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	defer bgCancel()
 	gdb, err := appmysql.Init(cfgAuth.RDBMS.URL,
@@ -113,40 +102,21 @@ func main() {
 	}
 	defer func() { _ = appmysql.Close(gdb) }()
 
-	biliDBURL := cfgBili.RDBMS.URL
-	if biliDBURL == "" {
-		biliDBURL = cfgAuth.RDBMS.URL
-	}
-	biliGDB, err := appmysql.Init(biliDBURL,
-		cfgBili.RDBMS.MaxOpenConns, cfgBili.RDBMS.MaxIdleConns,
-		cfgBili.RDBMS.ConnMaxLifetime, cfgBili.RDBMS.ConnMaxIdleTime, cfgBili.App.Debug)
-	if err != nil {
-		fatal("init bili mysql", err)
-	}
-	defer func() { _ = appmysql.Close(biliGDB) }()
 	authdb.Use(gdb)
-	bilidb.Use(biliGDB)
 	settingsdb.Use(gdb)
 
 	// ── schema: each domain keeps its CREATE-only migrator + guard tests. ──
 	if err := authdb.Migrate(); err != nil {
 		fatal("auth migrate", err)
 	}
-	if err := bilidb.Migrate(); err != nil {
-		fatal("bili migrate", err)
-	}
 	if err := settingsdb.Migrate(); err != nil {
 		fatal("settings migrate", err)
 	}
-	// Daily retention jobs (expired sessions/codes/attempts/tasks).
-	startCleanup(bgCtx, gdb, biliGDB)
+	// Daily retention jobs (expired sessions/codes/attempts).
+	startCleanup(bgCtx, gdb)
 
-	// ── one shared Redis client for auth cache/limiters and bili events. ──
-	redisCfg := cfgAuth.Redis
-	if redisCfg.URL == "" {
-		redisCfg.URL = cfgBili.Redis.URL
-	}
-	sharedRedis := infraredis.New(redisCfg)
+	// ── one shared Redis client for auth cache/limiters. ──
+	sharedRedis := infraredis.New(cfgAuth.Redis)
 	if sharedRedis != nil {
 		defer func() { _ = sharedRedis.Close() }()
 	}
@@ -159,11 +129,6 @@ func main() {
 	if !cipher.Enabled() {
 		slog.Warn("[AUTH_SECURITY] encryption key not set - DEV mode plaintext fallback active. DO NOT use in production.")
 	}
-
-	// Auth-owned credential provider: bili consumes it via the contracts
-	// interface. Its decrypted cache lives in this process, never in Redis.
-	credentialProvider := authservice.NewBiliCredentialProvider(gdb, cipher)
-	var _ contracts.BiliCredentialProvider = credentialProvider
 
 	// ── auth domain (identity / forward-auth authority). ──
 	tokCache := cache.New(sharedRedis, cfgAuth.Auth.TokenCacheNS,
@@ -178,7 +143,7 @@ func main() {
 	if err := rbacSvc.SeedDefaults(); err != nil {
 		fatal("seed rbac defaults", err)
 	}
-	authSvc := authservice.NewAuthService(gdb, cfgAuth, cipher, snow, tokenSvc, rbacSvc, authzCache, credentialProvider.Invalidate)
+	authSvc := authservice.NewAuthService(gdb, cfgAuth, cipher, snow, tokenSvc, rbacSvc, authzCache)
 
 	// Registration provisions the per-user default drive folder ("agent/") via
 	// app-cloud's M2M face (folder rows are cloud-owned). Best-effort: an
@@ -197,11 +162,9 @@ func main() {
 	throttle := authservice.NewLoginThrottle(sharedRedis)
 	ipGuard := authservice.NewFixedWindowLimiter(sharedRedis, "mind-base:rl:auth:")
 	rateLimits := authservice.NewRateLimits(sharedRedis, cfgAuth.Security.RateLimit)
-	wechatSvc := authservice.NewWeChatService(cfgAuth, sharedRedis)
 	googleSvc := authservice.NewGoogleService(cfgAuth, sharedRedis)
 	verification := authservice.NewVerification(cfgAuth,
-		authservice.NewEmailService(cfgAuth), authservice.NewSMSService(cfgAuth), authSvc)
-	passport := authservice.NewBilibiliPassport()
+		authservice.NewEmailService(cfgAuth), authSvc)
 
 	authEngine := authrouter.New(authrouter.Deps{
 		Cfg: cfgAuth,
@@ -223,49 +186,7 @@ func main() {
 		Throttle:     throttle,
 		IPGuard:      ipGuard,
 		RateLimits:   rateLimits,
-		WeChat:       wechatSvc,
 		Google:       googleSvc,
-		Passport:     passport,
-	})
-
-	// ── bili domain (acquisition + ASR + build). Consumes the auth-owned
-	// credential provider; it must not read user_oauth itself. ──
-	ctx := context.Background()
-	mongoStore, err := mongo.NewMongoStore(ctx, cfgBili)
-	if err != nil {
-		slog.Warn("[MONGO] unavailable at boot - ASR writes will fail until it recovers", "err", err)
-		mongoStore = &mongo.MongoStore{}
-	}
-	defer mongoStore.Close(ctx)
-	if err := mongoStore.EnsureIndexes(ctx); err != nil {
-		slog.Warn("[MONGO] ensure indexes failed (continuing - indexes may already exist)", "err", err)
-	}
-	resolver := bili.NewCredentialResolver(cfgBili, credentialProvider)
-	publisher := events.NewPublisher(sharedRedis)
-	contentRepo := repo.NewASRContentRepo(mongoStore.Database())
-	transcriber := asr.NewTranscriber(cfgBili)
-	asrSvc := biliservice.NewASRPageService(cfgBili, biliGDB, contentRepo, transcriber, publisher, resolver)
-	favSvc := biliservice.NewFavoriteService(biliGDB)
-	buildSvc := biliservice.NewBuildService(cfgBili, biliGDB, favSvc, asrSvc, publisher, resolver)
-	scopeSvc := biliservice.NewKnowledgeScopeService(biliGDB)
-	pagesSvc := biliservice.NewVideoPagesService(biliGDB)
-	biliEngine := bilirouter.New(bilirouter.Deps{
-		Cfg: cfgBili,
-		Health: func(ctx context.Context) error {
-			return repo.Ping(ctx, biliGDB)
-		},
-		RedisHealth: func(ctx context.Context) error {
-			if sharedRedis != nil {
-				return sharedRedis.Ping(ctx).Err()
-			}
-			return nil
-		},
-		Fav:      favSvc,
-		ASR:      asrSvc,
-		Build:    buildSvc,
-		Scope:    scopeSvc,
-		Pages:    pagesSvc,
-		Resolver: resolver,
 	})
 
 	// ── settings domain (preferences / avatar / Coding Plan). ──
@@ -316,7 +237,7 @@ func main() {
 	if maxHeader <= 0 {
 		maxHeader = 1 << 20
 	}
-	handler := httpserver.Wrap(combinedHandler(authEngine, biliEngine, settingsEngine), httpserver.Config{
+	handler := httpserver.Wrap(combinedHandler(authEngine, settingsEngine), httpserver.Config{
 		MaxConnections:       srvCfg.MaxConnections,
 		MaxConcurrent:        srvCfg.MaxConcurrent,
 		MaxConcurrentPerIP:   srvCfg.MaxConcurrentPerIP,
@@ -374,16 +295,13 @@ func fatal(msg string, err error) {
 
 // combinedHandler dispatches the legacy domain prefixes to their Gin engines
 // behind one listener. The engines keep their own middleware/routes unchanged.
-func combinedHandler(auth, bili, settings http.Handler) http.Handler {
+func combinedHandler(auth, settings http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
 		case p == "/health" || p == "/metrics" || p == "/debug/latency" ||
 			strings.HasPrefix(p, "/auth/") || strings.HasPrefix(p, "/internal/auth/"):
 			auth.ServeHTTP(w, r)
-		case strings.HasPrefix(p, "/favorites") || strings.HasPrefix(p, "/knowledge") ||
-			strings.HasPrefix(p, "/asr") || strings.HasPrefix(p, "/internal/bili"):
-			bili.ServeHTTP(w, r)
 		case p == "/preferences" || strings.HasPrefix(p, "/preferences/") ||
 			p == "/avatar" || strings.HasPrefix(p, "/avatar/") ||
 			strings.HasPrefix(p, "/settings/") || strings.HasPrefix(p, "/internal/settings/"):

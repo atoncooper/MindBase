@@ -27,8 +27,8 @@ export interface SessionSummaryStreamHandlers {
 export const sessionSummaryApi = {
     /**
      * Stream a fresh session summary (SSE: chunk / done / error). Direct fetch
-     * with API_BASE_URL as stream base - mirrors taskQuizApi.streamChat (the
-     * Next.js dev proxy buffers SSE, and in docker prod the browser resolves
+     * with API_BASE_URL as stream base (the Next.js dev proxy buffers SSE,
+     * and in docker prod the browser resolves
      * "" relative to nginx, never the container names).
      */
     streamSummary: async (

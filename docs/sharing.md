@@ -12,7 +12,7 @@
 
 共同约定：
 
-- 页面导航（无 `X-Requested-With` 头）→ nginx 分发到 **frontend** 渲染公开页；页面的 API XHR（带该头）→ 分发到后端。双用途前缀靠这一个头区分（见 `nginx/locations.conf` 各块与 `/apisix-xhr`、`/sharenotes-xhr`、`/sharecloud-xhr` 内部分发目标）。
+- 页面导航（无 `X-Requested-With` 头）→ nginx 分发到 **frontend** 渲染公开页；页面的 API XHR（带该头）→ 分发到后端。双用途前缀靠这一个头区分（见 `openresty/locations.conf` 各块与 `/apisix-xhr`、`/sharenotes-xhr`、`/sharecloud-xhr` 内部分发目标；这是 legacy 页面/API 双用途机制，新代码统一走 `/mindbase/api/v1` 命名空间）。
 - token 均为 **256-bit** 随机（43 字符 url-safe），枚举不可行；无效/过期/撤销统一 404（不泄露存在性）。
 - 公开页的数据请求一律**同源相对路径**（访客来自任意域名/IP，`request()` 的 `API_BASE_URL` 是构建期固化的部署地址，会打错地方）。
 

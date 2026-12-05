@@ -45,16 +45,16 @@ func (t *NoteRegistry) Register(s *server.MCPServer) {
 		mcp.WithDescription("保存一篇 Markdown 笔记到用户的笔记库。调用后笔记即持久化，无需再输出笔记正文。conversation 会话笔记按「会话 + 标题」去重：同标题重复保存会更新原笔记，不会创建重复笔记。"),
 		mcp.WithString("title", mcp.Required(), mcp.Description("笔记标题（最长 500 字符）")),
 		mcp.WithString("target_type", mcp.Required(),
-			mcp.Description("笔记关联的对象类型：video（视频笔记）| cloud_file（云盘文档笔记）| conversation（会话笔记，target_id=chat_session_id）")),
+			mcp.Description("笔记关联的对象类型：cloud_file（云盘文档笔记）| conversation（会话笔记，target_id=chat_session_id）")),
 		mcp.WithString("target_id", mcp.Required(),
-			mcp.Description("关联对象 ID。video 用 bvid:cid（如 BV1xx:123）；cloud_file 用文档 id；conversation 用会话 id")),
+			mcp.Description("关联对象 ID。cloud_file 用文档 id；conversation 用会话 id")),
 		mcp.WithString("content_md", mcp.Required(),
 			mcp.Description("笔记正文，必须是 Markdown 格式（≤256KB；原始 HTML 与危险 URL 会被服务端消毒）")),
 	), t.wrap("save_note", t.saveNote))
 
 	s.AddTool(mcp.NewTool("list_notes",
 		mcp.WithDescription("列出用户的笔记（仅元数据：标题/uuid/目标/更新时间，不含正文）。用于查看用户有哪些笔记、找到要分析或修改的笔记。"),
-		mcp.WithString("target_type", mcp.Description("按关联类型过滤：video | cloud_file | conversation；省略返回全部")),
+		mcp.WithString("target_type", mcp.Description("按关联类型过滤：cloud_file | conversation；省略返回全部")),
 	), t.wrap("list_notes", t.listNotes))
 
 	s.AddTool(mcp.NewTool("get_note",
@@ -124,8 +124,8 @@ func (t *NoteRegistry) saveNote(ctx context.Context, req mcp.CallToolRequest) (*
 	if len([]rune(title)) > 500 {
 		return kit.Error("标题过长（上限 500 字符）"), nil
 	}
-	if targetType != "video" && targetType != "cloud_file" && targetType != "conversation" {
-		return kit.Error(fmt.Sprintf("无效的 target_type %q：只能是 video、cloud_file 或 conversation", targetType)), nil
+	if targetType != "cloud_file" && targetType != "conversation" {
+		return kit.Error(fmt.Sprintf("无效的 target_type %q：只能是 cloud_file 或 conversation", targetType)), nil
 	}
 	if targetID == "" || len(targetID) > 100 {
 		return kit.Error("target_id 必填且不超过 100 字符"), nil
@@ -173,8 +173,8 @@ func (t *NoteRegistry) listNotes(ctx context.Context, req mcp.CallToolRequest) (
 		return kit.Error(msg), nil
 	}
 	targetType := strings.TrimSpace(req.GetString("target_type", ""))
-	if targetType != "" && targetType != "video" && targetType != "cloud_file" && targetType != "conversation" {
-		return kit.Error(fmt.Sprintf("无效的 target_type %q：只能是 video、cloud_file 或 conversation", targetType)), nil
+	if targetType != "" && targetType != "cloud_file" && targetType != "conversation" {
+		return kit.Error(fmt.Sprintf("无效的 target_type %q：只能是 cloud_file 或 conversation", targetType)), nil
 	}
 
 	notes, total, err := t.client.List(ctx, targetType, 1, 50)

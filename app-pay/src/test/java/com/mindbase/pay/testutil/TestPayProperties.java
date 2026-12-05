@@ -26,11 +26,9 @@ public final class TestPayProperties {
         private PayProperties.Alipay alipay = new PayProperties.Alipay(false,
                 "https://openapi-sandbox.dl.alipaydev.com/gateway.do", "app", "pk", "pbk", "", 2000, 5000);
         private PayProperties.Test test = new PayProperties.Test(true, "token", false);
-        private PayProperties.Apptask apptask = new PayProperties.Apptask(
-                "http://apptask-test", "secret-key", false, "http://app-pay:8002", 2, 1000);
         private PayProperties.Job job = new PayProperties.Job(
                 8, 10000, 120, 600, 60, 300, 60, 4, 900, 3600, 24, 200);
-        private PayProperties.Internal internal = new PayProperties.Internal("", "test-internal-key");
+        private PayProperties.Internal internal = new PayProperties.Internal("test-internal-key");
         private PayProperties.Refund refund = new PayProperties.Refund(true, 365, false);
         private PayProperties.Grant grant = new PayProperties.Grant(true, 50, 1000);
         private PayProperties.Risk risk = new PayProperties.Risk(5, 500_000, 0, 0);
@@ -40,7 +38,6 @@ public final class TestPayProperties {
         public Builder order(PayProperties.Order v) { this.order = v; return this; }
         public Builder alipay(PayProperties.Alipay v) { this.alipay = v; return this; }
         public Builder test(PayProperties.Test v) { this.test = v; return this; }
-        public Builder apptask(PayProperties.Apptask v) { this.apptask = v; return this; }
         public Builder job(PayProperties.Job v) { this.job = v; return this; }
         public Builder internal(PayProperties.Internal v) { this.internal = v; return this; }
         public Builder refund(PayProperties.Refund v) { this.refund = v; return this; }
@@ -48,7 +45,7 @@ public final class TestPayProperties {
         public Builder risk(PayProperties.Risk v) { this.risk = v; return this; }
 
         public PayProperties build() {
-            return new PayProperties(rdbms, mock, order, alipay, test, apptask, job, internal, refund,
+            return new PayProperties(rdbms, mock, order, alipay, test, job, internal, refund,
                     grant, risk);
         }
     }

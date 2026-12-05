@@ -41,11 +41,9 @@ import {
   GraduationCap,
   Link as LinkIcon,
   ListChecks,
-  ListVideo,
   LoaderCircle,
   Map,
   MessageCircleQuestionMark,
-  Network,
   NotebookPen,
   Puzzle,
   Search,
@@ -74,8 +72,7 @@ interface ToolMeta {
 // (src/tools/**) plus the MCP tools bridged from app-content-mcp. Unknown tools
 // fall back to a generic "工具调用" entry and still render their raw name.
 const TOOL_META: Record<string, ToolMeta> = {
-  vector_search: { label: "检索知识库", icon: Search },
-  kg_search: { label: "知识图谱检索", icon: Network },
+  vector_search: { label: "检索云盘资料", icon: Search },
   cloud_semantic_search: { label: "云盘语义检索", icon: Cloud },
   cloud_doc_summary: { label: "云盘摘要", icon: FileText },
   cloud_similar_files: { label: "相似文件", icon: FileSearch },
@@ -90,8 +87,6 @@ const TOOL_META: Record<string, ToolMeta> = {
   delegate_to_agent: { label: "委派子 agent", icon: Bot },
   ask_user: { label: "询问用户", icon: MessageCircleQuestionMark },
   save_memory: { label: "记忆", icon: Brain },
-  list_videos: { label: "视频列表", icon: ListVideo },
-  get_video_summaries: { label: "视频摘要", icon: FileText },
   sandbox_bash: { label: "运行命令", icon: Terminal },
   sandbox_pwsh: { label: "运行命令", icon: Terminal },
   sandbox_grep: { label: "搜索代码", icon: FileSearch },
@@ -176,24 +171,24 @@ function formatDuration(ms: number): string {
 }
 
 // ---- Source helpers ---------------------------------------------------------
-// Shared with chat-message.tsx (the main "引用来源" list) so a cloud-drive
-// reference and an external bilibili link behave identically in both places.
+// Shared with chat-message.tsx (the main "引用来源" list) so cloud-drive file
+// references behave identically in both places.
 
 /** 云盘文件引用按站内深链处理（同标签页打开）；其余来源是站外链接。 */
 export function isInternalSource(src: { uploadUuid?: string }): boolean {
   return !!src.uploadUuid;
 }
 
-export function sourceHref(src: { url?: string; bvid?: string; uploadUuid?: string }): string {
-  // 文件引用优先：uploadUuid 存在时进入云盘详情，不生成 bilibili 外链
+export function sourceHref(src: { url?: string; uploadUuid?: string }): string {
+  // 文件引用优先：uploadUuid 存在时进入云盘详情
   if (src.uploadUuid) return `/cloud-drive/${src.uploadUuid}`;
-  return src.url || (src.bvid ? `https://www.bilibili.com/video/${src.bvid}` : "#");
+  return src.url || "#";
 }
 
 /** Extract a readable domain / label for a citation chip. */
 export function domainOf(src: { url?: string; uploadUuid?: string }): string {
   if (isInternalSource(src)) return "我的云盘";
-  if (!src.url) return "bilibili.com";
+  if (!src.url) return "引用来源";
   try {
     const u = new URL(src.url);
     return u.hostname.replace(/^www\./, "");
@@ -202,13 +197,13 @@ export function domainOf(src: { url?: string; uploadUuid?: string }): string {
   }
 }
 
-/** De-duplicate a step's sources by identity (uploadUuid > url > bvid > title). */
+/** De-duplicate a step's sources by identity (uploadUuid > url > title). */
 function dedupeSources(sources: ChatSource[]): ChatSource[] {
   const seen = new Set<string>();
   const out: ChatSource[] = [];
   for (const src of sources) {
     if (!src) continue;
-    const key = src.uploadUuid || src.url || src.bvid || src.title || "";
+    const key = src.uploadUuid || src.url || src.title || "";
     if (key && seen.has(key)) continue;
     if (key) seen.add(key);
     out.push(src);

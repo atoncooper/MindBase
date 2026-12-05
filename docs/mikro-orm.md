@@ -55,7 +55,7 @@ src/repository/mongo/mikro/
 | 0（已完成） | 基础设施 + evidence 试点 + 元数据测试 | `tsc`、离线 vitest；Mongo 实机执行 1 次 |
 | 1 | `academic`（projects/literature/documents/events，42KB 适配器） | 逐方法对照直接驱动；核对 upsert/findOneAndUpdate 语义；Mongo 集成测试 |
 | 2 | chat store / session-docs / summaries、memory-store、agent-context | 会话写入路径回归；确认无事务依赖 |
-| 3 | usage-ledger、vector-tasks、kg-*、skills、quiz-resume、task-quiz | 低风险列表类，最后切换 |
+| 3 | usage-ledger、skills、quiz-resume | 低风险列表类，最后切换 |
 | 4 | 移除直接驱动适配器，统一 `MONGO__ORM` | 全量 Mongo 集成 + 回滚演练 |
 
 迁移规则：

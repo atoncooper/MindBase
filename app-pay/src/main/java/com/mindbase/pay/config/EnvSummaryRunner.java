@@ -63,13 +63,6 @@ public record EnvSummaryRunner(PayProperties props, Environment env) implements 
                                 + "must be non-blank in docker profile: internal fund endpoints would otherwise "
                                 + "accept any container on the network");
             }
-            String executorToken = props.internal() == null ? null : props.internal().executorToken();
-            if (executorToken == null || executorToken.isBlank()) {
-                log.error("[PAY] unsafe_config: PAY_EXECUTOR_TOKEN is blank -- refusing to start");
-                throw new IllegalStateException(
-                        "[PAY] unsafe_config: pay.internal.executor-token (PAY_EXECUTOR_TOKEN) must be non-blank "
-                                + "in docker profile; the timeout executor is directly reachable inside the network");
-            }
             String dbPassword = props.rdbms() == null ? null : props.rdbms().password();
             if (dbPassword == null || dbPassword.isBlank()
                     || "app-pay".equals(dbPassword) || "root123".equals(dbPassword)

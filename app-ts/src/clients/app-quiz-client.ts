@@ -22,9 +22,7 @@ export interface AgentQuestionPayload {
   correct_answer?: unknown;
   explanation: string;
   keywords?: string[];
-  /** 来源溯源(知识库模式);free 模式为空 */
-  bvid?: string;
-  page_index?: number;
+  /** 来源溯源：材料标题 / 片段（AI/文件出题模式填充；无视频域字段） */
   page_title?: string;
   source_segment?: string;
   /** short_answer / essay 富字段 */
@@ -38,8 +36,11 @@ export interface QuizSetCreateInput {
   difficulty?: string;
   questionCount?: number;
   typeDistribution?: Record<string, number>;
-  folderIds?: number[];
   sourceType?: string;
+  /**
+   * Uploaded-material provenance (image/document filename + size) recorded on the
+   * quiz set for traceability. Still produced by the image/file generation modes.
+   */
   sourcePages?: Array<Record<string, unknown>>;
   chatSessionId?: string;
   status?: string;
@@ -134,7 +135,6 @@ export class AppQuizClient extends InternalServiceClient {
       difficulty: input.difficulty,
       question_count: input.questionCount,
       type_distribution: input.typeDistribution,
-      folder_ids: input.folderIds,
       source_type: input.sourceType,
       source_pages: input.sourcePages,
       chat_session_id: input.chatSessionId,
@@ -150,14 +150,12 @@ export class AppQuizClient extends InternalServiceClient {
     questions: AgentQuestionPayload[],
     status: string,
     qualityMetrics?: unknown,
-    bvidCount = 0,
   ): Promise<{ quiz_uuid: string; status: string; question_count: number }> {
     return this.post("/sets/" + encodeURIComponent(quizUuid) + "/questions", uid, {
       uid,
       status,
       questions,
       quality_metrics: qualityMetrics,
-      bvid_count: bvidCount,
     });
   }
 
@@ -233,17 +231,6 @@ export class AppQuizClient extends InternalServiceClient {
   /** generating → awaiting_answer + arm the deadline. */
   async markTaskQuizGenerated(uid: string, taskId: string, deadlineSeconds: number): Promise<void> {
     await this.post(`/tasks/${encodeURIComponent(taskId)}/generated`, uid, { deadline_seconds: deadlineSeconds });
-  }
-
-  /** Blindspot attribution signals: the user's answered questions + related entities. */
-  async getQuizSignals(uid: string): Promise<{ signals: Array<{
-    question_uuid: string;
-    is_correct: boolean;
-    question_text: string;
-    related_entities: string[];
-  }> }> {
-    const res = await this.request("GET", "/quiz-signals", undefined, uid);
-    return this.json(res, "app-quiz quiz-signals");
   }
 
   private async post<T>(path: string, uid: string, body: unknown): Promise<T> {

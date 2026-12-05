@@ -10,15 +10,13 @@ import (
 
 	"app-user/internal/config"
 	authrouter "app-user/internal/router/auth"
-	bilirouter "app-user/internal/router/bili"
 	settingsrouter "app-user/internal/router/settings"
 
 	"github.com/gin-gonic/gin"
 )
 
-func newEngines() (*gin.Engine, *gin.Engine, *gin.Engine) {
+func newEngines() (*gin.Engine, *gin.Engine) {
 	return authrouter.New(authrouter.Deps{Cfg: &config.AuthConfig{}}),
-		bilirouter.New(bilirouter.Deps{Cfg: &config.BiliConfig{}}),
 		settingsrouter.New(settingsrouter.Deps{Cfg: &config.SettingsConfig{}})
 }
 
@@ -32,8 +30,8 @@ func doGET(t *testing.T, e *gin.Engine, path string) *httptest.ResponseRecorder 
 
 // TestHealthEndpoints: every listener keeps its own /health semantics.
 func TestHealthEndpoints(t *testing.T) {
-	authEngine, biliEngine, settingsEngine := newEngines()
-	for name, e := range map[string]*gin.Engine{"auth": authEngine, "bili": biliEngine, "settings": settingsEngine} {
+	authEngine, settingsEngine := newEngines()
+	for name, e := range map[string]*gin.Engine{"auth": authEngine, "settings": settingsEngine} {
 		if w := doGET(t, e, "/health"); w.Code != http.StatusOK {
 			t.Errorf("%s /health = %d, want 200 (body %s)", name, w.Code, w.Body.String())
 		}
@@ -43,10 +41,7 @@ func TestHealthEndpoints(t *testing.T) {
 // TestIdentityGuards: user-facing routes still require the gateway-injected
 // X-Uid (the process split used to be irrelevant here; now it is one binary).
 func TestIdentityGuards(t *testing.T) {
-	_, biliEngine, settingsEngine := newEngines()
-	if w := doGET(t, biliEngine, "/favorites/v2/list"); w.Code != http.StatusUnauthorized {
-		t.Errorf("bili favorites without X-Uid = %d, want 401", w.Code)
-	}
+	_, settingsEngine := newEngines()
 	if w := doGET(t, settingsEngine, "/preferences"); w.Code != http.StatusUnauthorized {
 		t.Errorf("settings preferences without X-Uid = %d, want 401", w.Code)
 	}

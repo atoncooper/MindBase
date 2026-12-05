@@ -88,25 +88,6 @@
           AND expires_at &lt; #{now}
     </update>
 
-    <!-- Executor for an app-task timeout delegation (plan/1.0.8): executes with the version v1 captured at
-         registration; a version mismatch (order updated, e.g. paid) or a status other than CREATED -> 0 rows
-         affected -> delegation voided. The extra expires_at <= now guard means that even if someone on the
-         network forges an executor call, they can only close orders that have genuinely expired (which the
-         fallback job closes anyway); they cannot close an order early and seize the user's payment window. -->
-    <update id="closeOrderAtVersion">
-        UPDATE pay_order
-        SET status      = 'CLOSED',
-            closed_at   = #{now},
-            updated_at  = #{now},
-            fail_reason = 'PAY_TIMEOUT',
-            open_slot   = NULL,
-            version     = version + 1
-        WHERE order_no = #{orderNo}
-          AND status = 'CREATED'
-          AND version = #{version}
-          AND expires_at &lt;= #{now}
-    </update>
-
     <!-- Refund acceptance: refund_prev_status must be assigned before status (MySQL evaluates assignments
          left to right), otherwise it would read the new status REFUNDING -->
     <update id="markRefunding">

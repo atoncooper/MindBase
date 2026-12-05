@@ -48,11 +48,6 @@ var (
 		Help: "Vision OCR outcomes for images and scanned PDFs: ok | error (retryable) | unsupported (permanent skip).",
 	}, []string{"result"})
 
-	KgWriteTotal = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "appcloud_kg_write_total",
-		Help: "L1 routing-graph writes to app-kg by outcome (best-effort — drift self-heals on the next upsert).",
-	}, []string{"result"}) // ok | error | skipped
-
 	// Upload deadline sweeper (sharded ZSET queue; replaces keyspace pub/sub).
 	UploadSweep = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "appcloud_upload_sweep_total",

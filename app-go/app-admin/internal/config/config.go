@@ -1,7 +1,7 @@
 // Package config loads app-admin configuration from embedded default.yaml +
 // APPADMIN__-prefixed env overrides + project-root .env (godotenv).
 //
-// Layering (highest wins, mirrors app-pay-admin / app-task):
+// Layering (highest wins, mirrors app-pay-admin (historical)):
 //
 //	default.yaml (embedded)  ->  optional -config overlay  ->  APPADMIN__* env
 package config

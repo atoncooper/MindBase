@@ -8,7 +8,7 @@ import (
 )
 
 // NewTaskID returns a random hex task id (falls back to the clock on entropy
-// failure). Used by the bili ASR/build task rows.
+// failure).
 func NewTaskID() string {
 	b := make([]byte, 12)
 	if _, err := rand.Read(b); err != nil {

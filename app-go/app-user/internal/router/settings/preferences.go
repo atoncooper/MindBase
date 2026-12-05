@@ -20,7 +20,7 @@ import (
 )
 
 // SetAvatarClient wires the app-cloud object-storage client from main.
-// nil/disabled = avatar upload returns 503; auth/bili keep working.
+// nil/disabled = avatar upload returns 503; auth keeps working.
 var avatarClient *avatarcloud.AvatarClient
 
 func SetAvatarClient(c *avatarcloud.AvatarClient) { avatarClient = c }

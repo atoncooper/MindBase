@@ -9,8 +9,8 @@ import { RouteGuard } from "@/components/route-guard";
 import { AppRouterCacheProvider } from "@mui/material-nextjs/v16-appRouter";
 
 export const metadata: Metadata = {
-  title: "MindBase - 让收藏变成知识",
-  description: "把你的 B站收藏夹变成可对话的知识库：自动提炼、语义检索、对话式回顾。",
+  title: "MindBase - 让资料变成知识",
+  description: "把云盘、笔记与科研资料变成可对话的知识库：自动解析、语义检索、对话式回顾。",
   icons: {
     icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
   },

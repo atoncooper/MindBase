@@ -78,7 +78,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// MySQL — shared bilirag database; schema ownership via db.Migrate below.
+	// MySQL — shared mind_base database; schema ownership via db.Migrate below.
 	if err := db.Init(cfg.RDBMS.URL, cfg.RDBMS.MaxOpenConns, cfg.RDBMS.MaxIdleConns,
 		cfg.RDBMS.ConnMaxLifetime, cfg.App.Debug); err != nil {
 		slog.Error("init mysql failed", "err", err)
@@ -205,9 +205,8 @@ func main() {
 	// Summary read model (owner + M2M endpoints); Mongo may be disabled, in
 	// which case every file simply reports available=false.
 	summarySvc := service.NewSummaryService(db.DB, mongoStore)
-	kgClient := service.NewKgClient(cfg.Kg)
 	pipe := service.NewPipeline(db.DB, mongoStore, redisPublisher{rdb}, cfg.WSBridge.Channel, quotaSvc,
-		docSummary, kgClient, cfg.Pipeline.Admission.MaxPerUID, cfg.Pipeline.Admission.MaxQueueDepth)
+		docSummary, cfg.Pipeline.Admission.MaxPerUID, cfg.Pipeline.Admission.MaxQueueDepth)
 	// Engine: extractors (text + OCR) → chunk → embed (Higress) → Milvus
 	// cloud_drive. The same collection/embedding also serves the read path
 	// (semantic search / similar files) when attached below.
@@ -246,7 +245,6 @@ func main() {
 	// Vectorization is USER-TRIGGERED ONLY (POST /cloud/video/{uuid}/process or
 	// /reprocess): uploads must NOT auto-enqueue pipeline tasks.
 	purgeSvc := service.NewPurgeService(db.DB, mc, mongoStore, pipe)
-	purgeSvc.SetGraphWriter(kgClient)
 	// Purging a cloud-drive video must also drop its HLS playlists/segments,
 	// Redis status and any still-valid playback tokens.
 	purgeSvc.SetHLS(hlsSvc)

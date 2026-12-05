@@ -1,14 +1,8 @@
 /**
- * Auth API - B站扫码 / 邮箱密码登录 / token 管理.
+ * Auth API - 邮箱密码 / 邮箱验证码 / Google OAuth / token 管理.
  */
-import { getAuthHeaders, request, requireAuthHeaders } from "./client";
+import { getAuthHeaders, request } from "./client";
 import { computeDeviceFingerprint, isAutomationEnv } from "@/lib/device-attest";
-
-export interface QRCodeResponse {
-    qrcode_key: string;
-    qrcode_url: string;
-    qrcode_image_base64: string;
-}
 
 export interface CaptchaResponse {
     captcha_id: string;
@@ -37,7 +31,7 @@ export interface DeviceAttestation {
  * 自动化环境（headless 默认特征）直接抛错。
  */
 export async function attestDevice(
-    purpose: "register_send" | "phone_send",
+    purpose: "register_send",
 ): Promise<DeviceAttestation> {
     if (isAutomationEnv()) {
         throw new Error("检测到自动化环境，无法发送验证码");
@@ -53,20 +47,9 @@ export async function attestDevice(
     return { fp, ticket: ticket.ticket };
 }
 
-export interface WeChatQRConfig {
-    /** false → WeChat login not configured (frontend hides the tab) */
-    enabled: boolean;
-    app_id: string;
-    redirect_uri: string;
-    /** one-time OAuth state (CSRF guard), consumed by POST /auth/wechat/login */
-    state: string;
-}
-
 export interface AuthFeatures {
     /** email self-registration available (email service configured) */
     email_register_enabled: boolean;
-    /** phone SMS-code login/register available (SMS provider configured) */
-    sms_enabled: boolean;
     /** Google OAuth 2.0 login configured */
     google_enabled?: boolean;
 }
@@ -75,14 +58,6 @@ export interface GoogleOptions {
     enabled: boolean;
     url?: string;
     state?: string;
-}
-
-export interface LoginStatusResponse {
-    status: "waiting" | "scanned" | "confirmed" | "expired";
-    message: string;
-    user_info?: UserInfo;
-    /** @deprecated Use session_token instead */
-    session_id?: string;
 }
 
 export interface TokenResponse {
@@ -107,23 +82,9 @@ export interface UserInfo {
 }
 
 export const authApi = {
-    // 获取登录二维码
-    getQRCode: () => request<QRCodeResponse>("/auth/qrcode"),
-
-    // 轮询登录状态
-    pollQRCode: (qrcodeKey: string) =>
-        request<LoginStatusResponse>(`/auth/qrcode/poll/${qrcodeKey}`),
-
-    // 已登录用户扫码绑定/刷新 B站授权
-    pollQRCodeForBinding: (qrcodeKey: string) =>
-        request<LoginStatusResponse>(`/auth/qrcode/poll/${qrcodeKey}?purpose=bind`, {
-            headers: requireAuthHeaders(),
-        }),
-
     // 获取图形验证码（登录 / 发送邮箱验证码前的人机校验）
     getCaptcha: () => request<CaptchaResponse>("/auth/captcha"),
 
-    // 邮箱密码登录（captcha 为图形验证码，服务端一次性消费）
     // 登录/注册能力探测（未配置渠道的入口据此隐藏）
     getFeatures: () => request<AuthFeatures>("/auth/features"),
 
@@ -137,19 +98,17 @@ export const authApi = {
             body: JSON.stringify({ code, state }),
         }),
 
-    // 邮箱或手机号 + 密码登录（email/phone 二选一）
+    // 邮箱 + 密码登录
     login: (
-        email: string | undefined,
+        email: string,
         password: string,
         device?: Record<string, string | undefined>,
         captcha?: CaptchaValue,
-        phone?: string,
     ) =>
         request<TokenResponse>("/auth/login", {
             method: "POST",
             body: JSON.stringify({
                 email,
-                phone,
                 password,
                 device,
                 captcha_id: captcha?.captcha_id,
@@ -176,48 +135,6 @@ export const authApi = {
             body: JSON.stringify(data),
         }),
 
-    // 发送短信验证码（login 公开需设备证明 / bind、twofa、unbind 需登录态，图形验证码门禁）
-    phoneSendCode: (
-        data: { phone: string; purpose: "login" | "bind" | "twofa" | "unbind" } & CaptchaValue,
-        attest?: DeviceAttestation,
-    ) =>
-        request<{ message: string }>("/auth/phone/send-code", {
-            method: "POST",
-            headers: attest ? { "X-Fp": attest.fp, "X-Ticket": attest.ticket } : undefined,
-            body: JSON.stringify(data),
-        }),
-
-    // 手机号验证码登录（首次自动注册，注册登录一体）
-    phoneLogin: (data: { phone: string; code: string } & CaptchaValue) =>
-        request<TokenResponse>("/auth/phone/login", {
-            method: "POST",
-            body: JSON.stringify(data),
-        }),
-
-    // 获取微信扫码登录参数（wxLogin.js 初始化 + 一次性 state）
-    // enabled=false 时前端隐藏微信登录 tab
-    getWeChatQR: (purpose?: "bind") =>
-        request<WeChatQRConfig>(`/auth/wechat/qrcode${purpose ? "?purpose=bind" : ""}`),
-
-    // 微信扫码登录（注册）：code+state 换会话 token（state 一次性消费）
-    wechatLogin: (code: string, state: string) =>
-        request<TokenResponse>("/auth/wechat/login", {
-            method: "POST",
-            body: JSON.stringify({ code, state }),
-        }),
-
-    // 将微信账号绑定到当前登录用户（设置页预留，当前未接线）
-    wechatBind: (code: string, state: string) =>
-        request<{ message: string }>("/auth/wechat/bind", {
-            method: "POST",
-            headers: requireAuthHeaders(),
-            body: JSON.stringify({ code, state }),
-        }),
-
-    /** @deprecated Use getMe with Bearer token */
-    getSession: (sessionId: string) =>
-        request<{ valid: boolean; user_info: UserInfo }>(`/auth/session/${sessionId}`),
-
     // Get current user via Bearer token
     getMe: (token: string) =>
         request<UserInfo>("/auth/me", {
@@ -237,8 +154,4 @@ export const authApi = {
             method: "DELETE",
             headers: { Authorization: `Bearer ${token}` },
         }),
-
-    /** @deprecated Use logoutCurrent / logoutAll with Bearer token */
-    logout: (sessionId: string) =>
-        request(`/auth/session/${sessionId}`, { method: "DELETE" }),
 };

@@ -54,7 +54,7 @@ class EnvSummaryRunnerTest {
     @Test
     void nullSectionsDoNotBreakSummary() {
         var runner = new EnvSummaryRunner(
-                new PayProperties(null, null, null, null, null, null, null, null, null, null, null),
+                new PayProperties(null, null, null, null, null, null, null, null, null, null),
                 new MockEnvironment());
         assertThatCode(() -> runner.run(null)).doesNotThrowAnyException();
     }
@@ -149,7 +149,7 @@ class EnvSummaryRunnerTest {
     @Test
     void dockerProfileWithoutInternalKeyRefusesToStart() {
         PayProperties props = TestPayProperties.builder()
-                .internal(new PayProperties.Internal("executor-token", ""))
+                .internal(new PayProperties.Internal(""))
                 .build();
         var runner = new EnvSummaryRunner(props, dockerEnv("true"));
         assertThatThrownBy(() -> runner.run(null))
@@ -158,21 +158,10 @@ class EnvSummaryRunnerTest {
     }
 
     @Test
-    void dockerProfileWithoutExecutorTokenRefusesToStart() {
-        PayProperties props = TestPayProperties.builder()
-                .internal(new PayProperties.Internal("", "internal-key"))
-                .build();
-        var runner = new EnvSummaryRunner(props, dockerEnv("true"));
-        assertThatThrownBy(() -> runner.run(null))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("executor-token");
-    }
-
-    @Test
     void dockerProfileWithRequiredSecretsPasses() {
         // 证书路径未配置时只警告（交 Spring 处理），这里只验证 docker 必填项齐全即可启动
         PayProperties props = TestPayProperties.builder()
-                .internal(new PayProperties.Internal("executor-token", "internal-key"))
+                .internal(new PayProperties.Internal("internal-key"))
                 .build();
         var runner = new EnvSummaryRunner(props, dockerEnv("true"));
         assertThatCode(() -> runner.run(null)).doesNotThrowAnyException();

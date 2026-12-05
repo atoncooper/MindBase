@@ -5,7 +5,7 @@
 
 MindBase 的能力围绕三条主线：
 
-1. **把收藏变成知识** —— B 站收藏 / 云盘文档 → ASR → 向量化 → 检索问答 → 知识图谱；
+1. **把资料变成可检索知识** —— 云盘文档解析、OCR、切块向量化、摘要与语义检索；
 2. **把知识用于产出** —— 笔记、题目、科研论文、思维导图与白板；
 3. **把产出管起来** —— 云盘、公开分享、审核、会员与配额、管理台。
 
@@ -21,7 +21,7 @@ MindBase 的能力围绕三条主线：
 - **子 agent**（经 `delegate_to_agent` 触达，花名册唯一来源 `app-ts/src/agent/manifest.ts`）：
   - `note`：把对话/给定内容整理成结构化 Markdown 笔记并入库；
   - `code`：写代码、解释与调试；沙箱可用时实际运行验证；
-  - `academic`：科研项目、文献检索/核验、论文稿件读写（见 §4）；
+  - `academic`：科研项目、文献检索/核验、论文稿件读写（见 §2）；
   - `quiz`：按主题/大纲出题与批改；
   - `board`：经 MCP 操作思维导图与白板。
 - **流式 SSE**：`route` / `reasoning` / `chunk` / `step` / `sources` / `plan` / `artifact` / `interact` / `usage` / `done` / `error`，前端由 `frontendv2/lib/chat-stream.ts` 解析。
@@ -31,7 +31,6 @@ MindBase 的能力围绕三条主线：
 - **模型选择**：输入栏「模型 ▾」读取 `app-ts/config/model.json` 提供的 11 个 2026 年发布模型（含 OpenAI GPT-6.1、Claude Sonnet 5.5、Gemini 4、DeepSeek V4.1 等；默认 GLM-5.3 Flash），选择后按轮次随聊天请求发送并记住在本机；服务端保留 `config.llm.model` 作为基础默认，所有模型仍只经 AI 网关 `AI_GATEWAY__API_KEY`。详见 [chat-models.md](chat-models.md)。
 - **思考与工具调用 UI**：思考过程与工具调用采用 AI 风格折叠组件（shadcn/Radix `Collapsible`，交互模式参考 Vercel AI Elements Reasoning/Tool）：流式 shimmer、耗时汇总、工具卡实时状态 / 参数 / 结果 / 来源分区，运行中的工具默认展开。
 - **生成中排队**：AI 生成过程中输入框仍可继续输入，Enter（或排队按钮）把消息加入 FIFO 队列（最多 5 条、可取消），当前轮 done / error / stop 后自动发送队首；切换会话或新建对话会清空队列。
-- **工具面**：`vector_search`、`kg_search`、`list_videos`、`get_video_summaries`、`run_code`、`run_skill_code`、`web_search`、`fetch_webpage`、`plan`、`save_memory`、`academic_*` 等（以工具注册表为准）；`kg_search` 仅在 Neo4j 可用时注册。
 - **会话能力**：历史列表、自动标题、token 预算触发的上下文压缩、会话总结、长期记忆召回、技能索引注入；新建对话是**草稿态**——发出第一条消息前不在服务端落库（点「开启新对话」只会清掉当前空会话），因此不会在侧栏堆出空对话。
 - **成本与公平**：会员档位加权排队（admission）；AI 用量按**标准 token** 三层窗口（滚动 5 小时 / 日 / 月）计量，贵模型按单价扣得更快，委派子 agent 的 token 计入本轮用量。详见 [ai-quota.md](ai-quota.md)。
 - **消费可见**：每轮回答底部显示「本次 N tokens」角标（tooltip 带输入/输出拆分），输入栏常驻「今日 / 本月 token 消耗」与用量统计入口，账户「今日用量」卡片与 `/quota` 页展示真实消费趋势；额度门禁关闭（`quota.enabled=false`）只表示不限额，消费照常可见。
@@ -48,31 +47,7 @@ MindBase 的能力围绕三条主线：
 
 ---
 
-## 2. 收藏夹与知识构建
-
-**入口**：导航「收藏夹」（`/favorites`）
-
-- 扫码登录 B 站，同步收藏夹与视频列表；按分 P 查看元数据、ASR 正文与向量化状态。
-- **处理链路**：同步 → 音频下载 / 字幕抓取 → ASR 转写（正文存 Mongo `asr_documents`）→ 切块 + embedding → 写入 Milvus；ASR 与向量化解耦，可分别重跑。
-- **知识图谱构建面板**：一键从转写稿抽取实体与关系（幂等，内容未变自动跳过），展示实体/关系/证据/覆盖视频与构建进度；Neo4j 不可用时自动降级为不可用态，不影响其他功能。
-- 后台事件桥：`bili:page_ready` → 自动触发向量化。
-
-**服务边界**：获取域权威在 **app-user（bili 路由）**，AI 侧向量化与检索在 **app-ts**。
-
----
-
-## 3. 知识图谱与知识盲区
-
-**入口**：导航「更多 → 知识图谱」（`/graph`）、「更多 → 知识盲区」（`/blindspot`）
-
-- **图谱**：构建 = 已转写分 P → LLM 结构化抽取（每条关系必须携带原文引文）→ 引文校验防幻觉 → 写 Neo4j + 实体向量入 Milvus；查询 = 实体链接 → 子图多跳扩展 → 证据回捞（按用户收藏范围过滤）。
-- **可视化**：力导向图浏览实体/关系/证据。
-- **盲区图**：结合图谱与答题数据定位知识盲区，支持对盲区一键出题。
-- **唯一写者**：Neo4j 只由 **app-kg** 写入（app-ts 经 gRPC 调用）。
-
----
-
-## 4. 科研工作台与学术 Agent
+## 2. 科研工作台与学术 Agent
 
 **入口**：导航「科研」（`/research`）
 
@@ -92,7 +67,7 @@ MindBase 的能力围绕三条主线：
 
 ---
 
-## 5. 代码执行与沙箱控制层
+## 3. 代码执行与沙箱控制层
 
 **入口**：无独立页面 —— `code` / `academic` agent 的 `run_code` 工具；管理台「沙箱」页（`/sandbox`）。
 
@@ -118,7 +93,7 @@ MindBase 的能力围绕三条主线：
 
 ---
 
-## 6. 笔记
+## 4. 笔记
 
 **入口**：导航「笔记」（`/notes`）
 
@@ -131,17 +106,15 @@ MindBase 的能力围绕三条主线：
 
 ---
 
-## 7. 题目练习与定时出题
+## 5. 题目练习
 
-**入口**：导航「题目练习」（`/quiz`）、「定时出题」（`/task-quiz`）
+**入口**：导航「题目练习」（/quiz）
 
-- **出题**：按收藏夹 / 分 P / 会话总结 / 自定义大纲生成题目（LLM 结构化输出，含解析与来源）；提交批改、历史回看、错题本、训练数据导出（JSONL / CSV / SFT）、分享。
-- **定时出题**：用对话定义「到某时间出一道题」，系统按北京时间在合理时段内随机触发；到点生成题目并邮件发送（可抄送），限时答题，超时未答发送提醒。
-- **实现分工**：出题/批改 AI 在 **app-ts**；题目存储与分享在 **app-content（quiz 面）**；调度与邮件投递由独立仓库 [atoncooper/app-task](https://github.com/atoncooper/app-task) 承担。
+- **出题**：支持 AI 自由生成 / 错题强化 / 错题图片 / 自定义大纲四种题源（LLM 结构化输出，含解析与来源）；提交批改、历史回看、错题本、训练数据导出（JSONL / CSV / SFT）、分享。
 
 ---
 
-## 8. 思维导图 / 白板
+## 6. 思维导图 / 白板
 
 **入口**：导航「思维导图」（`/mindmap`）
 
@@ -154,7 +127,7 @@ MindBase 的能力围绕三条主线：
 
 ---
 
-## 9. 云盘
+## 7. 云盘
 
 **入口**：导航「云盘」（`/cloud-drive`）
 
@@ -170,18 +143,18 @@ MindBase 的能力围绕三条主线：
 
 ---
 
-## 10. 公开分享与审核
+## 8. 公开分享与审核
 
 - **分享面**：笔记、云盘文件/文件夹、测验套题均可生成公开链接（域名策略、设备证明、提取码、有效期）。
 - **审核后置**：分享创建后进入待审核列表，管理员可放行 / 封杀 / 解封（封杀原因必填并审计）；`banned` 与已撤销同等公开 404，引用面同步失效。
 - **受控预览**：用户在分享时单独确认「管理员可依法查看分享内容用于审核」；管理员仅可内联预览分享内文件（短时效 URL、无下载），每次查看落审计。
-- **管理台**：分享审核 + 用户只读 + 审计日志（见 §14）。
+- **管理台**：分享审核 + 用户只读 + 审计日志（见 §12）。
 
 详见 [sharing.md](sharing.md) / [app-admin.md](app-admin.md)。
 
 ---
 
-## 11. 技能
+## 9. 技能
 
 **入口**：导航「更多 → 技能商店」（`/skills`）
 
@@ -190,7 +163,7 @@ MindBase 的能力围绕三条主线：
 
 ---
 
-## 12. 会员与支付
+## 10. 会员与支付
 
 **入口**：导航「更多 → 会员中心」（`/membership`）
 
@@ -202,18 +175,18 @@ MindBase 的能力围绕三条主线：
 
 ---
 
-## 13. 桌面端
+## 11. 桌面端
 
 **位置**：独立仓库 [atoncooper/mind-base-desktop](https://github.com/atoncooper/mind-base-desktop)（Tauri 2 + React 19，Windows / macOS / Linux）
 
 - 与 Web 后端**无运行时依赖**，数据全部在本机 SQLite。
-- 能力：聊天 agent（结构化交互、产物卡片、后台任务、联网搜索）、B 站知识库与混合检索、思维导图/白板、Quiz、笔记、简历/幻灯片 agent、科研工作台与学术 agent + 记忆架构。
+- 能力：聊天 agent（结构化交互、产物卡片、后台任务、联网搜索）、云盘文档知识库与混合检索、思维导图/白板、Quiz、笔记、简历/幻灯片 agent、科研工作台与学术 agent + 记忆架构。
 
 详见该仓库的 README 与 `docs/`（本仓不再维护桌面端源码与文档）。
 
 ---
 
-## 14. 管理台
+## 12. 管理台
 
 **入口**：本地回环 `http://127.0.0.1:3001`（Compose `app-admin`）；默认账号 `admin`，首登强制改密。
 
@@ -230,11 +203,11 @@ MindBase 的能力围绕三条主线：
 
 ---
 
-## 15. 平台横切能力
+## 13. 平台横切能力
 
-- **统一入口与鉴权**：nginx（TLS + 静态页 + 缓存）→ APISIX（forward-auth / key-auth / 路由 / 限流）；下游服务信任网关注入的 `X-Uid` / `X-Roles`，不自验会话（见 [api.md](api.md)）。
-- **AI 出网**：LLM / Embedding / Rerank / ASR 统一经 **Higress AI 网关**，供应商密钥只在网关侧，用户无需配置任何 Key；网关侧计量回流到平台账单。
-- **配额与计费**：app-ts 的 `QuotaService` 覆盖 chat、图片、出题、批改、OCR、KG 构建、向量化、板子、定时出题等 kind 的档位限额；沙箱配额在 app-sandbox。
+- **统一入口与鉴权**：OpenResty（TLS + 静态页 + 缓存）→ APISIX（forward-auth / key-auth / 路由 / 限流）；下游服务信任网关注入的 `X-Uid` / `X-Roles`，不自验会话（见 [api.md](api.md)）。
+- **AI 出网**：LLM / Embedding / Rerank 统一经 **Higress AI 网关**，供应商密钥只在网关侧，用户无需配置任何 Key；网关侧计量回流到平台账单。
+- **配额与计费**：app-ts 的 `QuotaService` 覆盖 chat、图片、出题、批改、OCR、云盘文档向量化、板子等 kind 的档位限额；沙箱配额在 app-sandbox。
 - **可观测**：各服务 `/health`（部分含 `/ready`、`/metrics`）；app-sandbox、app-admin 等提供 Prometheus 指标；SSE 流带 `usage` 帧。
 - **数据归属**：每个域只有唯一写者，明细见 [architecture.md](architecture.md)「数据归属」。
 - **配置体系**：各服务独立 YAML + 项目根 `.env`（只放密钥/连接串），见 [configuration.md](configuration.md)。

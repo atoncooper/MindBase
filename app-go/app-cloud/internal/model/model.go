@@ -1,5 +1,5 @@
 // Package model mirrors the cloud tables owned by app-cloud in the shared
-// bilirag MySQL database. Column names/types MUST match the existing schema
+// mind_base MySQL database. Column names/types MUST match the existing schema
 // (db/system.sql + app/models.py) exactly — the tables already hold live
 // data and the Python backend keeps READ access (notes/workspace/RAG).
 package model

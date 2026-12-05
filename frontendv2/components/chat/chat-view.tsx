@@ -20,7 +20,6 @@ import { ChatHistoryRail, type ChatHistoryItem } from "./chat-history-rail";
 import { QueuedMessages, type QueuedMessage } from "./queued-messages";
 import { ChatEmpty } from "./chat-empty";
 import { SummaryModal } from "./summary-modal";
-import { QuizFromSummaryDialog } from "./quiz-from-summary-dialog";
 import { academicApi, chatApi, codingPlanApi, type AcademicProjectSummary, type ChatModel, type ChatSession, type ChatMessage as ApiChatMessage, type CodingPlan, type SessionDocument } from "@/lib/api";
 import { STAGE_LABELS } from "@/components/research/research-ui";
 
@@ -113,7 +112,6 @@ function toUIMessage(m: ApiChatMessage): ChatMessageData {
       ? m.sources.map((s) => ({
           title: s.title,
           url: s.url,
-          bvid: s.bvid,
           uploadUuid: s.uploadUuid ?? s.upload_uuid,
         }))
       : undefined,
@@ -356,7 +354,6 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
   const [isLoadingSessions, setIsLoadingSessions] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
-  const [quizDialogOpen, setQuizDialogOpen] = useState(false);
   const [selectedSkills, setSelectedSkills] = useState<SelectedSkill[]>([]);
   // 推理强度：连续 0–100（旧版 min/mid/high/max 会在读取时迁移）。
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(REASONING_EFFORT_DEFAULT);
@@ -2002,7 +1999,6 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
                 onStop={handleStop}
                 selectedSkills={selectedSkills}
                 onToggleSkill={handleToggleSkill}
-                onOpenQuizWizard={() => setQuizDialogOpen(true)}
                 onAttachDocuments={handleAttachDocuments}
                 sessionFiles={sessionFiles}
                 onDeleteSessionFile={handleDeleteSessionFile}
@@ -2050,11 +2046,6 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         chatSessionId={activeSessionId}
       />
 
-      <QuizFromSummaryDialog
-        open={quizDialogOpen}
-        onClose={() => setQuizDialogOpen(false)}
-        chatSessionId={activeSessionId}
-      />
     </div>
   );
 }

@@ -6,31 +6,6 @@
 -- the same pattern mysqldump uses. Re-enabled at end of file.
 SET FOREIGN_KEY_CHECKS=0;
 
-create table async_tasks
-(
-    id           int auto_increment
-        primary key,
-    task_id      varchar(64) not null,
-    task_type    varchar(20) not null,
-    target       json        not null,
-    status       varchar(20) null,
-    progress     int         null,
-    steps        json        null,
-    result       json        null,
-    error        text        null,
-    created_at   datetime    null,
-    updated_at   datetime    null,
-    completed_at datetime    null,
-    uid          bigint      null,
-    constraint ix_async_tasks_task_id
-        unique (task_id),
-    -- bili/asr live-task lookup (task_type + status, newest first) and the
-    -- per-user build guard (uid + task_type + status, newest first).
-    index ix_async_tasks_type_status_id (task_type, status, id),
-    index ix_async_tasks_uid_type_status_id (uid, task_type, status, id),
-    index ix_async_tasks_completed_at (completed_at)
-);
-
 create table chat_sessions
 (
     id              int auto_increment
@@ -44,30 +19,6 @@ create table chat_sessions
     uid             bigint       not null,
     constraint ix_chat_sessions_chat_session_id
         unique (chat_session_id)
-);
-
-create table collection
-(
-    id         int auto_increment
-        primary key,
-    media_id   bigint       not null,
-    bvid       varchar(20)  not null,
-    cid        bigint       null,
-    title      varchar(500) not null,
-    cover      varchar(500) null,
-    duration   int          null,
-    owner_name varchar(100) null,
-    owner_mid  bigint       null,
-    description text        null,
-    created_at datetime     null,
-    updated_at datetime     null,
-    -- paginated folder listing: WHERE media_id = ? ORDER BY created_at DESC, id DESC
-    -- (covers the old single-column media_id index as its leftmost prefix).
-    index ix_collection_media_created (media_id, created_at, id),
-    -- bvid reference counting / removals.
-    index ix_collection_bvid (bvid),
-    constraint uq_collection_media_bvid
-        unique (media_id, bvid)
 );
 
 create table credential_usage
@@ -90,32 +41,8 @@ create table credential_usage
     constraint credential_usage_ibfk_1
         foreign key (uid) references users (uid)
 );
-
 create index ix_credential_usage_uid
     on credential_usage (uid);
-
-create table favorite_folders
-(
-    id           int auto_increment
-        primary key,
-    session_id   varchar(64)          null,
-    media_id     bigint               not null,
-    fid          bigint               null,
-    title        varchar(200)         not null,
-    media_count  int                  null,
-    is_selected  tinyint(1)           null,
-    last_sync_at datetime             null,
-    created_at   datetime             null,
-    updated_at   datetime             null,
-    uid          bigint               null,
-    is_default   tinyint(1) default 0 null,
-    deleted_at   timestamp            null,
-    constraint uq_fav_folder_uid_media
-        unique (uid, media_id)
-);
-
-create index ix_favorite_folders_session_id
-    on favorite_folders (session_id);
 
 create table quiz_answers
 (
@@ -137,10 +64,8 @@ create table quiz_answers
     submitted_at            datetime    null,
     graded_at               datetime    null
 );
-
 create index ix_quiz_answers_question_uuid
     on quiz_answers (question_uuid);
-
 create index ix_quiz_answers_submission_uuid
     on quiz_answers (submission_uuid);
 
@@ -158,7 +83,6 @@ create table quiz_sets
     source_type       varchar(20)  null,
     source_pages      json         null,
     chat_session_id   varchar(64)  null,
-    bvid_count        int          null,
     status            varchar(20)  null,
     error_message     text         null,
     total_score       int          null,
@@ -176,7 +100,6 @@ create table quiz_sets
     constraint uq_quiz_sets_share_token
         unique (share_token)
 );
-
 create index ix_quiz_sets_chat_session_id
     on quiz_sets (chat_session_id);
 
@@ -206,7 +129,6 @@ create table quiz_submissions
     constraint ix_quiz_submissions_submission_uuid
         unique (submission_uuid)
 );
-
 create index ix_quiz_submissions_quiz_uuid
     on quiz_submissions (quiz_uuid);
 
@@ -261,10 +183,8 @@ create table rbac_user_role
     constraint uq_rbac_user_role_uid_role
         unique (uid, role_id)
 );
-
 create index role_id
     on rbac_user_role (role_id);
-
 create index uid
     on rbac_user_role (uid);
 
@@ -289,7 +209,6 @@ create table user_device
     constraint user_device_ibfk_1
         foreign key (uid) references users (uid)
 );
-
 create index idx_user_device_uid
     on user_device (uid);
 
@@ -315,7 +234,6 @@ create table user_oauth
     constraint user_oauth_ibfk_1
         foreign key (uid) references users (uid)
 );
-
 create index uid
     on user_oauth (uid);
 
@@ -357,7 +275,6 @@ create table user_tokens
     constraint user_tokens_ibfk_1
         foreign key (uid) references users (uid)
 );
-
 create index uid
     on user_tokens (uid);
 
@@ -382,7 +299,6 @@ create table verification_codes
     constraint verification_codes_ibfk_1
         foreign key (uid) references users (uid)
 );
-
 create index idx_vc_uid
     on verification_codes (uid);
 
@@ -398,89 +314,14 @@ create table login_attempts
     failure_reason varchar(100) null,
     created_at     datetime     not null
 );
-
 create index idx_la_ip_created
     on login_attempts (ip, created_at);
-
 create index idx_la_email_created
     on login_attempts (email, created_at);
-
 create index idx_la_uid_created
     on login_attempts (uid, created_at);
-
 create index ix_la_created_at
     on login_attempts (created_at);
-
-create table video
-(
-    id                 int auto_increment
-        primary key,
-    bvid               varchar(20)  not null,
-    cid                bigint       not null,
-    page_index         int          not null,
-    page_title         varchar(500) null,
-    content_source     varchar(20)  null,
-    is_processed       tinyint(1)   null,
-    version            int          null,
-    is_vectorized      varchar(20)  null,
-    vectorized_at      datetime     null,
-    vector_chunk_count int          null,
-    vector_error       text         null,
-    created_at         datetime     null,
-    updated_at         datetime     null,
-    constraint uq_video_bvid_cid
-        unique (bvid, cid),
-    constraint uq_video_bvid_index
-        unique (bvid, page_index)
-);
-
-create table arc_meta
-(
-    id           int auto_increment
-        primary key,
-    video_id     int         not null,
-    summary      text        null,
-    keywords     json        null,
-    topics       json        null,
-    difficulty   varchar(20) null,
-    word_count   int         null,
-    reading_time int         null,
-    language     varchar(10) null,
-    has_code     tinyint(1)  null,
-    has_math     tinyint(1)  null,
-    is_tutorial  tinyint(1)  null,
-    user_tags    json        null,
-    notes        text        null,
-    extracted_at datetime    null,
-    created_at   datetime    null,
-    updated_at   datetime    null,
-    constraint ix_arc_meta_video_id
-        unique (video_id),
-    constraint arc_meta_ibfk_1
-        foreign key (video_id) references video (id)
-            on delete cascade
-);
-
-create index ix_video_bvid
-    on video (bvid);
-
-create table video_versions
-(
-    id             int auto_increment
-        primary key,
-    bvid           varchar(20) not null,
-    cid            bigint      null,
-    page_index     int         not null,
-    version        int         not null,
-    content_source varchar(20) null,
-    is_latest      tinyint(1)  null,
-    created_at     datetime    null,
-    constraint uq_video_version
-        unique (bvid, cid, version)
-);
-
-create index ix_video_versions_bvid
-    on video_versions (bvid);
 
 create table cloud_folders
 (
@@ -499,10 +340,8 @@ create table cloud_folders
     constraint cloud_folders_ibfk_2
         foreign key (parent_id) references cloud_folders (id)
 );
-
 create index ix_cloud_folders_uid
     on cloud_folders (uid);
-
 create index ix_cloud_folders_uid_deleted
     on cloud_folders (uid, deleted_at);
 
@@ -542,16 +381,12 @@ create table cloud_files
     constraint cloud_files_ibfk_2
         foreign key (folder_id) references cloud_folders (id)
 );
-
 create index ix_cloud_files_uid
     on cloud_files (uid);
-
 create index ix_cloud_files_upload_uuid
     on cloud_files (upload_uuid);
-
 create index ix_cloud_files_uid_deleted_folder_created
     on cloud_files (uid, deleted_at, folder_id, created_at, id);
-
 create index ix_cloud_files_uid_deleted
     on cloud_files (uid, deleted_at);
 
@@ -573,7 +408,6 @@ create table cloud_upload_chunks
     constraint uq_cloud_chunks
         unique (upload_uuid, chunk_index)
 );
-
 create index ix_cloud_upload_chunks_upload_uuid
     on cloud_upload_chunks (upload_uuid);
 
@@ -595,7 +429,6 @@ create table cloud_upload_sessions
     constraint cloud_upload_sessions_ibfk_1
         foreign key (uid) references users (uid)
 );
-
 create index ix_cloud_upload_sessions_uid
     on cloud_upload_sessions (uid);
 
@@ -617,10 +450,8 @@ create table workspaces
     constraint workspaces_ibfk_1
         foreign key (uid) references users (uid)
 );
-
 create index ix_workspaces_uid
     on workspaces (uid);
-
 create index ix_workspaces_active
     on workspaces (uid, deleted_at);
 
@@ -643,16 +474,12 @@ create table workspace_bindings
     constraint workspace_bindings_ibfk_3
         foreign key (folder_id) references cloud_folders (id)
 );
-
 create index ix_wb_workspace
     on workspace_bindings (workspace_id);
-
 create index ix_wb_uid
     on workspace_bindings (uid);
-
 create index ix_wb_folder
     on workspace_bindings (folder_id);
-
 create index ix_wb_upload_uuid
     on workspace_bindings (upload_uuid);
 
@@ -680,13 +507,10 @@ create table notes
     constraint notes_ibfk_1
         foreign key (uid) references users (uid)
 );
-
 create index ix_notes_uid
     on notes (uid);
-
 create index ix_notes_target_id
     on notes (target_id);
-
 create index ix_notes_uid_target
     on notes (uid, target_type, target_id);
 
@@ -702,7 +526,6 @@ create table note_anchors
     constraint note_anchors_ibfk_1
         foreign key (note_id) references notes (id) on delete cascade
 );
-
 create index ix_note_anchors_note_id
     on note_anchors (note_id);
 
@@ -724,45 +547,8 @@ create table note_shares
     constraint note_shares_ibfk_2
         foreign key (created_by_uid) references users (uid)
 );
-
 create index ix_note_shares_note_uuid
     on note_shares (note_uuid);
-
--- task-quiz（定时出题任务，app-task 执行器使用；表由主 app 管理）
--- ==================== 定时出题业务（主 app executor 侧） ====================
-create table quiz_task
-(
-    id                 int auto_increment primary key,
-    task_id             varchar(64)  not null,
-    uid                bigint       not null,
-    prompt             varchar(500) not null,
-    difficulty         varchar(20)  default 'medium' not null,
-    question_count     int          default 1 not null,
-    user_email         varchar(255) not null,
-    cc_emails          json         null,
-    incomplete_message text         null,
-    deadline           datetime     null,
-    status             varchar(20)  default 'generating' not null,
-    overdue_emailed    tinyint(1)   default 0 not null,
-    created_at         datetime     null,
-    updated_at         datetime     null,
-    constraint uq_quiz_task_task unique (task_id)
-);
-create index ix_quiz_task_uid on quiz_task (uid);
-create index ix_quiz_task_status_deadline on quiz_task (status, deadline);
-
-create table quiz_task_answer
-(
-    id             int auto_increment primary key,
-    task_id         varchar(64) not null,
-    uid            bigint      not null,
-    question_index int         default 0 not null,
-    answer         text        not null,
-    is_correct     tinyint(1)  not null,
-    submitted_at   datetime    null,
-    constraint uq_quiz_task_answer_task_q unique (task_id, question_index)
-);
-create index ix_quiz_task_answer_task_id on quiz_task_answer (task_id);
 
 create table user_password_history
 (
@@ -774,7 +560,6 @@ create table user_password_history
     constraint user_password_history_ibfk_1
         foreign key (uid) references users (uid)
 );
-
 create index idx_uph_uid_created
     on user_password_history (uid, created_at);
 
@@ -789,7 +574,6 @@ create table user_security_events
     constraint user_security_events_ibfk_1
         foreign key (uid) references users (uid)
 );
-
 create index idx_use_uid_created
     on user_security_events (uid, created_at);
 

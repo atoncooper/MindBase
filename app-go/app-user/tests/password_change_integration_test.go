@@ -58,7 +58,7 @@ func TestPasswordChangeIntegration(t *testing.T) {
 	}()
 
 	svc := authservice.NewAuthService(db, &config.AuthConfig{}, nil, nil, nil,
-		authservice.NewRBACService(db), nil, nil)
+		authservice.NewRBACService(db), nil)
 
 	if err := svc.ChangePassword(uid, "OldPass123", "NewPass456"); err != nil {
 		t.Fatalf("change password: %v", err)

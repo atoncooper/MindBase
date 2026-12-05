@@ -23,7 +23,7 @@ npm run dev   # http://localhost:3000
 NEXT_PUBLIC_APISIX_HOST=apisix:9080 npm run dev
 ```
 
-> `/tasks`、`/task-quiz`、`/notes` 既是页面路由又是后端 API 路径，靠 `beforeFiles` + `X-Requested-With` 头区分 API fetch 与页面导航，避免 fetch 命中页面返回 HTML。
+> `/notes`、`/quiz` 既是页面路由又是后端 API 路径，靠 `beforeFiles` + `X-Requested-With` 头区分 API fetch 与页面导航，避免 fetch 命中页面返回 HTML。
 
 ## Docker 部署
 
@@ -57,7 +57,7 @@ docker build -t mind-base-frontendv2 \
 | 路径 | 说明 |
 |------|------|
 | `app/` | App Router 页面与布局（首页、设置、账户、用量、笔记、任务等） |
-| `components/` | React 组件：`chat/` `account/` `settings/` `billing/` `notes/` `cloud-drive/` `quiz/` `task-quiz/` `skills/` |
+| `components/` | React 组件：`chat/` `account/` `settings/` `billing/` `notes/` `cloud-drive/` `quiz/` `research/` `skills/` |
 | `lib/api/` | **唯一** API 调用入口（组件内禁止直接 `fetch`） |
 | `lib/chat-stream.ts` | SSE 流式响应解析 |
 | `app/globals.css` | Tailwind v4 主题 tokens + `.md-body` 排版样式 |

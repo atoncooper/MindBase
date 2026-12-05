@@ -20,12 +20,9 @@ export type QuotaKind =
   | "chat_images"
   | "generate"
   | "grade"
-  | "kg_build"
-  | "vectorize"
   | "ocr"
   | "board"
   | "coding_plan"
-  | "task_quiz_active"
   | "academic_analysis"
   | "academic_validation"
   | "academic_export"
@@ -366,8 +363,6 @@ const TRACKED_KINDS: QuotaKind[] = [
   "chat_images",
   "generate",
   "grade",
-  "kg_build",
-  "vectorize",
   "ocr",
   "board",
   "academic_analysis",

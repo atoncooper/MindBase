@@ -7,9 +7,8 @@
 # 自动就位，满足 local-path PVC「先钉节点再调度」的绑定顺序（README §7）。
 #
 # 分配现状（换节点/调整时改对应 patch 的 hostname）：
-#   database1 (ip-172-31-38-145): mysql / app-task-mysql / app-pay-mysql / mongo /
-#                                 redis / etcd / minio / milvus  （8 个 StatefulSet）
-#   database2 (ip-172-31-41-149): neo4j
+#   database1 (ip-172-31-38-145): mysql / app-pay-mysql / mongo /
+#                                 redis / etcd / minio / milvus  （7 个 StatefulSet）
 #
 # ⚠️ local-path PV 绑定在「首次调度到的节点」：改某服务的 hostname = 搬家，必须按
 #    README §7 的搬节点流程删 PVC 重建，否则 pod 永远 Pending（卷挂不上）。
@@ -19,11 +18,9 @@ apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 patches:
   - path: patches/database1-mysql.yaml
-  - path: patches/database1-app-task-mysql.yaml
   - path: patches/database1-app-pay-mysql.yaml
   - path: patches/database1-mongo.yaml
   - path: patches/database1-redis.yaml
   - path: patches/database1-etcd.yaml
   - path: patches/database1-minio.yaml
   - path: patches/database1-milvus.yaml
-  - path: patches/database2-neo4j.yaml

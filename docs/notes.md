@@ -44,8 +44,8 @@ services/notes/service.py     业务编排：并发控制、修订快照策略�
 | `uuid` | varchar(36) | 对外唯一标识 |
 | `uid` | bigint | 所属用户（FK users.uid） |
 | `title` | varchar(500) | 默认"无标题" |
-| `target_type` | varchar(20) | `video` / `cloud_file` |
-| `target_id` | varchar(100) | video→`bvid:cid`；cloud_file→cloud_files.id |
+| target_type | varchar(20) | cloud_file（笔记锚定云盘文档） |
+| target_id | varchar(100) | cloud_file→cloud_files.id |
 | `content_doc_id` | varchar(64) | MongoDB `_id`（字符串形式） |
 | `content_length` | int | 正文长度 |
 | `content_hash` | varchar(64) | 正文 SHA-256，脏检查用 |

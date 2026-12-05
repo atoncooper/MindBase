@@ -6,10 +6,7 @@ import { createGatewayModel } from "../llm/provider.js";
 import { aiTelemetry } from "../llm/tracing.js";
 import { createLogger } from "../logger.js";
 import type { PromptRegistry } from "../agent/prompts/loader.js";
-import type { SessionSummaryService } from "./session-summary.js";
 import type { AgentQuestionPayload, AppQuizClient, WrongAnswerEntry } from "../clients/app-quiz-client.js";
-import type { RAGService } from "../rag/service.js";
-import type { Document } from "../rag/types.js";
 import { parseDocument } from "../doc-parser/index.js";
 import type { OcrClient } from "../doc-parser/ocr.js";
 import type { ModelCapabilityRegistry } from "../llm/model-capabilities.js";
@@ -21,25 +18,20 @@ import { MemoryQuizResumeStore } from "../repository/memory/quiz-resume.js";
 const log = createLogger("QUIZ_GEN");
 
 /**
- * Quiz generation from a chat session summary — port of
- * app/services/quiz_from_summary.py + the generation core of
- * app/agent/quiz/graph.py (batch prompts, answer-tracing validation,
- * downgrade-free lean path). Question CONTENT is persisted through app-quiz's
- * internal API (app-ts owns the AI orchestration only).
+ * Quiz AI generation (self-contained): image/file mimic + wrong-answer variants +
+ * free/AI topic generation + exam-blueprint standard generation. Material comes from
+ * uploaded files or the model itself (the Bilibili/folder source mode was removed with
+ * the Bilibili domain). Question CONTENT is persisted through app-quiz's internal API
+ * (app-ts owns the AI orchestration only).
  */
 
 export interface Chunk {
   title: string;
   content: string;
-  /** provenance (folder / pages modes); the summary mode has none */
-  bvid?: string;
-  pageIndex?: number;
-  pageTitle?: string;
 }
 
 export type QuizQuestionDict = Record<string, unknown>;
 
-export const MIN_SUMMARY_CHARS = 200;
 const CHUNK_TARGET_CHARS = 600;
 const CHUNK_MAX_CHARS = 3000;
 const MAX_BATCH_COUNT = 20;
@@ -266,9 +258,7 @@ export function normalizeQuestion(q: QuizQuestionDict, chunks: Chunk[]): QuizQue
   const chunk = chunks[chunkIdx];
   return {
     ...out,
-    bvid: chunk?.bvid ?? "",
-    page_index: chunk?.pageIndex,
-    page_title: chunk?.pageTitle ?? chunk?.title ?? "",
+    page_title: chunk?.title ?? "",
     source_segment: chunk ? chunk.content.slice(0, 500) : "",
     question_uuid: randomUUID(),
   };
@@ -288,8 +278,6 @@ export function toQuestionPayload(q: QuizQuestionDict): AgentQuestionPayload {
     explanation: String(q["explanation"] ?? ""),
     keywords: Array.isArray(q["keywords"]) ? (q["keywords"] as unknown[]).map((k) => String(k)) : undefined,
     // 来源溯源 + 富字段(错题本/导出/判分依赖这些元数据)
-    ...(q["bvid"] ? { bvid: String(q["bvid"]) } : {}),
-    ...(Number.isInteger(q["page_index"]) ? { page_index: q["page_index"] as number } : {}),
     ...(q["page_title"] ? { page_title: String(q["page_title"]) } : {}),
     ...(q["source_segment"] ? { source_segment: String(q["source_segment"]) } : {}),
     ...(q["answer_template"] ? { answer_template: String(q["answer_template"]) } : {}),
@@ -1003,22 +991,8 @@ export function renderExtractedProfile(records: ExtractedQuestionRecord[], mode:
   );
 }
 
-export interface FolderOrPageSource {
-  folderIds?: number[];
-  pages?: Array<{ bvid: string; cid?: number; page_index?: number; page_title?: string }>;
-  questionCount: number;
-  difficulty: string;
-  title?: string;
-  personalization?: GenerationPersonalization;
-}
-
 export interface QuizGenerationDeps {
-  summaries: SessionSummaryService;
   appQuiz: AppQuizClient;
-  /** vector store for folder/pages source retrieval (absent = source mode disabled) */
-  rag?: RAGService;
-  /** folder_ids → bvids (app-kg ResolveScope); absent = folder mode unsupported */
-  resolveFolderScope?: (uid: string, folderIds: number[]) => Promise<string[]>;
   /** injectable for tests; default = gateway generateObject */
   generate?: QuizBatchGenerator;
   /** injectable for tests; default = gateway generateObject (上传材料结构化提取) */
@@ -1035,56 +1009,6 @@ export interface QuizGenerationDeps {
   quota?: QuotaService;
   /** 断点续跑计划快照（app-ts 自有域）；absent = 进程内 fallback（单测/降级） */
   resumeStore?: QuizResumeStore;
-}
-
-/** Diversified queries used to pull quiz material out of the vector store. */
-export const QUIZ_RETRIEVAL_QUERIES = [
-  "概念 定义 原理 什么是",
-  "方法 步骤 流程 怎么做",
-  "原因 为什么 机制 背景",
-  "特点 优势 区别 对比",
-  "应用 场景 案例 实例",
-];
-
-/** Folder-mode type distribution (Python quiz_generator.run_generation parity). */
-export function folderTypeDistribution(questionCount: number): Record<string, number> {
-  const dist: Record<string, number> = {
-    single_choice: Math.max(2, Math.floor(questionCount / 3)),
-    multi_choice: Math.max(1, Math.floor(questionCount / 4)),
-    short_answer: Math.max(1, Math.floor(questionCount / 4)),
-    essay: Math.max(1, Math.floor(questionCount / 5)),
-  };
-  const total = Object.values(dist).reduce((a, b) => a + b, 0);
-  if (total !== questionCount) dist.single_choice += questionCount - total;
-  return dist;
-}
-
-/** Dedupe + page-filter raw retrieval hits into quiz chunks. */
-export function collectChunks(
-  docs: Document[],
-  seen: Set<string>,
-  target: number,
-  pageLookup?: Map<string, string>,
-  out: Chunk[] = [],
-): Chunk[] {
-  for (const doc of docs) {
-    if (out.length >= target) return out;
-    const bvid = String(doc.metadata.bvid ?? "");
-    const pageIndex = Number(doc.metadata.pageIndex ?? 0);
-    const chunkIndex = doc.metadata.chunkIndex;
-    const chunkId = doc.metadata.chunkId || bvid + ":" + (chunkIndex ?? 0);
-    if (seen.has(chunkId) || doc.text.length < 100) continue;
-    if (pageLookup && !pageLookup.has(bvid + ":" + pageIndex)) continue;
-    seen.add(chunkId);
-    out.push({
-      bvid,
-      pageIndex,
-      pageTitle: pageLookup?.get(bvid + ":" + pageIndex) ?? doc.metadata.pageTitle ?? "",
-      title: doc.metadata.title ?? "",
-      content: doc.text.slice(0, 3000),
-    });
-  }
-  return out;
 }
 
 export class QuizGenerationService {
@@ -1130,88 +1054,6 @@ export class QuizGenerationService {
     return buildPersonalizationSection({ styleSection, skillsSection, instructions: p.instructions });
   }
 
-  /** Validate + create the generating row; generation runs in the background. */
-  async startFromSummary(uid: string, chatSessionId: string, questionCount: number, difficulty: string, personalization?: GenerationPersonalization): Promise<{ quiz_uuid: string; status: string }> {
-    if (!Number.isInteger(questionCount) || questionCount < 1 || questionCount > 5) {
-      throw new Error("question_count 须在 1-5 之间");
-    }
-    const diff = ALLOWED_DIFFICULTIES.includes(difficulty) ? difficulty : "medium";
-    const session = await this.deps.summaries.ensureSession(uid, chatSessionId, "会话暂无消息，无法出题");
-    const title = this.defaultTitle(session.title);
-    const distribution = defaultTypeDistribution(questionCount);
-
-    const created = await this.deps.appQuiz.createSet(uid, {
-      title,
-      difficulty: diff,
-      questionCount,
-      typeDistribution: distribution,
-      folderIds: [],
-      sourceType: "session_summary",
-      chatSessionId,
-      status: "generating",
-      totalScore: 100,
-      passingScore: 60,
-    });
-
-    void this.runGeneration(uid, chatSessionId, created.quiz_uuid, questionCount, diff, personalization);
-    return { quiz_uuid: created.quiz_uuid, status: "generating" };
-  }
-
-  /**
-   * Validate + create the generating row for a folder / explicit-pages source;
-   * retrieval + generation run in the background (frontend polls /quiz/{uuid}).
-   */
-  async startFromSource(uid: string, source: FolderOrPageSource): Promise<{ quiz_uuid: string; status: string }> {
-    if (!this.deps.rag) throw new QuizGenerationError("知识库检索未启用", 503);
-    const folderIds = source.folderIds ?? [];
-    const pages = source.pages ?? [];
-    if (folderIds.length === 0 && pages.length === 0) {
-      throw new QuizGenerationError("请提供 folder_ids 或 pages", 400);
-    }
-    if (!Number.isInteger(source.questionCount) || source.questionCount < 1 || source.questionCount > 50) {
-      throw new QuizGenerationError("question_count 须在 1-50 之间", 400);
-    }
-    const difficulty = ALLOWED_DIFFICULTIES.includes(source.difficulty) ? source.difficulty : "medium";
-    const isPages = pages.length > 0;
-
-    // Preflight: enough retrievable chunks before creating a row (immediate 400
-    // instead of a 30s poll that ends in "failed").
-    const preflight = await this.retrieveSourceChunks(uid, folderIds, pages, source.questionCount);
-    if (preflight.length === 0) {
-      throw new QuizGenerationError(
-        isPages ? "未检索到可用知识片段，请先向量化所选分P" : "收藏夹内没有已向量化的视频，请先同步并构建知识库",
-        400,
-      );
-    }
-
-    // Quota, two-phase: peek before creating the row, consume after it exists.
-    await this.enforceQuizQuota(uid, "generate");
-    const distribution = folderTypeDistribution(source.questionCount);
-    const created = await this.deps.appQuiz.createSet(uid, {
-      title: (source.title && source.title.trim()) || this.folderTitle(),
-      difficulty,
-      questionCount: source.questionCount,
-      typeDistribution: distribution,
-      folderIds: isPages ? [] : folderIds,
-      sourceType: isPages ? "pages" : "folder",
-      sourcePages: isPages
-        ? pages.map((p) => ({
-            bvid: p.bvid,
-            cid: p.cid,
-            page_index: p.page_index ?? 0,
-            page_title: p.page_title,
-          }))
-        : undefined,
-      status: "generating",
-      totalScore: 100,
-      passingScore: 60,
-    });
-    await this.consumeQuizQuota(uid, "generate");
-
-    void this.runSourceGeneration(uid, created.quiz_uuid, folderIds, pages, source.questionCount, difficulty, distribution, source.personalization);
-    return { quiz_uuid: created.quiz_uuid, status: "generating" };
-  }
-
   /**
    * 出题配额两阶段的前半：peek 在建行前快速失败（429）。计数沿用 app-quiz
    * 的 Redis 日键（跨栈共享同一计数），限额按会员档位区分（config
@@ -1243,106 +1085,6 @@ export class QuizGenerationService {
       return;
     }
     await quota.consumeKind(uid, kind);
-  }
-
-  private folderTitle(): string {
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return "练习 " + pad(now.getUTCMonth() + 1) + "-" + pad(now.getUTCDate()) + " " + pad(now.getUTCHours()) + ":" + pad(now.getUTCMinutes());
-  }
-
-  private async runSourceGeneration(
-    uid: string,
-    quizUuid: string,
-    folderIds: number[],
-    pages: NonNullable<FolderOrPageSource["pages"]>,
-    questionCount: number,
-    difficulty: string,
-    distribution: Record<string, number>,
-    personalization?: GenerationPersonalization,
-  ): Promise<void> {
-    try {
-      const chunks = await this.retrieveSourceChunks(uid, folderIds, pages, questionCount);
-      const minChunks = Math.max(1, Math.floor(questionCount / 5));
-      if (chunks.length < minChunks) {
-        throw new Error("可用知识片段不足: " + chunks.length + " < " + minChunks);
-      }
-      this.pushProgress(uid, quizUuid, {
-        stage: "retrieve",
-        detail: pages.length > 0 ? `已检索所选分P：${chunks.length} 段` : `知识库检索完成：${chunks.length} 段`,
-      });
-      await this.generateAndFinalize(uid, quizUuid, chunks, questionCount, difficulty, distribution, personalization);
-    } catch (err) {
-      await this.failGeneration(uid, quizUuid, err);
-    }
-  }
-
-  /** Milvus retrieval for folder/pages sources (diversified queries + dedupe). */
-  private async retrieveSourceChunks(
-    uid: string,
-    folderIds: number[],
-    pages: NonNullable<FolderOrPageSource["pages"]>,
-    questionCount: number,
-  ): Promise<Chunk[]> {
-    const rag = this.deps.rag;
-    if (!rag) return [];
-    const target = questionCount * 2;
-    let bvids: string[] = [];
-    let pageLookup: Map<string, string> | undefined;
-    if (pages.length > 0) {
-      bvids = [...new Set(pages.map((p) => p.bvid))];
-      pageLookup = new Map(pages.map((p) => [p.bvid + ":" + (p.page_index ?? 0), p.page_title ?? ""]));
-    } else {
-      bvids = this.deps.resolveFolderScope ? await this.deps.resolveFolderScope(uid, folderIds) : [];
-    }
-    if (bvids.length === 0) return [];
-
-    const seen = new Set<string>();
-    let chunks: Chunk[] = [];
-    for (const query of QUIZ_RETRIEVAL_QUERIES) {
-      let docs: Document[] = [];
-      try {
-        docs = await rag.search(query, 5, { bvids });
-      } catch (err) {
-        log.warn("[QUIZ_GEN] retrieval failed query=" + query + ": " + (err instanceof Error ? err.message : String(err)));
-        continue;
-      }
-      chunks = collectChunks(docs, seen, target, pageLookup, chunks);
-      if (chunks.length >= target) break;
-    }
-    return chunks;
-  }
-
-  /** Shared generate → validate → finalize tail (fail path marks the row failed). */
-  private async generateAndFinalize(
-    uid: string,
-    quizUuid: string,
-    chunks: Chunk[],
-    questionCount: number,
-    difficulty: string,
-    distribution: Record<string, number>,
-    personalization?: GenerationPersonalization,
-  ): Promise<void> {
-    try {
-      const generated = await this.generateQuestions({
-        chunks,
-        totalCount: questionCount,
-        typeDistribution: distribution,
-        difficulty,
-        uid,
-        personalization,
-        checkpoint: (accepted) => this.checkpointQuestions(uid, quizUuid, accepted),
-        progress: { uid, quizUuid },
-      });
-      const valid = generated.filter((q) => validateQuestion(q, chunks));
-      const normalized = valid.map((q) => normalizeQuestion(q, chunks));
-      const bvidCount = new Set(
-        normalized.map((q) => String(q["bvid"] ?? "")).filter((b) => b.length > 0),
-      ).size;
-      await this.finalizeGenerated(uid, quizUuid, normalized.map(toQuestionPayload), questionCount, "generated", bvidCount);
-    } catch (err) {
-      await this.failGeneration(uid, quizUuid, err);
-    }
   }
 
   private async failGeneration(uid: string, quizUuid: string, err: unknown): Promise<void> {
@@ -1392,7 +1134,6 @@ export class QuizGenerationService {
     payloads: AgentQuestionPayload[],
     questionCount: number,
     label: string,
-    bvidCount = 0,
   ): Promise<void> {
     if (payloads.length === 0) {
       await this.failGeneration(
@@ -1406,51 +1147,8 @@ export class QuizGenerationService {
     if (status === "partial") {
       log.warn("[QUIZ_GEN] below requested count: " + payloads.length + "/" + questionCount + " → partial (kept)");
     }
-    await this.deps.appQuiz.finalizeSet(uid, quizUuid, payloads, status, undefined, bvidCount);
+    await this.deps.appQuiz.finalizeSet(uid, quizUuid, payloads, status);
     log.info("[QUIZ_GEN] " + label + " quiz_uuid=" + quizUuid + " questions=" + payloads.length + " status=" + status);
-  }
-
-  private defaultTitle(sessionTitle: string | undefined): string {
-    const prefix = sessionTitle ? "来自会话：" + sessionTitle : "会话总结题目";
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, "0");
-    // UTC, matching the Python datetime.now(timezone.utc) title suffix
-    return prefix + " " + pad(now.getUTCMonth() + 1) + "-" + pad(now.getUTCDate()) + " " + pad(now.getUTCHours()) + ":" + pad(now.getUTCMinutes());
-  }
-
-  /** Background body: never throws (failures mark the quiz set failed). */
-  private async runGeneration(uid: string, chatSessionId: string, quizUuid: string, questionCount: number, difficulty: string, personalization?: GenerationPersonalization): Promise<void> {
-    try {
-      const summary = (await this.deps.summaries.getOrCreateContent(uid, chatSessionId)).trim();
-      if (summary.length < MIN_SUMMARY_CHARS) {
-        throw new Error("会话总结内容过短（" + summary.length + " 字），不足以出题");
-      }
-      const chunks = splitSummaryToChunks(summary);
-      if (chunks.length === 0) throw new Error("会话总结无法切分出有效内容，无法出题");
-      this.pushProgress(uid, quizUuid, { stage: "prepare", detail: `会话总结已分块：${chunks.length} 段` });
-
-      const distribution = defaultTypeDistribution(questionCount);
-      const generated = await this.generateQuestions({
-        chunks,
-        totalCount: questionCount,
-        typeDistribution: distribution,
-        difficulty,
-        uid,
-        personalization,
-        checkpoint: (accepted) => this.checkpointQuestions(uid, quizUuid, accepted),
-        progress: { uid, quizUuid },
-      });
-      const valid = generated.filter((q) => validateQuestion(q, chunks));
-      await this.finalizeGenerated(uid, quizUuid, valid.map((q) => normalizeQuestion(q, chunks)).map(toQuestionPayload), questionCount, "summary");
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      log.error("[QUIZ_GEN] generation failed quiz_uuid=" + quizUuid + ": " + message);
-      try {
-        await this.deps.appQuiz.failSet(uid, quizUuid, message);
-      } catch (failErr) {
-        log.error("[QUIZ_GEN] failSet failed quiz_uuid=" + quizUuid + ": " + (failErr instanceof Error ? failErr.message : String(failErr)));
-      }
-    }
   }
 
   /** AI 自由出题批量生成:不依赖知识库片段,主题 + 错题材料 + 难度阶梯直驱 prompt。 */
@@ -1541,7 +1239,6 @@ export class QuizGenerationService {
       difficulty,
       questionCount,
       typeDistribution: distribution,
-      folderIds: [],
       sourceType: source.mode === "wrong_answers" ? "ai_wrong_answers" : "ai_free",
       status: "generating",
       // 蓝本卷面总分（408=150 / 数学=150 / 政治英=100…）；无蓝本 → 通用 100
@@ -1783,7 +1480,7 @@ export class QuizGenerationService {
       // 这里要显式落回 partial 终态（防清扫器把无主 generating 判 failed）。
       log.error("[QUIZ_GEN] resume run failed quiz_uuid=" + quizUuid + ": " + (err instanceof Error ? err.message : String(err)));
       try {
-        await this.deps.appQuiz.finalizeSet(uid, quizUuid, existingDicts.map(toQuestionPayload), "partial", undefined, 0);
+        await this.deps.appQuiz.finalizeSet(uid, quizUuid, existingDicts.map(toQuestionPayload), "partial");
       } catch (finErr) {
         log.error("[QUIZ_GEN] resume fail-close failed quiz_uuid=" + quizUuid + ": " + (finErr instanceof Error ? finErr.message : String(finErr)));
       }
@@ -1867,7 +1564,6 @@ export class QuizGenerationService {
       difficulty,
       questionCount: input.questionCount,
       typeDistribution: distribution,
-      folderIds: [],
       sourceType: input.mode === "wrong_images" ? "ai_wrong_images" : "ai_mimic",
       sourcePages: input.files.map((f) => ({ filename: f.filename, size: f.buffer.length })),
       status: "generating",
@@ -1882,15 +1578,13 @@ export class QuizGenerationService {
 
   /**
    * 按大纲/规范出题：上传考试大纲、命题规范等文档，AI 先解析出整卷蓝图
-   * （题量/题型配比/分值由语义配卷推断），再按蓝图逐批生成；可选关联收藏夹
-   * 做知识库接地（大纲定标准、知识库供内容）。大纲文本同时作为命题规范
+   * （题量/题型配比/分值由语义配卷推断），再按蓝图逐批生成。大纲文本同时作为命题规范
    * 注入个性化指令（题目结构、难度与认知层次以文档为准）。
    */
   async startFromStandard(
     uid: string,
     input: {
       files: QuizFileInput[];
-      folderIds?: number[];
       questionCount?: number;
       difficulty?: string;
       title?: string;
@@ -1948,7 +1642,6 @@ export class QuizGenerationService {
       difficulty,
       questionCount,
       typeDistribution: distribution,
-      folderIds: input.folderIds ?? [],
       sourceType: "ai_standard",
       status: "generating",
       totalScore: blueprint ? blueprintExamTotal(blueprint) : 100,
@@ -1958,7 +1651,6 @@ export class QuizGenerationService {
 
     void this.runStandardGeneration(uid, created.quiz_uuid, {
       standardText,
-      folderIds: input.folderIds ?? [],
       questionCount,
       difficulty,
       distribution,
@@ -1974,7 +1666,6 @@ export class QuizGenerationService {
     quizUuid: string,
     args: {
       standardText: string;
-      folderIds: number[];
       questionCount: number;
       difficulty: string;
       distribution: Record<string, number>;
@@ -1988,15 +1679,6 @@ export class QuizGenerationService {
         chunks.push({ title: "大纲/规范", content: args.standardText.slice(0, 12_000) });
       }
       this.pushProgress(uid, quizUuid, { stage: "prepare", detail: `大纲/规范已解析：${chunks.length} 段` });
-
-      // 知识库接地（可选）：大纲定标准，知识库供内容素材
-      if (args.folderIds.length > 0) {
-        const kb = await this.retrieveSourceChunks(uid, args.folderIds, [], args.questionCount);
-        if (kb.length > 0) {
-          chunks.push(...kb);
-          this.pushProgress(uid, quizUuid, { stage: "retrieve", detail: `知识库补充检索：${kb.length} 段` });
-        }
-      }
 
       // 大纲/规范注入命题约束：题型、分值、知识点权重、难度与认知层次以文档为准
       const merged: GenerationPersonalization = {

@@ -10,8 +10,8 @@ import (
 
 // startCleanup runs the retention jobs shortly after boot and then once a day.
 // The tables involved grow forever otherwise (sessions are issued per login,
-// verification codes per send, login attempts per attempt, ASR tasks per page).
-func startCleanup(ctx context.Context, authDB, biliDB *gorm.DB) {
+// verification codes per send, login attempts per attempt).
+func startCleanup(ctx context.Context, authDB *gorm.DB) {
 	go func() {
 		timer := time.NewTimer(10 * time.Minute)
 		defer timer.Stop()
@@ -20,7 +20,7 @@ func startCleanup(ctx context.Context, authDB, biliDB *gorm.DB) {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				runCleanup(ctx, authDB, biliDB)
+				runCleanup(ctx, authDB)
 				timer.Reset(24 * time.Hour)
 			}
 		}
@@ -31,9 +31,7 @@ func startCleanup(ctx context.Context, authDB, biliDB *gorm.DB) {
 //   - user_tokens: expired > 7d (or revoked > 30d) — PK lookups stay fast
 //   - verification_codes: expired > 7d
 //   - login_attempts: audit rows > 90d
-//   - async_tasks: app-user-owned asr/build rows completed > 30d
-//     (the shared table also holds AI-stack vec_page rows; those are untouched)
-func runCleanup(ctx context.Context, authDB, biliDB *gorm.DB) {
+func runCleanup(ctx context.Context, authDB *gorm.DB) {
 	jobs := []struct {
 		name string
 		db   *gorm.DB
@@ -50,8 +48,6 @@ func runCleanup(ctx context.Context, authDB, biliDB *gorm.DB) {
 			"DELETE FROM user_security_events WHERE created_at < UTC_TIMESTAMP() - INTERVAL 365 DAY"},
 		{"user_password_history", authDB,
 			"DELETE FROM user_password_history WHERE created_at < UTC_TIMESTAMP() - INTERVAL 365 DAY"},
-		{"async_tasks", biliDB, "DELETE FROM async_tasks WHERE completed_at IS NOT NULL " +
-			"AND completed_at < UTC_TIMESTAMP() - INTERVAL 30 DAY AND task_type IN ('asr','build')"},
 	}
 	for _, job := range jobs {
 		res := job.db.WithContext(ctx).Exec(job.sql)

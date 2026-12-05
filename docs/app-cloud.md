@@ -1,6 +1,6 @@
 # 云盘服务 app-cloud（Go，云盘权威）
 
-> **范围**：B 站收藏知识库的云盘域——分块上传、文件夹、存储配额、百度式分享、
+> **范围**：个人知识库的云盘域——分块上传、文件夹、存储配额、百度式分享、
 > 回收站、文档解析/OCR 向量化管线、AI 摘要、语义检索、RAG 工作区。全部 Go + Gin + GORM 实现，
 > schema 所有权自 Python backend 迁入（2026-09-25 cutover，2026-10-06 Python 删除）。
 > 状态：**✅ 生产运行 + 多实例就绪**（2026-10-15 完成 ①–⑤ 分布式强化，详见
@@ -20,9 +20,9 @@ APISIX：/cloud/* 兜底路由 + /workspaces/*（直连 app-cloud，upstream 单
 ```
 
 - 身份 = 网关注入 `X-Uid`（客户端伪造被覆盖）；缺失/非法 → 401
-- 存储：MySQL bilirag（`cloud_files`/`cloud_folders`/`cloud_shares`/`workspaces`/`workspace_bindings`
+- 存储：MySQL（mind_base；`cloud_files`/`cloud_folders`/`cloud_shares`/`workspaces`/`workspace_bindings`
   + 新表 `cloud_vector_tasks`/`cloud_quota`）、MinIO（`{uid}/{upload_uuid}/file{ext}`）、
-  Mongo（`cloud_drive_documents` 解析全文 + ASR 预览）、Milvus `cloud_drive` 集合
+  Mongo（`cloud_drive_documents` 解析全文）、Milvus `cloud_drive` 集合
 
 ## 二、上传生命周期
 
@@ -82,8 +82,7 @@ PUT 分块（浏览器直传 MinIO） → complete（POST /cloud/upload/{uuid}/c
 自愈：janitor 每分钟回收 >10min 的 stale claim（崩溃/被杀自恢复，幂等重跑）
 ```
 
-- 视频语义：可上传/预览/播放，向量化依赖 Mongo 既有 ASR 文本（**云盘尚无自动 ASR 链路**；后续补齐
-  视频转写后才能进入摘要/检索）。
+- 视频语义：可上传/预览/播放；视频文件暂不进入向量检索（无自动转写链路），以原画播放与 HLS 为主。
 - **图片/截图/扫描 PDF**：vision OCR（默认模型 `z-ai/glm-5.3-flash`，复用 embedding 的网关连接）；
   扫描 PDF 用 pdfcpu 提取页内嵌图片逐张 OCR，限制页数（默认 20）/图片数（40）/单图大小（10MiB）；
   OCR 成功正文照常写入 Mongo/Milvus，`doc_parser=source=ocr`。
@@ -96,12 +95,7 @@ PUT 分块（浏览器直传 MinIO） → complete（POST /cloud/upload/{uuid}/c
 - **M2M（app-ts）**：`GET /internal/cloud/summary`、`/internal/cloud/similar`，用
   `internal.api_key`（compose 复用 APISIX_CONSUMER_KEY）鉴权；app-ts 的 `cloud_doc_summary`
   工具经此读取摘要，uid 由服务端会话注入，LLM 不能指定 uid。
-- **KG 云盘文档读取（M2M，2026-11-05）**：`GET /internal/cloud/kg/documents?uid=&limit=&cursor=`
-  分页列出该用户已解析正文的文档（只回 upload_uuid/title/content_hash/size_chars，按
-  upload_uuid ASC + cursor，limit 1..100 缺省 50）与
-  `GET /internal/cloud/kg/document?uid=&upload_uuid=` 读取正文（按字符截断 200k，size_chars
-  为全文长度）。供 app-ts 构建云盘知识点；同样走 internal.api_key + uid 校验，无能力门
-  （Mongo 未启用时列表为空页、详情 404）。历史文档 size_chars 可能为 0（重新解析后补齐）。
+
 - **M2M 文件夹（2026-11-25，agent/ 目录）**：`GET /internal/cloud/folders?uid=&parent_id=`
   单层列出该用户云盘目录（`parent_id` 缺省=根；返回 `{"items":[{id,name,parent_id}]}`，按 name 排序）。
   app-user 建号时据此 find-or-create 默认目录 `agent/`，app-ts 的 Office 导出把产物写进去；

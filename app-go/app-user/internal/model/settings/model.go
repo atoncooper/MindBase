@@ -1,5 +1,5 @@
 // Package model mirrors the settings tables owned by app-user in the shared
-// bilirag MySQL database. Column names/types MUST match the existing schema
+// mind_base MySQL database. Column names/types MUST match the existing schema
 // exactly — the tables hold live data.
 package model
 

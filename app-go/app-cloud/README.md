@@ -18,7 +18,7 @@
 | `/metrics` | Prometheus 指标（HTTP 黄金信号 / 上传完成结果 / 配额预留结果 / 管线队列 / 租约竞争；集群内可达，nginx 不路由） |
 | `/health` | 探活 |
 
-## 数据所有权（共享 bilirag MySQL + MinIO/Mongo/Milvus）
+## 数据所有权（共享 mind_base MySQL + MinIO/Mongo/Milvus）
 
 MySQL：`cloud_files` / `cloud_folders` / `cloud_shares` / `workspaces` / `workspace_bindings`
 + 新表 `cloud_vector_tasks`（向量化 outbox）/ `cloud_refs`（保存到我的云盘引用，1.0.16）/

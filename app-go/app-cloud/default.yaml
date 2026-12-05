@@ -4,7 +4,7 @@
 # Cloud drive service: chunked uploads, folders, previews, storage quotas,
 # Baidu-style sharing, trash, and the Go-native document parse→chunk→embed
 # →vectorize pipeline. Owns the cloud tables (cloud_files/cloud_folders/
-# cloud_shares) in the SHARED bilirag MySQL — schema ownership moved from
+# cloud_shares) in the SHARED mind_base MySQL — schema ownership moved from
 # the Python backend (which keeps READ-ONLY access for notes/workspace/RAG).
 #
 # Merge order (later overrides earlier):
@@ -36,7 +36,7 @@ server:
 timezone: Asia/Shanghai
 
 rdbms:
-  url: ""                    # inject via APPCLOUD__RDBMS__URL (shared bilirag MySQL dsn)
+  url: ""                    # inject via APPCLOUD__RDBMS__URL (shared mind_base MySQL dsn)
   max_open_conns: 30
   max_idle_conns: 15
   conn_max_lifetime: 1800
@@ -238,14 +238,6 @@ pipeline:
     max_pdf_pages: 20          # scanned-PDF pages inspected for embedded images
     max_images: 40             # extracted images OCR'd per scanned PDF
     timeout_seconds: 90        # per OCR call
-
-kg:
-  # app-kg internal cloud-doc routing endpoints (health-mux JSON; L1 graph
-  # writes). Empty base URL disables graph writes — summaries still land in
-  # Mongo and L1 degrades to Mongo matching. Token must match app-kg's
-  # server.internal_token (compose passes the same APP_KG_INTERNAL_TOKEN).
-  base_url: "https://app-kg:8014"  # HTTPS (phase 2); SAN app-kg + SSL_CERT_FILE trust
-  token: ""                  # env APPCLOUD__KG__TOKEN
 
 ws_bridge:
   enabled: true              # publish status changes to Redis for the backend WS bridge

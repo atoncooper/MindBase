@@ -17,7 +17,7 @@ func allowMap() map[string]bool {
 // Guard: Migrate's CREATE phase may only issue DDL against tables app-cloud
 // owns. Every CREATE statement must start with "create table if not exists
 // <name>" where <name> is in ownedTables. Any drift (ALTER/DROP/new table)
-// fails here before it can damage the shared bilirag database.
+// fails here before it can damage the shared mind_base database.
 func TestSchemaDDLOnlyTouchesOwnedTables(t *testing.T) {
 	allowed := allowMap()
 	seen := make(map[string]bool)
@@ -105,7 +105,7 @@ func TestShareAlterWhitelistShape(t *testing.T) {
 
 // Runtime guard (graceful skip): against a REAL MySQL (set
 // APPCLOUD_TEST_MYSQL_DSN, e.g.
-// root:pass@tcp(127.0.0.1:3306)/bilirag_test) Migrate must be re-runnable:
+// root:pass@tcp(127.0.0.1:3306)/mind_base_test) Migrate must be re-runnable:
 // fresh run creates the schema, second run is a no-op (the pinned ALTERs
 // only fire when information_schema still shows the column missing).
 func TestMigrateIdempotentAgainstRealMySQL(t *testing.T) {

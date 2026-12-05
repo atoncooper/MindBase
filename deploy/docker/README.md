@@ -2,19 +2,20 @@
 
 > 每个服务一个独立 compose 文件（独立 project，可单独 up/down/看日志），全部挂同一张
 > **attachable overlay 网络 mind-base-overlay**——server1 与 server2 上的容器按服务名互通
-> （compose 自动把服务名注册为 overlay DNS alias），nginx 的 resolver 与 apisix 的
+> （compose 自动把服务名注册为 overlay DNS alias），OpenResty 的 resolver 与 apisix 的
 > upstream 无需任何改动。每个文件顶部 name 不同，down 互不影响。
 
 ## 一、机器分工
 
 | 机器 | 文件 | 说明 |
 |---|---|---|
-| **server1**（manager，边缘层） | 00-certs / 10-frontend / 11-etcd / 12-minio / 13-apisix / 14-nginx | TLS 入口、网关、前端、对象存储 |
-| **server2**（worker，数据+后端） | 20-redis / 21-mongo / 22-neo4j / 23-milvus / 24-app-task-mysql / 25-app-pay-mysql / 30-app-user（auth+bili+settings 合一）/ 30-app-content（note+quiz+board 合一）/ 34~35(app-go) / 38(app-content-mcp) / 41-app-task / 42-app-pay / 43-app-ts | 数据层 + 全部业务后端 |
+| **server1**（manager，边缘层） | 00-certs / 10-frontend / 11-etcd / 12-minio / 13-apisix / 14-openresty | TLS 入口、网关、前端、对象存储 |
+| **server2**（worker，数据+后端） | 20-redis / 21-mongo / 23-milvus / 25-app-pay-mysql / 30-app-user（auth+settings）/ 30-app-content（note+quiz+board 合一）/ 34(app-cloud) / 38(app-content-mcp) / 42-app-pay / 43-app-ts | 数据层 + 全部业务后端 |
 | 可选 | 90-higress / 96-app-admin | .env 已指向外部 AI 网关就不用起 higress；统一管理后台（分享审核 + 支付运营 + 账户 + 审计）用 SSH 隧道访问 3001 |
 
 > 主库 mind_base 用外部 MySQL（.env 的 RDBMS__URL），两份文件里都不含主 mysql；
-> app-task / app-pay 的两个专用小库（app_task / app_pay，表自动建）默认随 server2 起。
+> app-pay 专用小库（app_pay，表自动建）默认随 server2 起；B 站域（收藏夹/ASR/向量化/KG/定时出题）已整体移除。
+> 图数据库与 KG/定时出题服务不再部署；Milvus 保留（云盘文档向量检索）。
 
 ## 可选：OpenSandbox（沙箱运行时）
 
@@ -26,7 +27,7 @@ root compose 默认 `docker compose up -d`（同时起 opensandbox-server + app-
 ## 数据层配置
 
 etcd / Redis / MySQL 的服务端参数统一来自仓库根 `deploy/config/`（只读挂载，
-非密钥；密码仍由 `.env` 注入），与根 compose、swarm、K8s 共用同一份文件：
+非密钥；密码仍由 `.env` 注入），与根 compose、K8s 共用同一份文件（`deploy/archive/swarm` 为已归档旧栈）：
 
 - `deploy/config/etcd/etcd.conf.yml` → `11-etcd.yml`
 - `deploy/config/redis/redis.plain.conf` → `20-redis.yml`
@@ -35,6 +36,10 @@ etcd / Redis / MySQL 的服务端参数统一来自仓库根 `deploy/config/`（
 改参数 = 改这些文件 + 重建对应容器。MongoDB/Milvus 在该栈维持镜像默认（数据层 TLS
 尚未同步，见 [docs/tls.md](../../docs/tls.md) §6）。详见
 [deploy/config/README.md](../config/README.md)。
+
+> 入口层（14-openresty.yml）必须使用 `openresty/openresty` 镜像：现行 `openresty/nginx.conf` 含
+> `lua_shared_dict` / `access_by_lua_file` / `more_set_headers` 等 OpenResty/headers-more 指令，
+> stock `nginx:alpine` 会因未知指令启动失败。网络别名 `nginx` 保留，旧配置里的 `nginx:80` 继续可用。
 
 ## 二、前置条件
 
@@ -50,7 +55,7 @@ etcd / Redis / MySQL 的服务端参数统一来自仓库根 `deploy/config/`（
 cd /MindBase && git pull        # 或 scp -r deploy/ 到服务器
 cd deploy/docker
 docker volume ls | grep -E 'minio|etcd'   # 确认旧数据卷名（默认 mindbase_minio_data / mindbase_etcd_data）
-#   若名字不同：改 11-etcd.yml / 12-minio.yml / 14-nginx.yml 里 volumes 的 external name
+#   若名字不同：改 11-etcd.yml / 12-minio.yml / 14-openresty.yml 里 volumes 的 external name
 
 # .env 里建议配置（证书 SAN 覆盖你的访问地址）：
 #   MB_CERT_HOST=你的域名或公网IP
@@ -59,7 +64,7 @@ bash start-frontend.sh
 ```
 
 旧栈迁移：先 cd /MindBase && docker compose down（数据卷保留），再跑上面的脚本。
-etcd/minio/certbot/nginx 缓存卷通过 external name 复用旧数据，**不要 down -v**。
+etcd/minio/certbot 卷通过 external name 复用旧数据，**不要 down -v**；OpenResty 缓存（`mindbase_openresty_cache`）是可重建的本地卷。
 
 ## 四、server2 部署
 
@@ -68,14 +73,14 @@ etcd/minio/certbot/nginx 缓存卷通过 external name 复用旧数据，**不�
 ```bash
 # server2 上：<repo>/deploy/docker/ 放本目录全部文件
 scp -r manager:/MindBase/.env                    <repo>/
-scp -r manager:/MindBase/secrets                 <repo>/          # 含 certs/（nginx + app-content + app-content-mcp）
+scp -r manager:/MindBase/secrets                 <repo>/          # 含 certs/（openresty + app-content + app-content-mcp）
 scp -r manager:/MindBase/app-pay/certs           <repo>/app-pay/  # 例外：app-pay 自持证书
 scp -r manager:/MindBase/data/higress            <repo>/data/                 # 本机 higress 时
 ```
 
 .env 必须包含：RDBMS__URL（外部主库）、APISIX_CONSUMER_KEY（server1 的 apisix 容器启动时渲染进模板；只填 .env 一处）、APISIX_ADMIN_KEY（Admin API/UI 登录 key；其余白名单/端口在 apisix/config.yaml + compose 字面量）、
 AI_GATEWAY__API_KEY / AI_GATEWAY__BASE_URL、REDIS_PASSWORD / MONGO_* / MINIO_* /
-NEO4J_PASSWORD（与 server1 同值）、PAY_MYSQL_* / APPTASK_MYSQL_*。
+PAY_MYSQL_*（与 server1 同值）。
 
 ```bash
 cd <repo>/deploy/docker
@@ -86,7 +91,7 @@ bash start-backend.sh
 
 ```bash
 cd <repo>/deploy/docker
-docker compose --env-file ../../.env -f 30-app-user.yml up -d app-user     # 启动（8006 auth / 8010 bili / 8015 settings）
+docker compose --env-file ../../.env -f 30-app-user.yml up -d app-user     # 启动（8006 auth+settings）
 docker compose --env-file ../../.env -f 30-app-user.yml down               # 停止并删除容器
 docker compose --env-file ../../.env -f 30-app-user.yml logs -f app-user   # 日志
 docker compose --env-file ../../.env -f 30-app-content.yml up -d app-content  # 启动（单端口 8004 HTTPS：/board /notes /quiz /tasks）
@@ -138,10 +143,10 @@ project、分属两台主机），所以**没有任何一份文件能声明跨�
 - SAN 覆盖：MB_CERT_HOST（域名或 IP）+ localhost / 127.0.0.1 / ::1 / app-pay / app-pay-test + MB_CERT_EXTRA_SAN。
 - **Subject 填得再完整也不会消除自签证书的浏览器警告**——警告来自信任链，不是字段缺失。
   消除警告的两条正路：
-  1. 导入信任：把 secrets/certs/nginx/dev-ca.crt 导入访问端的
+  1. 导入信任：把 secrets/certs/openresty/dev-ca.crt 导入访问端的
      Windows：certmgr.msc → 受信任的根证书颁发机构；macOS：钥匙串→系统→始终信任；
      Firefox 有独立证书库（设置→隐私与安全→证书→导入）。
-     之后 https://<MB_CERT_HOST> 全绿；curl 加 --cacert secrets/certs/nginx/dev-ca.crt。
+     之后 https://<MB_CERT_HOST> 全绿；curl 加 --cacert secrets/certs/openresty/dev-ca.crt。
   2. 真 CA（推荐，有 mindbase.top 后所有人零警告）：
      ```bash
      # 前提：DNS A 记录 mindbase.top -> server1 公网IP；80/443 对公网开放
@@ -150,14 +155,14 @@ project、分属两台主机），所以**没有任何一份文件能声明跨�
        -v /MindBase/data/letsencrypt:/etc/letsencrypt certbot/certbot \
        certonly --webroot -w /var/www/certbot -d mindbase.top \
        --email you@example.com --agree-tos --no-eff-email
-     cp /MindBase/data/letsencrypt/live/mindbase.top/{fullchain,privkey}.pem /MindBase/secrets/certs/nginx/ 2>/dev/null || \
-       (cp /MindBase/data/letsencrypt/live/mindbase.top/fullchain.pem /MindBase/secrets/certs/nginx/ && \
-        cp /MindBase/data/letsencrypt/live/mindbase.top/privkey.pem /MindBase/secrets/certs/nginx/)
-     chmod 600 /MindBase/secrets/certs/nginx/privkey.pem
+     cp /MindBase/data/letsencrypt/live/mindbase.top/{fullchain,privkey}.pem /MindBase/secrets/certs/openresty/ 2>/dev/null || \
+       (cp /MindBase/data/letsencrypt/live/mindbase.top/fullchain.pem /MindBase/secrets/certs/openresty/ && \
+        cp /MindBase/data/letsencrypt/live/mindbase.top/privkey.pem /MindBase/secrets/certs/openresty/)
+     chmod 600 /MindBase/secrets/certs/openresty/privkey.pem
      # .env 设 MB_CERT_KEEP=1（cert-gen 不再覆盖真证书），然后
-     docker compose --env-file ../../.env -f 14-nginx.yml restart nginx
+     docker compose --env-file ../../.env -f 14-openresty.yml restart openresty
      # 续期（90 天，放 crontab）：
-     # 0 3 * * 1 docker run --rm -v mindbase_certbot_www:/var/www/certbot -v /MindBase/data/letsencrypt:/etc/letsencrypt certbot/certbot renew --webroot -w /var/www/certbot && cp /MindBase/data/letsencrypt/live/mindbase.top/*.pem /MindBase/secrets/certs/nginx/ && docker exec mind-base-nginx nginx -s reload
+     # 0 3 * * 1 docker run --rm -v mindbase_certbot_www:/var/www/certbot -v /MindBase/data/letsencrypt:/etc/letsencrypt certbot/certbot renew --webroot -w /var/www/certbot && cp /MindBase/data/letsencrypt/live/mindbase.top/*.pem /MindBase/secrets/certs/openresty/ && docker exec mind-base-openresty openresty -s reload
      ```
 - 重新生成：改 MB_CERT_HOST/EXTRA_SAN 后重跑 docker compose --env-file ../../.env -f 00-certs.yml up cert-gen
   （相关叶子自动按新 SAN 重签）；全量重签 MB_CERT_FORCE=1。
@@ -172,8 +177,8 @@ docker run --rm --network mind-base-overlay busybox ping -c2 minio
 docker exec mind-base-apisix getent hosts app-user
 # 健康面
 docker exec mind-base-app-ts wget -qO- http://127.0.0.1:8000/health
-# app-user 三监听口健康面（8006 auth / 8010 bili / 8015 settings）
-for p in 8006 8010 8015; do docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -s "http://app-user:$p/health"; echo; done
+# app-user 健康面（8006 auth / 8015 settings）
+for p in 8006 8015; do docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -s "http://app-user:$p/health"; echo; done
 # app-content 单端口健康面（8004 HTTPS）
 docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -sk https://app-content:8004/health; echo
 docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -sk https://app-content:8004/health; echo
@@ -189,5 +194,5 @@ docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -sk https://a
 | apisix 502 | 对应后端容器没起/不健康：getent hosts <服务名> |
 | app-pay 拒启 | ../../app-pay/certs 缺失（未从 server1 拷） |
 | app-content board TLS 握手失败 | server2 的 secrets/certs/app-content（app-content 挂载的证书目录）不是 server1 那套 dev-CA |
-| minio 事件不触发向量化 | redis 密码不一致；docker restart mind-base-minio |
+| minio 事件不触发云盘管线 | redis 密码不一致；docker restart mind-base-minio |
 | 镜像拉取失败 | server2 无本地镜像且 Hub 不可达：docker pull 手动补 |

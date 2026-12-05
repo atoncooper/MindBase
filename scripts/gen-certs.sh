@@ -11,12 +11,12 @@
 #   secrets/certs/app-content/dev-ca.crt      shared CA copy (APISIX upstream trust)
 #   secrets/certs/app-content/server.crt|key  app-content board 域 leaf (ECDSA P-256)
 #   secrets/certs/app-content-mcp/*           app-content-mcp leaf
-#   secrets/certs/{apisix,app-user,app-ts,app-cloud,app-admin,app-kg,frontend,
-#                  sandbox,higress,minio,mysql,mongo,redis,milvus,neo4j}/*
+#   secrets/certs/{apisix,app-user,app-ts,app-cloud,app-admin,frontend,
+#                  sandbox,higress,minio,mysql,mongo,redis,milvus}/*
 #                                             per-service / per-datastore leaves
 #   secrets/certs/ca-bundle.crt               system roots + dev CA (mounted as the
 #                                             trust bundle for Go/Node clients)
-#   app-pay/certs/ca.crt             shared CA copy (app-task executor trust)
+#   app-pay/certs/ca.crt             shared CA copy (internal executor clients)
 #   app-pay/certs/pay.crt|key        app-pay leaf (RSA-2048, PKCS#8 key)
 #
 # 所有自动生成的证书统一落在仓库根 secrets/certs/（secrets/ 整体 gitignored），
@@ -341,7 +341,7 @@ ensure_edge_leaf() {
 # via `openssl genrsa` on OpenSSL 3). app-pay's startup self-check refuses to
 # boot without these files, so provisioning them is what lets a fresh clone
 # run `docker compose up` without errors. app-pay/certs/ca.crt is a copy of
-# the shared CA (app-task's executor callback trusts it).
+# the shared CA (internal executor clients trust it).
 ensure_pay_leaf() {
 	mkdir -p "$PAY_DIR"
 	_cert="$PAY_DIR/pay.crt"
@@ -418,10 +418,10 @@ verify_and_report() {
 	for pair in "openresty:$EDGE_DIR/fullchain.pem" "app-content(board):$APPCONTENT_DIR/server.crt" "app-content-mcp:$MCP_DIR/server.crt" "app-pay:$PAY_DIR/pay.crt" \
 		"apisix:secrets/certs/apisix/server.crt" "app-user:secrets/certs/app-user/server.crt" \
 		"app-ts:secrets/certs/app-ts/server.crt" "app-cloud:secrets/certs/app-cloud/server.crt" \
-		"app-admin:secrets/certs/app-admin/server.crt" "app-kg:secrets/certs/app-kg/server.crt" \
+		"app-admin:secrets/certs/app-admin/server.crt" \
 		"minio:secrets/certs/minio/server.crt" "mysql:secrets/certs/mysql/server.crt" \
 		"mongo:secrets/certs/mongo/server.crt" "redis:secrets/certs/redis/server.crt" \
-		"milvus:secrets/certs/milvus/server.crt" "neo4j:secrets/certs/neo4j/server.crt"; do
+		"milvus:secrets/certs/milvus/server.crt"; do
 		_label=${pair%%:*}
 		_file=${pair#*:}
 		[ -s "$_file" ] || continue
@@ -460,9 +460,9 @@ build_san_list() {
 		printf 'DNS.X=localhost\n'
 		# Internal service/datastore aliases: every leaf is verifiable by any
 		# compose DNS name (one dev CA, SAN-based identity, no per-service CA).
-		for _alias in app-user app-ts app-cloud app-admin app-kg app-content \
-			app-content-mcp app-pay app-pay-test app-task apisix openresty frontend \
-			higress sandbox app-sandbox minio mysql mongo redis milvus neo4j etcd; do
+		for _alias in app-user app-ts app-cloud app-admin app-content \
+			app-content-mcp app-pay app-pay-test apisix openresty frontend \
+			higress sandbox app-sandbox minio mysql mongo redis milvus etcd; do
 			printf 'DNS.X=%s\n' "$_alias"
 		done
 		if [ "$EXTRA_SAN" != "" ]; then
@@ -495,8 +495,8 @@ case "$MODE" in
 		ensure_edge_leaf
 		ensure_service_leaf "$APPCONTENT_DIR" "app-content"
 		ensure_service_leaf "$MCP_DIR" "app-content-mcp"
-		for _svc in apisix app-user app-ts app-cloud app-admin app-kg frontend \
-			sandbox higress minio mysql mongo redis milvus neo4j etcd; do
+		for _svc in apisix app-user app-ts app-cloud app-admin frontend \
+			sandbox higress minio mysql mongo redis milvus etcd; do
 			ensure_service_leaf "$SERVICES_DIR/$_svc" "$_svc"
 		done
 		ensure_pay_leaf
@@ -512,8 +512,8 @@ case "$MODE" in
 		[ -s "$CA_CERT" ] || die "shared CA not found at $CA_CERT — run 'gen-certs.sh all' first"
 		ensure_service_leaf "$APPCONTENT_DIR" "app-content"
 		ensure_service_leaf "$MCP_DIR" "app-content-mcp"
-		for _svc in apisix app-user app-ts app-cloud app-admin app-kg frontend \
-			sandbox higress minio mysql mongo redis milvus neo4j etcd; do
+		for _svc in apisix app-user app-ts app-cloud app-admin frontend \
+			sandbox higress minio mysql mongo redis milvus etcd; do
 			ensure_service_leaf "$SERVICES_DIR/$_svc" "$_svc"
 		done
 		ensure_pay_leaf

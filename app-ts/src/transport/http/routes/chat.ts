@@ -44,8 +44,7 @@ export function registerChatRoutes(
     ocr: OcrClient;
     limiter: SlidingWindowLimiter;
     capabilities: ModelCapabilityRegistry;
-    /** folder_ids → bvids via app-kg ResolveScope; absent/unavailable = unscoped (fail-open) */
-    resolveFolderScope?: (uid: string, folderIds: number[]) => Promise<string[]>;
+
     /** RAG search for POST /chat/search; absent = route returns 503 */
     rag?: Pick<RAGService, "search">;
     /** Chat model catalog (config/model.json); absent = loaded from the default file once */
@@ -59,6 +58,9 @@ export function registerChatRoutes(
 
   // ---- Session documents: upload / list / delete (strictly scoped to the session) ----
   app.post("/chat/documents", async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!getRequestContext()?.uid) {
+      return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
+    }
     let file;
     try {
       file = await req.file({ limits: { fileSize: MAX_UPLOAD_BYTES } });
@@ -126,6 +128,9 @@ export function registerChatRoutes(
   // Same uri as the upload route (already covered by the APISIX chat_ts uri);
   // sessionId scoping makes a guessed id cross-session-proof. ----
   app.get("/chat/documents", async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!getRequestContext()?.uid) {
+      return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
+    }
     const query = (req.query ?? {}) as { session_id?: string };
     const sessionId = query.session_id?.trim();
     if (!sessionId) {
@@ -147,6 +152,9 @@ export function registerChatRoutes(
   });
 
   app.delete("/chat/documents", async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!getRequestContext()?.uid) {
+      return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
+    }
     const query = (req.query ?? {}) as { session_id?: string; id?: string };
     const sessionId = query.session_id?.trim();
     const id = query.id?.trim();
@@ -186,8 +194,8 @@ export function registerChatRoutes(
         chat_session_id?: string;
         uid?: string;
         agent_name?: string;
+        /** cloud-file scope (upload_uuid list); the tenant scope is always the X-Uid */
         scope?: SearchScope;
-        folder_ids?: number[];
         images?: string[];
         skill_ids?: string[];
         /** chat-dialog Coding Plan model picker selection (mutually exclusive with model) */
@@ -260,6 +268,23 @@ export function registerChatRoutes(
       // the agent layer only ever sees a number. Invalid values are dropped.
       const reasoningEffort = normalizeReasoningEffort(body.reasoning_effort);
 
+      // ---- Retrieval scope: cloud-drive files only. Identity (X-Uid) is the tenant
+      // scope and is injected by the gateway; clients may additionally narrow the turn
+      // to specific upload_uuids (e.g. a file-scoped chat). An empty scope is legitimate
+      // (non-retrieval conversation) — vector_search then searches the caller's own
+      // cloud drive, and refuses entirely when the identity is missing (fail-closed).
+      const uid = getRequestContext()?.uid;
+      // The gateway's forward-auth is intentionally lenient (public routes share
+      // it), so the chat surface must enforce identity itself: an anonymous turn
+      // would otherwise consume LLM quota and run tools with no tenant context.
+      if (uid === undefined) {
+        return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
+      }
+      const requestedUploadUuids = Array.isArray(body.scope?.uploadUuids)
+        ? body.scope.uploadUuids.filter((u): u is string => typeof u === "string" && u.trim().length > 0).slice(0, 100)
+        : [];
+      const scope: SearchScope = requestedUploadUuids.length > 0 ? { uploadUuids: requestedUploadUuids } : {};
+
       // Declare takeover of the raw response (SSE writes directly to reply.raw, Fastify no longer intervenes)
       reply.hijack();
       reply.raw.writeHead(200, {
@@ -291,20 +316,6 @@ export function registerChatRoutes(
         closed = true;
         cancel.abort();
       });
-
-      // frontend contract: folder_ids resolve to a bvid scope via app-kg (MySQL
-      // collection/favorite_folders); unavailable resolver → unscoped fail-open
-      let scope = body.scope;
-      // Identity is gateway-injected only: a body-supplied uid must never override
-      // the X-Uid derived from forward-auth (tenant boundary).
-      const uid = getRequestContext()?.uid;
-      if (body.folder_ids && body.folder_ids.length > 0 && deps.resolveFolderScope && uid !== undefined) {
-        const bvids = await deps.resolveFolderScope(uid, body.folder_ids).catch((err) => {
-          log.warn(`[HTTP] folder scope resolution failed (unscoped): ${err instanceof Error ? err.message : err}`);
-          return undefined;
-        });
-        if (bvids) scope = { ...scope, bvids };
-      }
 
       try {
         for await (const frame of deps.chat.askStream({
@@ -354,8 +365,9 @@ export function registerChatRoutes(
       );
     }
 
-  // ---- Vector search (POST /chat/search) — mirrors the Python chat router's
-  // search contract: global video search, per-bvid dedup, preview cap ----
+  // ---- Vector search (POST /chat/search): semantic search over the CALLER's cloud
+  // documents (uid is injected by the gateway). Results are deduped per document and
+  // the preview is capped; there is no cross-user corpus to fall back to.
   app.post("/chat/search", async (req: FastifyRequest, reply: FastifyReply) => {
     const uid = getRequestContext()?.uid;
     // uid 已迁移为字符串（server.ts onRequest 钩子），只判存在性
@@ -372,18 +384,17 @@ export function registerChatRoutes(
     }
     const k = Math.min(Math.max(Number(body.k ?? 5) || 5, 1), 100);
     try {
-      const docs = await deps.rag.search(query, k);
-      const results: Array<{ bvid: string; title: string; url: string; content_preview: string }> = [];
+      const docs = await deps.rag.search(query, k, { uid });
+      const results: Array<{ upload_uuid: string; title: string; content_preview: string }> = [];
       const seen = new Set<string>();
       for (const doc of docs) {
-        const bvid = String(doc.metadata.bvid ?? "");
-        if (!bvid || seen.has(bvid)) continue;
-        seen.add(bvid);
+        const uploadUuid = String(doc.metadata.uploadUuid ?? "");
+        if (!uploadUuid || seen.has(uploadUuid)) continue;
+        seen.add(uploadUuid);
         const preview = doc.text.length > 200 ? `${doc.text.slice(0, 200)}...` : doc.text;
         results.push({
-          bvid,
+          upload_uuid: uploadUuid,
           title: String(doc.metadata.title ?? ""),
-          url: String(doc.metadata.url ?? ""),
           content_preview: preview,
         });
       }

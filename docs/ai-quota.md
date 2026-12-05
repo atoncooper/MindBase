@@ -20,7 +20,7 @@
 
 - **单位 = 标准 token**（normalized token），不是条数、不是次数；
 - **三层窗口**：滚动 5 小时 + 自然日 + 自然月；
-- **一个池子**：聊天、出题、批改、KG、向量化、OCR、Board、科研共用；
+- **一个池子**：聊天、出题、批改、云盘向量化、OCR、Board、科研共用；
 - **模型权重**：贵模型每个真实 token 扣更多标准 token；
 - **订阅放大**：¥48 VIP = ¥480 等值（默认 10×）；SVIP ¥148、ProMax ¥248 同倍率。
 
@@ -144,8 +144,7 @@ valueYuan     = monthlyTokens × referencePricePerMTok / 1_000_000
 | chat_images | 2,000 / 张 | 仅准入检查；实际扣减按本轮 provider usage，避免重复计费 |
 | generate | 8,000 / 批 | 出题 |
 | grade | 3,000 / 次 | 批改 |
-| kg_build | 30,000 / 次 | KG 构建 |
-| vectorize | 600 / 分P | 向量化 |
+| vectorize | 600 / 文档 | 云盘文档向量化 |
 | ocr | 1,500 / 张 | OCR |
 | board | 2,500 / 次 | Board AI 补全 |
 | academic_* | 2,000–30,000 | 科研分析/校验/导出/实验 |
@@ -156,7 +155,6 @@ valueYuan     = monthlyTokens × referencePricePerMTok / 1_000_000
   **但 token 用量仍统计**：每轮按 provider 实际上报的 input + output 写入独立的 external 计数（5h / 日 / 月 + 今日按模型 + 轮次），
   在 `GET /quota/summary` 的 `codingPlan` 段返回，供账户页展示「Coding Plan 已用 token（今日 / 本月）」。
   这套计数与平台窗口完全隔离——只记账，不限额、不扣成本、不影响 Credits。
-- **task_quiz_active**：活跃定时任务「存量」上限，不是消耗；仍按档位 2/10/30。
 
 ## 6. API 契约
 
@@ -222,7 +220,7 @@ valueYuan     = monthlyTokens × referencePricePerMTok / 1_000_000
 }
 ```
 
-非聊天端点（board / KG / quiz）使用相同 `code` + `detail` 字段；HTTP 429。
+非聊天端点（board / quiz）使用相同 `code` + `detail` 字段；HTTP 429。
 
 ## 7. 失败方向
 
@@ -259,7 +257,6 @@ quota:
     grade: 3000
   limits:
     coding_plan: { free: 0, vip: 100, svip: 300, promax: 600 }
-    task_quiz_active: { free: 2, vip: 10, svip: 30 }
 ```
 
 调参顺序（重要）：

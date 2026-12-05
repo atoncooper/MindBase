@@ -158,7 +158,7 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
     await this.sessions.updateOne({ _id: sessionId }, { $set: { academicProjectId: projectId, updatedAt: now } });
   }
 
-  /** Recent user message texts across the user's sessions (blindspot probed-name signal). */
+  /** Recent user message texts across the user's sessions (research/profiling signals). */
   async recentUserTexts(uid: string, limit: number): Promise<string[]> {
     const sessions = await this.sessions
       .find({ uid }, { sort: { updatedAt: -1 }, limit: 20, projection: { _id: 1 } })

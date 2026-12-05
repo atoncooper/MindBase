@@ -8,7 +8,7 @@ import lombok.Getter;
  *
  * <p>Conventions:
  * <ul>
- *   <li>code is the externally stable API contract (the frontend/app-task branches on it); changing a code is a breaking change;</li>
+ *   <li>code is the externally stable API contract (callers branch on it); changing a code is a breaking change;</li>
  *   <li>static factories cover the common status codes; use {@link #of} for special cases;</li>
  *   <li>business exceptions are control flow, not program defects: no stack trace is captured (fillInStackTrace is a no-op) --
  *       the cost is that throw sites cannot be traced back, while the benefit is zero overhead and no noisy stack traces in logs
@@ -64,7 +64,7 @@ public class ApiException extends RuntimeException {
         return of(500, code, message);
     }
 
-    /** Transient failures such as a full queue or unavailable dependency: the caller (app-task) should retry with backoff. */
+    /** Transient failures such as a full queue or unavailable dependency: the caller should retry with backoff. */
     public static ApiException serviceUnavailable(String code, String message) {
         return of(503, code, message);
     }
