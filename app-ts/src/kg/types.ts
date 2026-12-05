@@ -192,6 +192,14 @@ export interface KgBuildRecord {
   bvidCount: number;
   /** cloud source only: documents selected for this build (undefined for video builds) */
   docCount?: number;
+  /**
+   * cloud source only: the explicit document selection this build was started
+   * with. Persisted so a crashed build can be resumed against the same scope
+   * instead of silently widening to the whole drive. Empty/absent = whole drive.
+   */
+  uploadUuids?: string[];
+  /** recovery attempts spent on this build (absent on legacy rows = 0) */
+  attempts?: number;
   status: "processing" | "done" | "failed";
   progress: number;
   currentStep: string;

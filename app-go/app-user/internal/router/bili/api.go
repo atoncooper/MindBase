@@ -256,6 +256,20 @@ func registerKnowledge(e *gin.Engine, d Deps) {
 		}
 		writeJSON(c, http.StatusOK, task)
 	})
+
+	// Cancel a running build: marks async_tasks cancelled and interrupts the
+	// in-process flow (idempotent; terminal tasks return their current state).
+	g.POST("/build/tasks/:task_id/cancel", func(c *gin.Context) {
+		uid, ok := currentUID(c)
+		if !ok {
+			return
+		}
+		task, err := d.Build.Cancel(c.Request.Context(), uid, c.Param("task_id"))
+		if serviceErr(c, err) {
+			return
+		}
+		writeJSON(c, http.StatusOK, task)
+	})
 }
 
 func registerASR(e *gin.Engine, d Deps) {
@@ -346,6 +360,19 @@ func registerASR(e *gin.Engine, d Deps) {
 			return
 		}
 		writeJSON(c, http.StatusOK, versions)
+	})
+
+	// Cancel a running ASR task (same semantics as the build cancel endpoint).
+	g.POST("/tasks/:task_id/cancel", func(c *gin.Context) {
+		uid, ok := currentUID(c)
+		if !ok {
+			return
+		}
+		task, err := d.ASR.CancelTask(c.Request.Context(), uid, c.Param("task_id"))
+		if serviceErr(c, err) {
+			return
+		}
+		writeJSON(c, http.StatusOK, task)
 	})
 }
 

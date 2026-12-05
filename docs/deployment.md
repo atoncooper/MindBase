@@ -75,7 +75,7 @@ chmod 600 secrets/api_key_encryption_key
 | `APP_CLOUD_ATTEST_SECRET` | 多副本时必填 | 分享设备证明 HMAC，各副本同值（`openssl rand -hex 32`） |
 | `APP_CLOUD_ADMIN_REVIEW_TOKEN` | 启用审核预览时 | app-admin ↔ app-cloud 共享令牌，两边同值 |
 | `APP_KG_INTERNAL_TOKEN`、`SHARE_DOMAIN`、LangSmith 三项 | 可选 | 内网 token、分享域名、tracing（模型 key 不在此列） |
-| `SESSION__SECRET` | **无需配置** | 现行根 compose 与各服务均不读取（仅 `deploy/china` 旧变体引用） |
+| `SESSION__SECRET` | **无需配置** | 现行根 compose 与各服务均不读取（仅 `deploy/archive/china`（已归档）旧变体引用） |
 | `LLM__API_KEY` | **无需配置** | 平台 AI 统一经 Higress 出网，只用 `AI_GATEWAY__API_KEY` |
 
 - 密钥不落日志；`.env`、`secrets/` 已在 `.gitignore`，禁止提交/贴群。改 `.env` 后用 `docker compose up -d`（必要时加 `--force-recreate`）让新环境变量生效。

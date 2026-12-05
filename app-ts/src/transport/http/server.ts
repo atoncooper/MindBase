@@ -116,7 +116,7 @@ export interface BuildServerOptions {
   ledger?: UsageLedgerRepository | null;
   /** 双账本对账 job（snapshot 进 /agent/runtime）；absent = 无对账段 */
   recon?: UsageReconciliationJob | null;
-  /** folder_ids → bvids via app-kg; absent = chat folder scope unresolvable (fail-open unscoped) */
+  /** folder_ids → bvids via app-kg (empty list = all of the user's folders); absent/failure is fail-CLOSED (video retrieval is refused, never unscoped) */
   resolveFolderScope?: (uid: string, folderIds: number[]) => Promise<string[]>;
   /** Office document service (structured Word preview); absent = /chat/office/document returns 503 */
   officeDocuments?: OfficeDocumentService;

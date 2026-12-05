@@ -58,7 +58,7 @@ services:
       - APP_CLOUD_API_KEY=${APISIX_CONSUMER_KEY:-}
       - APPSETTINGS__LOG__OUTPUT=both
     ports:
-      # 三监听口语义不变；宿主侧仍只绑回环（对外入口只有 nginx / APISIX）
+      # 三监听口语义不变；宿主侧仍只绑回环（对外入口只有 OpenResty / APISIX）
       - "127.0.0.1:${APP_USER_AUTH_PORT:-8006}:8006"
     volumes:
       - app_user_logs:/app/logs

@@ -1,4 +1,5 @@
 # 调试工具（被根 docker-compose.yml include，profiles: tools）。
+# 仅调试用途：端口一律绑 127.0.0.1，切勿通过宿主公网暴露；mongo-express 强制 BasicAuth。
 
 x-defaults: &defaults
   restart: unless-stopped
@@ -12,9 +13,9 @@ services:
     container_name: mind-base-redis-ui
     profiles: ["tools", "full"]
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     environment:
-      - REDIS_HOSTS=local:redis:6379:0:${REDIS_PASSWORD:-mind-base}
+      - REDIS_HOSTS=local:redis:6379:0:${REDIS_PASSWORD:?set_REDIS_PASSWORD_in_.env}
 
   mongo-express:
     <<: *defaults
@@ -22,9 +23,12 @@ services:
     container_name: mind-base-mongo-ui
     profiles: ["tools", "full"]
     ports:
-      - "8082:8081"
+      - "127.0.0.1:8082:8081"
     environment:
       - ME_CONFIG_MONGODB_ADMINUSERNAME=admin
-      - ME_CONFIG_MONGODB_ADMINPASSWORD=${MONGO_PASSWORD:-mind-base}
-      - ME_CONFIG_MONGODB_URL=mongodb://admin:${MONGO_PASSWORD:-mind-base}@mongo:27017/
-      - ME_CONFIG_BASICAUTH=false
+      - ME_CONFIG_MONGODB_ADMINPASSWORD=${MONGO_PASSWORD:?set_MONGO_PASSWORD_in_.env}
+      - ME_CONFIG_MONGODB_URL=mongodb://admin:${MONGO_PASSWORD:?set_MONGO_PASSWORD_in_.env}@mongo:27017/
+      # 关闭匿名：BasicAuth 口令必填（复用 MONGO_PASSWORD；用户名可用 MONGO_EXPRESS_USERNAME 覆盖）
+      - ME_CONFIG_BASICAUTH=true
+      - ME_CONFIG_BASICAUTH_USERNAME=${MONGO_EXPRESS_USERNAME:-admin}
+      - ME_CONFIG_BASICAUTH_PASSWORD=${MONGO_PASSWORD:?set_MONGO_PASSWORD_in_.env}

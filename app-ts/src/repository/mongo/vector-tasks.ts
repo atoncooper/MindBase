@@ -33,6 +33,8 @@ interface VecTaskDoc {
   steps: VecTaskStep[];
   result?: Record<string, unknown>;
   error?: string;
+  /** recovery attempts spent on this task (absent on legacy rows = 0) */
+  attempts?: number;
   created_at: number;
   updated_at: number;
 }
@@ -55,6 +57,7 @@ function toTask(doc: VecTaskDoc): VecTaskRecord {
     steps: doc.steps ?? [],
     result: doc.result,
     error: doc.error,
+    ...(typeof doc.attempts === "number" ? { attempts: doc.attempts } : {}),
     createdAt: doc.created_at,
     updatedAt: doc.updated_at,
   };
@@ -96,6 +99,8 @@ export class MongoVectorTaskStore implements VectorTaskRepository {
     await this.pagesCol.createIndex({ bvid: 1, cid: 1 }, { unique: true });
     await this.pagesCol.createIndex({ status: 1 });
     await this.tasksCol.createIndex({ uid: 1, updated_at: -1 });
+    // recovery sweep: status ∈ {pending, processing} ordered by staleness
+    await this.tasksCol.createIndex({ status: 1, updated_at: 1 });
   }
 
   async upsertPage(record: VecPageRecord): Promise<void> {
@@ -139,6 +144,7 @@ export class MongoVectorTaskStore implements VectorTaskRepository {
       steps: record.steps.slice(-50),
       ...(record.result ? { result: record.result } : {}),
       ...(record.error ? { error: record.error } : {}),
+      ...(typeof record.attempts === "number" ? { attempts: record.attempts } : {}),
       created_at: record.createdAt,
       updated_at: record.updatedAt,
     };
@@ -147,6 +153,32 @@ export class MongoVectorTaskStore implements VectorTaskRepository {
 
   async getTask(taskId: string): Promise<VecTaskRecord | undefined> {
     const doc = await this.tasksCol.findOne({ _id: taskId });
+    return doc ? toTask(doc) : undefined;
+  }
+
+  /** Recovery scan: pending/processing tasks, oldest first (cutoffMs null = no age filter). */
+  async listRecoverableTasks(cutoffMs: number | null, limit: number): Promise<VecTaskRecord[]> {
+    const filter: Record<string, unknown> = { status: { $in: ["pending", "processing"] } };
+    if (cutoffMs !== null) filter.updated_at = { $lte: cutoffMs };
+    const docs = await this.tasksCol
+      .find(filter)
+      .sort({ updated_at: 1 })
+      .limit(Math.max(1, limit))
+      .toArray();
+    return docs.map(toTask);
+  }
+
+  async listStaleProcessingPages(cutoffMs: number, limit: number): Promise<VecPageRecord[]> {
+    const docs = await this.pagesCol
+      .find({ status: "processing", updated_at: { $lte: cutoffMs } })
+      .sort({ updated_at: 1 })
+      .limit(Math.max(1, limit))
+      .toArray();
+    return docs.map(toPage);
+  }
+
+  async findLatestTaskForPage(bvid: string, cid: number): Promise<VecTaskRecord | undefined> {
+    const doc = await this.tasksCol.findOne({ bvid, cid }, { sort: { updated_at: -1 } });
     return doc ? toTask(doc) : undefined;
   }
 

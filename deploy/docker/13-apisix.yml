@@ -1,4 +1,4 @@
-# APISIX 业务网关 —— server1（不暴露宿主端口，入口只有 nginx）
+# APISIX 业务网关 —— server1（不暴露宿主端口，入口只有 OpenResty）
 #   docker compose --env-file ../../.env -f 13-apisix.yml up -d
 name: mb-apisix
 

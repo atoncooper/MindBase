@@ -75,7 +75,7 @@
 
 ## 7. 已知缺口
 
-- `deploy/k8s`、`deploy/docker`、`deploy/swarm`、`deploy/china` 仍是 nginx 版清单，需按本文件同步（拆分/K8s 部署在本轮之前就未跟随 TLS 升级）。
+- `deploy/k8s` 与 `deploy/docker` 的入口已同步为 OpenResty 镜像 + 本目录配置（`30-apps/openresty.yaml` / `14-openresty.yml`）；`deploy/archive/{swarm,china}` 是历史存档，不再维护。
 - 管理台 UI 容器（`app-admin-ui`）仍用 `nginx:stable-alpine` 仅做静态 SPA + `/api` 反代（回环 3001，非公网 edge）；如需“镜像里完全没有 nginx”可再单独换基镜像。
 ## 8. 统一外路径命名空间（/mindbase/api/v1）
 

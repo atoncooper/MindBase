@@ -86,7 +86,17 @@ function truncate(content: string): string {
   return `${content.slice(0, MAX_DELEGATE_RETURN)}\n…（结果过长已截断；完整产物已由子 agent 保存，可继续委托查询细节）`;
 }
 
-/** Sub-agents do not inherit the RAG retrieval scope (memory and other sub-agents are unrelated to the knowledge-base scope) */
+/**
+ * Sub-agents INHERIT the main turn's retrieval scope. Clearing it (the previous
+ * behaviour) made every delegated vector_search scan the whole shared video
+ * collection — a cross-tenant leak. Inheritance keeps the child inside the same
+ * tenant scope; if the parent scope is empty the child stays empty and the
+ * vector_search tool rejects it (fail-closed) instead of widening it.
+ */
 function delegateScopeFor(scope: SearchScope): SearchScope {
-  return {};
+  return {
+    ...(scope.bvids && scope.bvids.length > 0 ? { bvids: [...scope.bvids] } : {}),
+    ...(scope.uploadUuids && scope.uploadUuids.length > 0 ? { uploadUuids: [...scope.uploadUuids] } : {}),
+    ...(scope.mediaIds && scope.mediaIds.length > 0 ? { mediaIds: [...scope.mediaIds] } : {}),
+  };
 }

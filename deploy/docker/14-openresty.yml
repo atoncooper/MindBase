@@ -1,0 +1,63 @@
+# OpenResty 入口（TLS 终结 + 路由 + 静态/媒体缓存）—— server1
+#   docker compose --env-file ../../.env -f 14-openresty.yml up -d
+# 依赖：证书已生成(00)、etcd/minio/apisix/frontend 已启动（顺序见 start-frontend.sh）。
+# locations.conf 用 resolver+变量 proxy_pass，后端暂时缺失只会 502，不会崩 OpenResty。
+#
+# ⚠️ 入口镜像必须是 openresty/openresty：现行配置用到 lua_shared_dict、access_by_lua_file、
+#    more_set_headers（OpenResty/headers-more 指令），stock nginx 会在启动时因未知指令直接退出。
+#
+# 网络别名保留 nginx，供既有 frontend 配置的 NEXT_PUBLIC_APISIX_HOST=nginx:80 /
+# MINIO_PROXY_DEST=http://nginx:80 继续解析（服务名 = overlay DNS alias）。
+name: mb-openresty
+
+services:
+  openresty:
+    image: openresty/openresty:1.27.1.2-alpine
+    container_name: mind-base-openresty
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      # 空值 = 显式禁用 /_purge（OpenResty 侧空 token 直接关闭该接口）
+      - PURGE_TOKEN=${PURGE_TOKEN:-}
+      - HLS_REDIS_HOST=redis
+      - HLS_REDIS_PORT=6380
+      - HLS_REDIS_DB=1
+      - HLS_REDIS_PASSWORD=${REDIS_PASSWORD:?set_REDIS_PASSWORD_in_.env}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        mkdir -p /var/cache/openresty && chmod 0777 /var/cache/openresty && exec /usr/local/openresty/bin/openresty -g 'daemon off;'
+    volumes:
+      - ../../openresty/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - ../../openresty/locations.conf:/etc/openresty/locations.conf:ro
+      - ../../openresty/public-page-cache.conf:/etc/openresty/public-page-cache.conf:ro
+      - ../../openresty/lua:/etc/openresty/lua:ro
+      - ../../secrets/certs/openresty:/etc/openresty/certs:ro
+      - certbot_www:/var/www/certbot
+      - openresty_cache:/var/cache/openresty
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/_edge/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      mind-base-overlay:
+        aliases:
+          - nginx
+
+volumes:
+  certbot_www:
+    external: true
+    name: mindbase_certbot_www
+  # OpenResty 页面/媒体/API 缓存，纯可重建数据；project 内本地卷，不需要预创建
+  openresty_cache:
+    name: mindbase_openresty_cache
+
+networks:
+  mind-base-overlay:
+    external: true
+    name: mind-base-overlay

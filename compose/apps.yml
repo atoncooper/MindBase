@@ -23,7 +23,8 @@ services:
         NPM_REGISTRY: ${APP_NPM_REGISTRY:-https://registry.npmmirror.com}
     container_name: mind-base-frontend
     ports:
-      - "3000:3000"
+      # 仅宿主回环：对外流量统一走 openresty:80/443，8000/3000 不直接暴露。
+      - "127.0.0.1:3000:3000"
     environment:
       - NODE_ENV=production
       - NEXT_PUBLIC_API_URL=https://localhost
@@ -97,13 +98,13 @@ services:
     env_file:
       - ../.env
     environment:
-      - REDIS__URL=${REDIS__URL:-redis://:mind-base@redis:6379/1}
+      - REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
       # Rendering backend: soffice (in image) or http (Gotenberg sidecar, profile office).
       - OFFICERENDER__BACKEND=${APP_TS_OFFICE_RENDER_BACKEND:-http}
       - OFFICERENDER__HTTP__URL=${APP_TS_OFFICE_RENDER_HTTP_URL:-http://gotenberg:3000}
-      - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:-minioadmin}
-      - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin}
-      - MONGO__URI=${MONGO__URI:-mongodb://admin:mind-base@mongo:27017/?authSource=admin}
+      - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:?set_MINIO_ACCESS_KEY_in_.env}
+      - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
+      - MONGO__URI=${MONGO__URI:?set_MONGO__URI_in_.env}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - AI_GATEWAY__BASE_URL=http://106.53.220.71:18080/v1
       - LANGCHAIN_TRACING_V2=true
@@ -111,8 +112,9 @@ services:
       - LANGSMITH_PROJECT=MindBase
       - LANGSMITH_ENDPOINT=https://api.smith.langchain.com
       - SANDBOX__ENABLED=true
-      - SANDBOX__API_KEY=${APISIX_CONSUMER_KEY:-}
-      - CONTENT_MCP__API_KEY=${APISIX_CONSUMER_KEY}
+      - SANDBOX__API_KEY=${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}}
+      - CONTENT_MCP__API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:-}}
+      - APP_TASK__API_KEY=${APISIX_TS_KEY:-${APISIX_CONSUMER_KEY:-}}
       - LOG__DIR=/app/logs
       - NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
       - APP_AUTH__BASE_URL=https://app-user:8006
@@ -171,7 +173,7 @@ services:
     env_file:
       - ../.env
     environment:
-      - APPAUTH__RDBMS__URL=${RDBMS__URL:-mysql+aiomysql://mind_base:mind-base@mysql:3306/mind_base}
+      - APPAUTH__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - SECURITY__API_KEY_ENCRYPTION_KEY=${SECURITY__API_KEY_ENCRYPTION_KEY:-}
       - SECURITY__API_KEY_ENCRYPTION_KEY_FILE=/run/secrets/api_key_encryption_key
       - EMAIL__ENABLED=true
@@ -182,19 +184,19 @@ services:
       - WECHAT__APP_ID=${WECHAT__APP_ID:-}
       - WECHAT__APP_SECRET=${WECHAT__APP_SECRET:-}
       - WECHAT__REDIRECT_URI=
-      - APPAUTH__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:-}
+      - APPAUTH__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - APPAUTH__WORKER_ID=2
       - APPAUTH__LOG__OUTPUT=both
       - APPAUTH__APP_PAY__BASE_URL=https://apisix:9443
       - APPSETTINGS__APP_CLOUD__BASE_URL=https://app-cloud:8007
       - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
-      - APPBILI__RDBMS__URL=${RDBMS__URL:-mysql+aiomysql://mind_base:mind-base@mysql:3306/mind_base}
-      - MONGO__URI=${MONGO__URI:-mongodb://admin:mind-base@mongo:27017/?authSource=admin}
+      - APPBILI__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
+      - MONGO__URI=${MONGO__URI:?set_MONGO__URI_in_.env}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - APPBILI__ASR__BASE_URL=http://106.53.220.71:18080/api/v1
       - APPBILI__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
       - APPBILI__LOG__OUTPUT=both
-      - APPSETTINGS__RDBMS__URL=${RDBMS__URL:-mysql+aiomysql://mind_base:mind-base@mysql:3306/mind_base}
+      - APPSETTINGS__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - MINIO__ENDPOINT=
       - MINIO__ACCESS_KEY=
       - MINIO__SECRET_KEY=
@@ -203,9 +205,9 @@ services:
       - MINIO__PUBLIC_HOST=
       - MINIO_ACCESS_KEY=
       - MINIO_SECRET_KEY=
-      - APP_CLOUD_API_KEY=${APISIX_CONSUMER_KEY:-}
+      - APP_CLOUD_API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - APPSETTINGS__LOG__OUTPUT=both
-      - REDIS__URL=${REDIS__URL:-redis://:mind-base@redis:6379/1}
+      - REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
       - TLS__CERT_FILE=/certs/server.crt
       - TLS__KEY_FILE=/certs/server.key
       - EMAIL__FROM_EMAIL=onboarding@resend.dev
@@ -239,9 +241,9 @@ services:
     env_file:
       - ../.env
     environment:
-      - SANDBOX__DATABASE__DSN=${RDBMS__URL:-mysql+aiomysql://mind_base:mind-base@mysql:3306/mind_base}
-      - SANDBOX__AUTH__API_KEY=${APISIX_CONSUMER_KEY:-}
-      - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:-}
+      - SANDBOX__DATABASE__DSN=${RDBMS__URL:?set_RDBMS__URL_in_.env}
+      - SANDBOX__AUTH__API_KEY=${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}}
+      - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - SANDBOX__RUNTIME__TYPE=opensandbox
       - SANDBOX__RUNTIME__OPENSANDBOX__LIFECYCLE_BASE_URL=http://opensandbox-server:8080/v1
       - SANDBOX__RUNTIME__OPENSANDBOX__API_KEY=${OPENSANDBOX_API_KEY:-}
@@ -270,8 +272,8 @@ services:
       - SANDBOX__PIP_GUARD__ENABLED=${SANDBOX_PIP_GUARD_ENABLED:-true}
       - SANDBOX__PIP_GUARD__BLOCK_PACKAGE_INDEX_EGRESS=${SANDBOX_PIP_GUARD_BLOCK_EGRESS:-true}
       - MINIO__ENDPOINT=https://minio:9000
-      - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:-minioadmin}
-      - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin}
+      - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:?set_MINIO_ACCESS_KEY_in_.env}
+      - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
       - SANDBOX__ARTIFACTS__STORE=minio
       - SANDBOX__MINIO__BUCKET=sandbox-artifacts
       - SANDBOX__MINIO__PUBLIC_ENDPOINT=/minio-proxy
@@ -313,9 +315,9 @@ services:
     env_file:
       - ../.env
     environment:
-      - APPKG__RDBMS__URL=${RDBMS__URL:-mysql+aiomysql://mind_base:mind-base@mysql:3306/mind_base}
+      - APPKG__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - KG__URI=bolt+s://neo4j:7687
-      - KG__PASSWORD=${NEO4J_PASSWORD:-mind-base}
+      - KG__PASSWORD=${NEO4J_PASSWORD:?set_NEO4J_PASSWORD_in_.env}
       - MYSQL_TLS_MODE=skip-verify
       - APPKG__LOG__OUTPUT=both
       - APPKG__SERVER__INTERNAL_TOKEN=${APP_KG_INTERNAL_TOKEN:-}
@@ -349,14 +351,14 @@ services:
     env_file:
       - ../.env
     environment:
-      - APPCLOUD__RDBMS__URL=${RDBMS__URL:-mysql+aiomysql://mind_base:mind-base@mysql:3306/mind_base}
+      - APPCLOUD__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - MYSQL_TLS_MODE=skip-verify
-      - REDIS__URL=${REDIS__URL:-redis://:mind-base@redis:6379/1}
-      - MONGO__URI=${MONGO__URI:-mongodb://admin:mind-base@mongo:27017/?authSource=admin}
-      - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:-minioadmin}
-      - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin}
+      - REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
+      - MONGO__URI=${MONGO__URI:?set_MONGO__URI_in_.env}
+      - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:?set_MINIO_ACCESS_KEY_in_.env}
+      - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
-      - APPCLOUD__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:-}
+      - APPCLOUD__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - AI_GATEWAY__BASE_URL=http://106.53.220.71:18080/v1
       - MILVUS__URI=${MILVUS__URI:-http://milvus:19530}
@@ -369,7 +371,8 @@ services:
       - APPCLOUD__ATTEST__SECRET=${APP_CLOUD_ATTEST_SECRET:-}
       - APPCLOUD__KG__TOKEN=${APP_KG_INTERNAL_TOKEN:-}
       - MINIO__PUBLIC_ENDPOINT=https://localhost/mindbase/api/v1/media
-      - MINIO__EVENT_TOKEN=${MINIO_EVENT_TOKEN:-dev-minio-event-token}
+      # 空值 = MinIO 事件结算端点 fail-closed（503）；上传仍可由 complete 端点结算。生产建议配置
+      - MINIO__EVENT_TOKEN=${MINIO_EVENT_TOKEN:-}
       - APPCLOUD__ORPHAN__AUTO_DELETE=true
       - APPCLOUD__ORPHAN__GRACE_HOURS=48
       - APPCLOUD__UPLOAD__SWEEP_INTERVAL_SECONDS=5
@@ -406,17 +409,17 @@ services:
     env_file:
       - ../.env
     environment:
-      - CONTENT__DATABASE__MYSQL__URL=${RDBMS__URL:-mysql+aiomysql://mind_base:mind-base@mysql:3306/mind_base}
-      - CONTENT__DATABASE__MONGO__URI=${MONGO__URI:-mongodb://admin:mind-base@mongo:27017/?authSource=admin}
+      - CONTENT__DATABASE__MYSQL__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
+      - CONTENT__DATABASE__MONGO__URI=${MONGO__URI:?set_MONGO__URI_in_.env}
       - CONTENT__DATABASE__MONGO__DATABASE=mind_base
       - CONTENT__DATABASE__MONGO__BOARD_DATABASE=MindBase
-      - CONTENT__DATABASE__REDIS__URL=${REDIS__URL:-redis://:mind-base@redis:6379/1}
+      - CONTENT__DATABASE__REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
       - "CONTENT__DATABASE__REDIS__KEY_PREFIX=mind-base:"
       - CONTENT__LOG__OUTPUT=both
       - CONTENT__SERVER__TLS__CERT_DIR=/app/certs
       - CONTENT__SERVER__TLS__CERT=/app/certs/server.crt
       - CONTENT__SERVER__TLS__KEY=/app/certs/server.key
-      - CONTENT__INTERNAL_API_KEY=${APISIX_CONSUMER_KEY:-}
+      - CONTENT__INTERNAL_API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - MYSQL_TLS_MODE=skip-verify
       - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
     ports:
@@ -439,11 +442,11 @@ services:
     env_file:
       - ../.env
     environment:
-      - APPTASK__RDBMS__URL=mysql+aiomysql://app_task:${APPTASK_MYSQL_PASSWORD:-app-task}@app-task-mysql:3306/app_task
+      - APPTASK__RDBMS__URL=mysql+aiomysql://app_task:${APPTASK_MYSQL_PASSWORD:?set_APPTASK_MYSQL_PASSWORD_in_.env}@app-task-mysql:3306/app_task
       - APPTASK__APP__BASE_URL=https://apisix:9443
-      - APPTASK__APP__CONSUMER_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
+      - APPTASK__APP__CONSUMER_KEY=${APISIX_TASK_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
       - APPTASK__HTTP_EXECUTOR__GATEWAY_HOSTS=apisix:9443
-      - APPTASK__HTTP_EXECUTOR__GATEWAY_API_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
+      - APPTASK__HTTP_EXECUTOR__GATEWAY_API_KEY=${APISIX_TASK_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
       - APPTASK__HTTP_EXECUTOR__CA_FILE=/app/pay-certs/ca.crt
       - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
       - APPTASK__EMAIL__API_KEY=${APPTASK_EMAIL_API_KEY:-}
@@ -507,10 +510,10 @@ services:
         condition: service_completed_successfully
     environment:
       - CONTENTMCP__UPSTREAM__BASE_URL=https://apisix:9443
-      - CONTENTMCP__UPSTREAM__API_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
+      - CONTENTMCP__UPSTREAM__API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
       - CONTENTMCP__UPSTREAM__UID=
       - CONTENTMCP__SERVER__AUTH_TOKEN=${CONTENT_MCP_AUTH_TOKEN:-}
-      - CONTENTMCP__SERVER__SERVICE_API_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
+      - CONTENTMCP__SERVER__SERVICE_API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
       - CONTENTMCP__SERVER__TLS__ENABLED=true
       - CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS=
       - CONTENTMCP__SERVER__TLS__CERT_DIR=/app/certs
@@ -574,17 +577,18 @@ services:
     env_file:
       - ../.env
     environment:
-      - APPADMIN__RDBMS__URL=${RDBMS__URL:-mysql+aiomysql://mind_base:mind-base@mysql:3306/mind_base}
+      - APPADMIN__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - MYSQL_TLS_MODE=skip-verify
       - APPADMIN__SEED__USERNAME=admin
-      - APPADMIN__SEED__PASSWORD=${APPADMIN__SEED__PASSWORD:-app-admin}
+      # 空值 = app-admin-api 启动自检拒绝（Validate: seed password 为空即失败），不再回落到 app-admin
+      - APPADMIN__SEED__PASSWORD=${APPADMIN__SEED__PASSWORD:-}
       - APPADMIN__SECURITY__IP_ALLOWLIST=
       - APPADMIN__SECURITY__TRUSTED_PROXIES=172.16.0.0/12
       - APPADMIN__CLOUD_REVIEW__BASE_URL=https://app-cloud:8007
       - APPADMIN__CLOUD_REVIEW__TOKEN=${APP_CLOUD_ADMIN_REVIEW_TOKEN:-}
       - APPADMIN__SANDBOX_ADMIN__BASE_URL=https://app-sandbox:8443
       - APPADMIN__SANDBOX_ADMIN__TOKEN=${SANDBOX_ADMIN_TOKEN:-}
-      - APPADMIN__PAY_RDBMS__URL=${PAY_ADMIN_RDBMS_URL:-mysql+aiomysql://app_pay:${PAY_MYSQL_PASSWORD:-app-pay}@app-pay-mysql:3306/app_pay}
+      - APPADMIN__PAY_RDBMS__URL=${PAY_ADMIN_RDBMS_URL:-mysql+aiomysql://app_pay:${PAY_MYSQL_PASSWORD:?set_PAY_MYSQL_PASSWORD_in_.env}@app-pay-mysql:3306/app_pay}
       - APPADMIN__PAY__OPS__BASE_URL=https://apisix:9443
       - APPADMIN__PAY__OPS__KEY=${PAY_OPS_KEY:-}
       - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt

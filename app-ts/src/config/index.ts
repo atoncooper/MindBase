@@ -107,6 +107,22 @@ export interface AppConfig {
     /** total budget for delegated ASR (transcribe + poll margin) */
     asrTimeoutMs: number;
     pollIntervalMs: number;
+    /**
+     * Self-healing for abandoned/lost work: boot sweep + periodic scan of
+     * vec_tasks/vec_pages (restart, crash, lost bili:page_ready). Optional so a
+     * partial YAML override keeps the in-code defaults.
+     */
+    recovery?: {
+      enabled?: boolean;
+      /** a pending/processing record idle longer than this is abandoned (default 30m) */
+      staleMs?: number;
+      /** periodic sweep interval (default 10m; 0 = boot sweep only) */
+      intervalMs?: number;
+      /** max records revived per sweep */
+      limit?: number;
+      /** max recovery attempts per task before permanent failure */
+      maxAttempts?: number;
+    };
   };
   aiGateway: {
     baseUrl: string;
@@ -194,6 +210,17 @@ export interface AppConfig {
     cloudMaxDocs: number;
     /** cloud-doc listing page size for GET /internal/cloud/kg/documents (service caps at 100) */
     cloudListPageSize: number;
+    /**
+     * Self-healing for kg_builds rows left `processing` by a restart (they
+     * otherwise block the per-uid single-active guard forever). Optional.
+     */
+    recovery?: {
+      enabled?: boolean;
+      staleMs?: number;
+      intervalMs?: number;
+      limit?: number;
+      maxAttempts?: number;
+    };
   };
   kgGrpc: {
     /** false = KG capability fully disabled (app-kg not deployed) */

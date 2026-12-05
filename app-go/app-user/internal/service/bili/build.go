@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"app-user/internal/bili/bili"
@@ -32,21 +33,43 @@ type BuildService struct {
 	videos   *repo.VideoRepo
 	events   EventPublisher
 	resolver Resolver
+	flows    *FlowRegistry
+	// heartbeat refreshes async_tasks.updated_at while the flow runs so a long
+	// build never looks stale to the reuse guard/janitor.
+	heartbeat *TaskHeartbeat
 }
 
 func NewBuildService(cfg *config.BiliConfig, db *gorm.DB, fav *FavoriteService,
-	asr *ASRPageService, events EventPublisher, resolver Resolver) *BuildService {
+	asr *ASRPageService, events EventPublisher, resolver Resolver, flows *FlowRegistry) *BuildService {
+	if flows == nil {
+		flows = NewFlowRegistry(context.Background())
+	}
+	heartbeatInterval := 30 * time.Second
+	if cfg != nil {
+		heartbeatInterval = cfg.TaskRecovery.HeartbeatInterval()
+	}
 	return &BuildService{
 		cfg: cfg, db: db, fav: fav, asr: asr,
 		tasks: repo.NewTaskRepo(), videos: repo.NewVideoRepo(),
-		events: events, resolver: resolver,
+		events: events, resolver: resolver, flows: flows,
+		heartbeat: NewTaskHeartbeat(db, heartbeatInterval),
 	}
+}
+
+// buildStaleBefore is the reuse cutoff for build tasks: a row older than this
+// is a zombie and must not be reused (the janitor will fail it).
+func (s *BuildService) buildStaleBefore() time.Time {
+	secs := 1800
+	if s.cfg != nil && s.cfg.TaskRecovery.BuildStaleSeconds > 0 {
+		secs = s.cfg.TaskRecovery.BuildStaleSeconds
+	}
+	return time.Now().UTC().Add(-time.Duration(secs) * time.Second)
 }
 
 // TryStartBuild refuses a second concurrent build for the same uid and
 // returns the active task instead (reused=true).
 func (s *BuildService) TryStartBuild(ctx context.Context, uid int64, folderIDs []int64) (map[string]any, error) {
-	if active, err := s.tasks.FindActiveBuildByUID(ctx, s.db, uid); err != nil {
+	if active, err := s.tasks.FindActiveBuildByUID(ctx, s.db, uid, s.buildStaleBefore()); err != nil {
 		return nil, err
 	} else if active != nil {
 		return map[string]any{
@@ -57,28 +80,37 @@ func (s *BuildService) TryStartBuild(ctx context.Context, uid int64, folderIDs [
 	uidCopy := uid
 	taskID := "build-" + utils.NewTaskID()
 	target := repo.MustJSON(map[string]any{"folder_ids": folderIDs})
-	if _, err := s.tasks.Create(ctx, s.db, &uidCopy, taskID, "build", target); err != nil {
+	task, err := s.tasks.Create(ctx, s.db, &uidCopy, taskID, "build", target)
+	if err != nil {
 		return nil, err
 	}
-	s.asr.setLive(taskID, "pending", 0, "排队中")
+	if s.asr != nil {
+		s.asr.setLive(taskID, "pending", 0, "排队中")
+	}
 
-	flowCtx := context.Background()
-	go s.runBuild(flowCtx, uid, taskID, folderIDs)
+	flowCtx, done := s.flows.Begin(taskID)
+	stopHeartbeat := s.heartbeat.Start(flowCtx, task.ID)
+	go func() {
+		defer done()
+		defer stopHeartbeat()
+		s.runBuild(flowCtx, uid, taskID, task.ID, folderIDs)
+	}()
 	return map[string]any{"task_id": taskID, "status": "pending", "progress": 0, "reused": false}, nil
 }
 
 // runBuild executes folder → video → page ASR with progress + events.
-func (s *BuildService) runBuild(ctx context.Context, uid int64, taskID string, folderIDs []int64) {
-	taskRow, _ := s.tasks.GetByTaskID(ctx, s.db, taskID)
-	if taskRow == nil {
+// taskRowID is the async_tasks primary key created by TryStartBuild; ctx is the
+// cancellable flow context owned by FlowRegistry (cancel endpoint interrupts it).
+func (s *BuildService) runBuild(ctx context.Context, uid int64, taskID string, taskRowID int64, folderIDs []int64) {
+	if s.finishIfCancelled(ctx, uid, taskID, taskRowID) {
 		return
 	}
-	_ = s.tasks.Start(ctx, s.db, taskRow.ID)
+	_ = s.tasks.Start(ctx, s.db, taskRowID)
 	s.notify(ctx, uid, taskID, "processing", 5, "开始构建", nil)
 
 	client, _, err := s.resolver.Resolve(ctx, uid)
 	if err != nil {
-		s.failBuild(ctx, taskRow.ID, taskID, uid, err.Error())
+		s.failBuild(ctx, taskRowID, taskID, uid, err.Error())
 		return
 	}
 
@@ -90,7 +122,7 @@ func (s *BuildService) runBuild(ctx context.Context, uid int64, taskID string, f
 	if len(folderList) == 0 {
 		folders, err := client.GetFavorites(ctx)
 		if err != nil {
-			s.failBuild(ctx, taskRow.ID, taskID, uid, err.Error())
+			s.failBuild(ctx, taskRowID, taskID, uid, err.Error())
 			return
 		}
 		for _, f := range folders {
@@ -99,6 +131,9 @@ func (s *BuildService) runBuild(ctx context.Context, uid int64, taskID string, f
 	}
 
 	for i, mediaID := range folderList {
+		if s.finishIfCancelled(ctx, uid, taskID, taskRowID) {
+			return
+		}
 		cursorInfo := cursor{
 			"folder_index":   i,
 			"total_folders":  len(folderList),
@@ -109,7 +144,7 @@ func (s *BuildService) runBuild(ctx context.Context, uid int64, taskID string, f
 		// Resolve folder row (sync creates it when missing).
 		synced, err := s.fav.SyncVideos(ctx, uid, mediaID2FolderID(ctx, s.db, uid, mediaID), client)
 		if err != nil {
-			s.failBuild(ctx, taskRow.ID, taskID, uid, fmt.Sprintf("收藏夹 %d 同步失败: %v", mediaID, err))
+			s.failBuild(ctx, taskRowID, taskID, uid, fmt.Sprintf("收藏夹 %d 同步失败: %v", mediaID, err))
 			return
 		}
 		totalAdded += synced["added"].(int)
@@ -117,11 +152,14 @@ func (s *BuildService) runBuild(ctx context.Context, uid int64, taskID string, f
 
 		// Per-video pages → ASR.
 		if err := s.buildFolderASR(ctx, uid, mediaID, taskID, client, cursorInfo); err != nil {
-			s.failBuild(ctx, taskRow.ID, taskID, uid, err.Error())
+			s.failBuild(ctx, taskRowID, taskID, uid, err.Error())
 			return
 		}
 
 		bili.SleepJitter(ctx, 2000, 5000) // folder pause (parity)
+	}
+	if s.finishIfCancelled(ctx, uid, taskID, taskRowID) {
+		return
 	}
 
 	result := repo.MustJSON(map[string]any{
@@ -129,7 +167,7 @@ func (s *BuildService) runBuild(ctx context.Context, uid int64, taskID string, f
 		"videos_added":      totalAdded,
 		"videos_removed":    totalRemoved,
 	})
-	_ = s.tasks.Complete(ctx, s.db, taskRow.ID, result)
+	_ = s.tasks.Complete(ctx, s.db, taskRowID, result)
 	slog.Info("[BUILD] done", "task_id", taskID, "uid", uid, "folders", foldersProcessed)
 	s.notify(ctx, uid, taskID, "done", 100, "构建完成", nil)
 }
@@ -143,6 +181,9 @@ func (s *BuildService) buildFolderASR(ctx context.Context, uid int64, mediaID in
 		return err
 	}
 	for vi, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		cursor["video_index"] = vi
 		cursor["total_videos_in_folder"] = len(rows)
 		cursor["current_video_title"] = row.Title
@@ -160,6 +201,9 @@ func (s *BuildService) buildFolderASR(ctx context.Context, uid int64, mediaID in
 			continue
 		}
 		for pi, p := range pages {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			page, _ := p.(map[string]any)
 			cid := jsonInt64(page["cid"])
 			if cid == 0 {
@@ -175,6 +219,9 @@ func (s *BuildService) buildFolderASR(ctx context.Context, uid int64, mediaID in
 			// already been published by the pipeline on success).
 			if tid, _ := status["task_id"].(string); tid != "" {
 				s.waitForPage(ctx, tid)
+			}
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			bili.SleepJitter(ctx, s.cfg.Bili.VideoDelayMinMS, s.cfg.Bili.VideoDelayMaxMS)
 		}
@@ -198,13 +245,91 @@ func (s *BuildService) waitForPage(ctx context.Context, taskID string) {
 }
 
 func (s *BuildService) failBuild(ctx context.Context, rowID int64, taskID string, uid int64, msg string) {
+	if s.finishIfCancelled(ctx, uid, taskID, rowID) {
+		return
+	}
 	slog.Warn("[BUILD] failed", "task_id", taskID, "uid", uid, "err", msg)
 	_ = s.tasks.Fail(ctx, s.db, rowID, msg)
 	s.notify(ctx, uid, taskID, "failed", 100, msg, nil)
 }
 
+// finishIfCancelled reports whether the flow context was cancelled; when it
+// was, it finalizes the task as cancelled (conditional DB update, so a task
+// that already finished is never overwritten) and returns true.
+func (s *BuildService) finishIfCancelled(ctx context.Context, uid int64, taskID string, rowID int64) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	s.finishCancelled(ctx, uid, taskID, rowID)
+	return true
+}
+
+// finishCancelled finalizes a build row as cancelled and notifies the mirror /
+// event bridge. It uses a non-cancelled context so bookkeeping still lands
+// after the flow context is done.
+func (s *BuildService) finishCancelled(ctx context.Context, uid int64, taskID string, rowID int64) {
+	bg := context.WithoutCancel(ctx)
+	row, changed, err := s.tasks.CancelTask(bg, s.db, taskID, time.Now().UTC())
+	if err != nil {
+		slog.Warn("[BUILD] cancel bookkeeping failed", "task_id", taskID, "err", err)
+	}
+	if changed && row != nil {
+		if s.asr != nil {
+			s.asr.setLive(taskID, repo.TaskStatusCancelled, 0, "已取消")
+		}
+		slog.Info("[BUILD] cancelled", "task_id", taskID, "uid", uid)
+		if s.events != nil {
+			s.events.Task(bg, events.TaskEvent{TaskID: taskID, TaskType: "build", Status: repo.TaskStatusCancelled, Progress: utils.DerefInt(row.Progress), Message: "已取消"})
+		}
+	}
+}
+
+// Cancel stops a running build (in-process flow) and marks the row cancelled.
+// Idempotent: cancelling an already terminal task returns its current state.
+func (s *BuildService) Cancel(ctx context.Context, uid int64, taskID string) (map[string]any, error) {
+	row, err := s.tasks.GetByTaskID(ctx, s.db, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil || row.TaskType != repo.TaskTypeBuild || (row.UID != nil && *row.UID != uid) {
+		return nil, &utils.HTTPError{Status: http.StatusNotFound, Message: "任务不存在"}
+	}
+	status := utils.DerefStr(row.Status)
+	if status == repo.TaskStatusDone || status == repo.TaskStatusFailed || status == repo.TaskStatusCancelled {
+		return buildTaskStatus(row, false), nil
+	}
+	s.flows.Cancel(taskID)
+	row, changed, err := s.tasks.CancelTask(context.WithoutCancel(ctx), s.db, taskID, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	if changed && row != nil {
+		s.asr.setLive(taskID, repo.TaskStatusCancelled, utils.DerefInt(row.Progress), "已取消")
+		slog.Info("[BUILD] cancel requested", "task_id", taskID, "uid", uid)
+		if s.events != nil {
+			s.events.Task(context.WithoutCancel(ctx), events.TaskEvent{TaskID: taskID, TaskType: "build", Status: repo.TaskStatusCancelled, Progress: utils.DerefInt(row.Progress), Message: "已取消"})
+		}
+	}
+	return buildTaskStatus(row, changed), nil
+}
+
+// buildTaskStatus renders the cancel/status wire payload.
+func buildTaskStatus(row *model.AsyncTask, changed bool) map[string]any {
+	return map[string]any{
+		"task_id":   row.TaskID,
+		"status":    utils.DerefStr(row.Status),
+		"progress":  utils.DerefInt(row.Progress),
+		"cancelled": changed || utils.DerefStr(row.Status) == repo.TaskStatusCancelled,
+	}
+}
+
 func (s *BuildService) notify(ctx context.Context, uid int64, taskID, status string, progress int, msg string, cursor map[string]any) {
-	s.asr.setLive(taskID, status, progress, msg)
+	if s.asr != nil {
+		s.asr.setLive(taskID, status, progress, msg)
+	}
+	if s.events == nil {
+		return
+	}
 	s.events.Task(ctx, events.TaskEvent{
 		TaskID: taskID, TaskType: "build", Status: status,
 		Progress: progress, Message: msg, CurrentStep: cursor,
@@ -229,7 +354,7 @@ func mediaID2FolderID(ctx context.Context, db *gorm.DB, uid, mediaID int64) int6
 
 // ActiveTask returns the user's running build task or null.
 func (s *BuildService) ActiveTask(ctx context.Context, uid int64) (map[string]any, error) {
-	active, err := s.tasks.FindActiveBuildByUID(ctx, s.db, uid)
+	active, err := s.tasks.FindActiveBuildByUID(ctx, s.db, uid, s.buildStaleBefore())
 	if err != nil {
 		return nil, err
 	}

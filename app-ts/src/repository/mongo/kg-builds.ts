@@ -24,6 +24,10 @@ interface KgBuildDoc {
   bvid_count: number;
   /** cloud source only: documents selected for this build */
   doc_count?: number;
+  /** cloud source only: explicit document selection at start (absent = whole drive) */
+  upload_uuids?: string[];
+  /** recovery attempts spent on this build (absent on legacy rows = 0) */
+  attempts?: number;
   status: "processing" | "done" | "failed";
   progress: number;
   current_step: string;
@@ -43,6 +47,8 @@ function toRecord(doc: KgBuildDoc): KgBuildRecord {
     folderIds: doc.folder_ids,
     bvidCount: doc.bvid_count,
     ...(typeof doc.doc_count === "number" ? { docCount: doc.doc_count } : {}),
+    ...(Array.isArray(doc.upload_uuids) ? { uploadUuids: doc.upload_uuids } : {}),
+    ...(typeof doc.attempts === "number" ? { attempts: doc.attempts } : {}),
     status: doc.status,
     progress: doc.progress,
     currentStep: doc.current_step,
@@ -84,6 +90,8 @@ export class MongoKgBuildStore implements KgBuildRepository {
   private async ensureIndexes(): Promise<void> {
     await this.col.createIndex({ uid: 1, status: 1 });
     await this.col.createIndex({ uid: 1, updated_at: -1 });
+    // recovery sweep: processing rows ordered by staleness (all uids)
+    await this.col.createIndex({ status: 1, updated_at: 1 });
   }
 
   async save(record: KgBuildRecord): Promise<void> {
@@ -94,6 +102,8 @@ export class MongoKgBuildStore implements KgBuildRepository {
       folder_ids: record.folderIds,
       bvid_count: record.bvidCount,
       ...(record.docCount !== undefined ? { doc_count: record.docCount } : {}),
+      ...(record.uploadUuids ? { upload_uuids: record.uploadUuids } : {}),
+      ...(typeof record.attempts === "number" ? { attempts: record.attempts } : {}),
       status: record.status,
       progress: record.progress,
       current_step: record.currentStep,
@@ -114,6 +124,15 @@ export class MongoKgBuildStore implements KgBuildRepository {
   async findActive(uid: string): Promise<KgBuildRecord | undefined> {
     const doc = await this.col.findOne({ uid, status: "processing" }, { sort: { updated_at: -1 } });
     return doc ? toRecord(doc) : undefined;
+  }
+
+  async listStaleProcessing(cutoffMs: number, limit: number): Promise<KgBuildRecord[]> {
+    const docs = await this.col
+      .find({ status: "processing", updated_at: { $lte: cutoffMs } })
+      .sort({ updated_at: 1 })
+      .limit(Math.max(1, limit))
+      .toArray();
+    return docs.map(toRecord);
   }
 
   async close(): Promise<void> {

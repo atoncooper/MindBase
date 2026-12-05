@@ -15,8 +15,25 @@ import type { CollectionStats, Document, RagFilter, VideoContent } from "./types
  *   retrieval → workspace refinement → rerank → top_k
  * - Degraded semantics: empty results when Milvus is unavailable; on rerank failure fall
  *   back to the original order, truncated
+ * - Tenant isolation (fail-closed): the video collection is shared by every user, so a
+ *   search without a bvid scope is REJECTED (never an empty Milvus filter = whole
+ *   collection). Cloud chunks are uid-scoped by construction and stay queryable alone.
  */
 const log = createLogger("RAG");
+
+/**
+ * Thrown when a retrieval call carries no tenant scope. Callers must resolve a
+ * scope (bvids and/or uid) first; "no scope" is never widened to "all rows".
+ * Deliberately a named error (not an empty result) so HTTP/tool layers can turn
+ * it into an explicit 4xx / tool message instead of a silent, unscoped answer.
+ */
+export class RagScopeRequiredError extends Error {
+  readonly code = "RAG_SCOPE_REQUIRED";
+  constructor(message = "检索被拒绝：缺少知识库作用域（视频 bvid 与用户 uid 均为空），禁止全库检索") {
+    super(message);
+    this.name = "RagScopeRequiredError";
+  }
+}
 
 /** Cloud-drive document payload (mirrors Python cloud ingestion input). */
 export interface CloudContent {
@@ -107,24 +124,43 @@ export class RAGService {
   }
 
   /**
-   * Search: video store always queried (bvid scope when given); cloud store queried in
-   * parallel when a uid scope exists. Results merged before rerank.
+   * Search: the video store is queried only with a bvid scope (fail-closed — the
+   * collection is shared across tenants); the cloud store is queried only with a
+   * uid scope (cloud chunks are uid-scoped by construction). A call with neither
+   * scope is rejected instead of degenerating into a whole-collection scan.
+   * Results merged before rerank.
    */
   async search(query: string, k = config.search.defaultK, filter: RagFilter = {}): Promise<Document[]> {
+    const bvids = (filter.bvids ?? []).filter((b): b is string => typeof b === "string" && b.trim().length > 0);
+    const hasVideoScope = bvids.length > 0;
+    const hasCloudScope = filter.uid !== undefined && String(filter.uid).length > 0;
+    if (!hasVideoScope && !hasCloudScope) {
+      throw new RagScopeRequiredError();
+    }
+
     const effectiveK = config.rerank.enabled ? Math.max(config.rerank.topN, k) : k;
 
     const [queryVector] = await this.embeddings.embedDocuments([query]);
-    const videoFilter = this.buildVideoFilter(filter);
-    const cloudFilter = this.buildCloudFilter(filter);
+    const videoFilter = hasVideoScope ? this.buildVideoFilter({ ...filter, bvids }) : "";
+    const cloudFilter = hasCloudScope ? this.buildCloudFilter(filter) : "";
+
+    const videoSearch: Promise<Document[]> = hasVideoScope
+      ? this.store.search(queryVector, {
+          k: effectiveK,
+          filterExpr: videoFilter,
+          queryText: query,
+        })
+      : (() => {
+          // fail-closed: no bvid scope → the video leg contributes nothing (never全库)
+          log.info(
+            `[RAG] video leg skipped: no bvid scope (fail-closed) uid=${filter.uid ?? "-"} uploads=${filter.uploadUuids?.length ?? 0}`,
+          );
+          return Promise.resolve([] as Document[]);
+        })();
 
     const [videoDocs, cloudDocs] = await Promise.all([
-      this.store.search(queryVector, {
-        k: effectiveK,
-        filterExpr: videoFilter,
-        queryText: query,
-      }),
-      // cloud content is uid-scoped by construction — without a uid there is nothing to scope to
-      filter.uid !== undefined
+      videoSearch,
+      hasCloudScope
         ? this.cloudStore.search(queryVector, {
             k: effectiveK,
             filterExpr: cloudFilter,
@@ -191,11 +227,22 @@ export class RAGService {
     return `bvid == "${bvid}" && page_index == ${pageIndex}`;
   }
 
+  /**
+   * Video filter is ONLY derivable from an explicit bvid scope. Returning "" here
+   * used to mean "no filter" to Milvus = every tenant's vectors; keep this guard
+   * even though search() already rejects the empty-scope call.
+   */
   private buildVideoFilter(filter: RagFilter): string {
-    if (filter.bvids && filter.bvids.length > 0) {
-      return this.store.buildFilterExpr({ bvid: filter.bvids });
+    const bvids = (filter.bvids ?? []).filter((b): b is string => typeof b === "string" && b.trim().length > 0);
+    if (bvids.length === 0) {
+      throw new RagScopeRequiredError("video 检索必须提供 bvid 作用域（禁止全库检索）");
     }
-    return "";
+    if (bvids.length > 1000) {
+      // MilvusStore.buildFilterExpr caps the IN list at 1000 entries; under-scoping is
+      // fail-closed but silently lowers recall — make the degradation observable.
+      log.warn(`[RAG] bvid scope has ${bvids.length} items, filter truncated to 1000 (narrow the scope for recall)`);
+    }
+    return this.store.buildFilterExpr({ bvid: bvids });
   }
 
   private buildCloudFilter(filter: RagFilter): string {

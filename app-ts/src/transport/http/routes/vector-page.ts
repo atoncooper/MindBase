@@ -75,6 +75,23 @@ export function registerVectorPageRoutes(app: FastifyInstance, deps: { vectorize
     }
   });
 
+  // 失败任务重试（自愈）：只允许重置 failed 的分P，归属校验 + 配额仍按 create 语义。
+  app.post("/vec/page/retry", async (req: FastifyRequest, reply: FastifyReply) => {
+    const uid = requireUid(req);
+    if (uid === undefined) {
+      return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
+    }
+    const body = (req.body ?? {}) as { bvid?: string; cid?: number };
+    if (!body.bvid || !body.cid) {
+      return reply.status(400).send({ detail: "bvid 与 cid 必填" });
+    }
+    try {
+      return await deps.vectorizer.retryPage(uid, body.bvid, Number(body.cid));
+    } catch (err) {
+      return respondError(reply, err);
+    }
+  });
+
   app.get("/vec/page/status/:task_id", async (req: FastifyRequest, reply: FastifyReply) => {
     const uid = requireUid(req);
     if (uid === undefined) {

@@ -45,6 +45,12 @@ export interface VecTaskRecord {
   steps: VecTaskStep[];
   result?: Record<string, unknown>;
   error?: string;
+  /**
+   * Recovery attempts already spent on this task. Reset to 0 by a manual retry;
+   * the stale-task sweeper stops reviving a task once it reaches the configured
+   * cap (repeated crash/poison loops must end in an explicit failure, not churn).
+   */
+  attempts?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -58,6 +64,16 @@ export interface VectorTaskRepository {
   deleteAllPages(): Promise<void>;
   saveTask(record: VecTaskRecord): Promise<void>;
   getTask(taskId: string): Promise<VecTaskRecord | undefined>;
+  /**
+   * Recovery scan: tasks still marked pending/processing. `cutoffMs === null`
+   * means "no age filter" (boot sweep); otherwise only tasks whose updatedAt is
+   * at or before the cutoff (stale/abandoned work). Oldest first, bounded.
+   */
+  listRecoverableTasks(cutoffMs: number | null, limit: number): Promise<VecTaskRecord[]>;
+  /** Pages stuck in `processing` whose bookkeeping has not moved since the cutoff. */
+  listStaleProcessingPages(cutoffMs: number, limit: number): Promise<VecPageRecord[]>;
+  /** Latest task record for one page (retry endpoint: uid ownership + failure check). */
+  findLatestTaskForPage(bvid: string, cid: number): Promise<VecTaskRecord | undefined>;
   close(): Promise<void>;
 }
 

@@ -58,6 +58,28 @@ export interface VecTaskStatus {
   error?: string;
 }
 
+/** Recovery sweep options (boot + periodic). */
+export interface VecRecoveryOptions {
+  /** task/page records idle for longer than this are considered abandoned */
+  staleMs: number;
+  /** max records revived per sweep */
+  limit: number;
+  /** max recovery attempts per task before it ends as an explicit failure */
+  maxAttempts?: number;
+  /** boot sweep: revive recent pending tasks too (events were lost before restart) */
+  includePending?: boolean;
+  /** test seam */
+  now?: number;
+}
+
+export interface VecRecoveryReport {
+  scannedTasks: number;
+  resumed: number;
+  failed: number;
+  stalePages: number;
+  skipped: number;
+}
+
 /** ASR delegation contract — default implementation calls app-user over HTTP. */
 export interface AsrDelegate {
   ensureAsr(uid: string, bvid: string, cid: number, pageIndex: number, pageTitle: string): Promise<void>;
@@ -72,6 +94,8 @@ export class VideoVectorizerService {
   /** bounded pipeline concurrency (protects the embedding gateway + Milvus) */
   private readonly semaphore: Semaphore;
   private readonly quota?: QuotaService;
+  /** taskIds with a live pipeline in THIS process (recovery must not double-run them) */
+  private readonly activeTasks = new Set<string>();
 
   constructor(deps: {
     rag: Pick<RAGService, "addVideoContent" | "deletePageVectors" | "deleteVideo">;
@@ -144,7 +168,7 @@ export class VideoVectorizerService {
 
     const task = this.newTask(uid, bvid, cid, pageIndex, pageTitle);
     await this.tasks.saveTask(task);
-    void this.runPipeline(task.taskId, uid, bvid, cid, pageIndex, pageTitle);
+    this.enqueue(task.taskId, uid, bvid, cid, pageIndex, pageTitle);
     return { task_id: task.taskId, message: "Vectorization task created" };
   }
 
@@ -178,7 +202,7 @@ export class VideoVectorizerService {
 
     const task = this.newTask(uid, bvid, cid, pageIndex, pageTitle);
     await this.tasks.saveTask(task);
-    void this.runPipeline(task.taskId, uid, bvid, cid, pageIndex, pageTitle);
+    this.enqueue(task.taskId, uid, bvid, cid, pageIndex, pageTitle);
     return { task_id: task.taskId, message: "Re-vectorization task created" };
   }
 
@@ -261,6 +285,178 @@ export class VideoVectorizerService {
     return all.filter((p) => p.status === "done");
   }
 
+  // ── recovery / retry ──────────────────────────────────────────────
+
+  /**
+   * Persist a retryable task when a `bili:page_ready` event could not be
+   * handled. Nothing is silently dropped: the record lives in vec_tasks as
+   * pending, and the recovery sweep (boot + periodic) revives it. Idempotent:
+   * a duplicate event for a page with a live/pending task is a no-op.
+   */
+  async recordFailedEvent(input: {
+    uid: string;
+    bvid: string;
+    cid: number;
+    pageIndex?: number;
+    pageTitle?: string;
+    error: string;
+  }): Promise<{ task_id: string; deduped: boolean }> {
+    const pageIndex = input.pageIndex ?? 0;
+    const pageTitle = input.pageTitle ?? `P${pageIndex + 1}`;
+    const now = Date.now();
+    // Duplicate-delivery guard: an unfinished task for the same page already covers it.
+    const latest = await this.tasks.findLatestTaskForPage(input.bvid, input.cid);
+    if (latest && (latest.status === "pending" || latest.status === "processing") && !this.activeTasks.has(latest.taskId)) {
+      return { task_id: latest.taskId, deduped: true };
+    }
+    const task = this.newTask(input.uid, input.bvid, input.cid, pageIndex, pageTitle);
+    task.status = "pending";
+    task.error = `事件处理失败，等待恢复重试: ${input.error}`.slice(0, 500);
+    task.steps = [{ name: "event_failed", status: "failed", progress: 0, at: now }];
+    await this.tasks.saveTask(task);
+    const existing = await this.tasks.getPage(input.bvid, input.cid);
+    await this.persistPage({
+      ...(existing ?? {
+        bvid: input.bvid,
+        cid: input.cid,
+        pageIndex,
+        pageTitle,
+        status: "pending" as const,
+        chunkCount: 0,
+        updatedAt: now,
+      }),
+      status: "pending",
+      error: task.error,
+    });
+    log.warn(`[VEC] page_ready handling failed, retryable task persisted task=${task.taskId}: ${input.error}`);
+    return { task_id: task.taskId, deduped: false };
+  }
+
+  /**
+   * Manual retry gate for a FAILED page (POST /vec/page/retry): validates
+   * ownership/failure state, then reuses createTask (fresh task, attempts reset,
+   * quota still enforced).
+   */
+  async retryPage(uid: string, bvid: string, cid: number): Promise<{ task_id: string; message: string }> {
+    const page = await this.tasks.getPage(bvid, cid);
+    if (!page) throw new VecError(404, `Page not found: bvid=${bvid}, cid=${cid}`);
+    const latest = await this.tasks.findLatestTaskForPage(bvid, cid);
+    if (latest && latest.uid && latest.uid !== uid) throw new VecError(403, "无权重试此页面的任务");
+    // Retryable: an explicitly failed page/task, or a pending page that carries an
+    // error (event-failure record waiting for the periodic sweep — let the user
+    // retry immediately instead of waiting for the next tick).
+    const retryable =
+      page.status === "failed" || latest?.status === "failed" || (page.status === "pending" && Boolean(page.error));
+    if (!retryable) {
+      throw new VecError(409, "只有失败或等待恢复的分P任务可以重试（当前状态: " + page.status + "）");
+    }
+    const result = await this.createTask({
+      uid,
+      bvid,
+      cid,
+      pageIndex: page.pageIndex,
+      pageTitle: page.pageTitle || undefined,
+    });
+    if (!result.task_id) throw new VecError(429, result.message);
+    return { task_id: result.task_id, message: result.message };
+  }
+
+  /**
+   * Recovery sweep (boot + periodic): revive work abandoned by a crash/restart
+   * or by a lost/never-retried event.
+   *  - pending/processing vec_tasks (age filter unless includePending) → reset to
+   *    pending, reset the page row and re-enqueue the SAME task id (idempotent:
+   *    the pipeline skips unchanged content and rewrites vectors delete-then-insert);
+   *  - pages stuck in processing with no resumable task → failed (visible,
+   *    retryable via /vec/page/retry) instead of hanging forever.
+   * Attempts are capped so a poison task ends failed rather than churning.
+   */
+  async recoverStale(opts: VecRecoveryOptions): Promise<VecRecoveryReport> {
+    const now = opts.now ?? Date.now();
+    const staleMs = Math.max(0, opts.staleMs);
+    const cutoff = opts.includePending ? null : now - staleMs;
+    const limit = Math.max(1, opts.limit);
+    const maxAttempts = Math.max(1, opts.maxAttempts ?? 3);
+    const report: VecRecoveryReport = { scannedTasks: 0, resumed: 0, failed: 0, stalePages: 0, skipped: 0 };
+
+    let tasks: VecTaskRecord[];
+    try {
+      tasks = await this.tasks.listRecoverableTasks(cutoff, limit);
+    } catch (err) {
+      log.error(`[VEC] recovery scan failed: ${err instanceof Error ? err.message : err}`);
+      return report;
+    }
+
+    const touchedPages = new Set<string>();
+    for (const task of tasks) {
+      report.scannedTasks += 1;
+      if (this.activeTasks.has(task.taskId)) {
+        report.skipped += 1;
+        continue;
+      }
+      const attempts = (task.attempts ?? 0) + 1;
+      try {
+        if (attempts > maxAttempts) {
+          await this.failTask(task, `恢复重试次数用尽（${attempts - 1} 次），请手动重试`, attempts);
+          report.failed += 1;
+          continue;
+        }
+        const page = await this.tasks.getPage(task.bvid, task.cid);
+        await this.persistPage(
+          page
+            ? { ...page, status: "pending", error: undefined }
+            : {
+                bvid: task.bvid,
+                cid: task.cid,
+                pageIndex: task.pageIndex,
+                pageTitle: task.pageTitle,
+                status: "pending",
+                chunkCount: 0,
+                updatedAt: now,
+              },
+        );
+        await this.tasks.saveTask({
+          ...task,
+          status: "pending",
+          attempts,
+          error: `恢复重试 #${attempts}: 上次执行在重启/超时后中断`,
+          updatedAt: now,
+        });
+        this.enqueue(task.taskId, task.uid, task.bvid, task.cid, task.pageIndex, task.pageTitle);
+        touchedPages.add(`${task.bvid}:${task.cid}`);
+        report.resumed += 1;
+        log.warn(`[VEC] recovered stale task task=${task.taskId} bvid=${task.bvid} page=${task.pageIndex} attempt=${attempts}`);
+      } catch (err) {
+        report.failed += 1;
+        log.error(`[VEC] recovery failed task=${task.taskId}: ${err instanceof Error ? err.message : err}`);
+      }
+    }
+
+    // Pages stuck in processing without any resumable task (e.g. task row lost):
+    // surface them as failed so they stop hanging the UI and can be retried.
+    try {
+      const stalePages = await this.tasks.listStaleProcessingPages(now - staleMs, limit);
+      for (const page of stalePages) {
+        if (touchedPages.has(`${page.bvid}:${page.cid}`)) continue;
+        await this.persistPage({
+          ...page,
+          status: "failed",
+          error: "页面向量化在重启/超时后停止（无任务记录），请重试",
+        });
+        report.stalePages += 1;
+      }
+    } catch (err) {
+      log.error(`[VEC] stale page scan failed: ${err instanceof Error ? err.message : err}`);
+    }
+
+    if (report.scannedTasks > 0 || report.stalePages > 0) {
+      log.info(
+        `[VEC] recovery sweep scanned=${report.scannedTasks} resumed=${report.resumed} failed=${report.failed} stale_pages=${report.stalePages} skipped=${report.skipped}`,
+      );
+    }
+    return report;
+  }
+
   // ── pipeline ───────────────────────────────────────────────────────
 
   private newTask(uid: string, bvid: string, cid: number, pageIndex: number, pageTitle: string): VecTaskRecord {
@@ -278,6 +474,23 @@ export class VideoVectorizerService {
       createdAt: now,
       updatedAt: now,
     };
+  }
+
+  /** Start a pipeline exactly once per task id in this process. */
+  private enqueue(taskId: string, uid: string, bvid: string, cid: number, pageIndex: number, pageTitle: string): void {
+    if (this.activeTasks.has(taskId)) return;
+    this.activeTasks.add(taskId);
+    void this.runPipeline(taskId, uid, bvid, cid, pageIndex, pageTitle)
+      .catch((err) => log.error(`[VEC] pipeline crashed task=${taskId}: ${err instanceof Error ? err.message : err}`))
+      .finally(() => this.activeTasks.delete(taskId));
+  }
+
+  /** Explicit terminal failure for a task + its page row. */
+  private async failTask(task: VecTaskRecord, error: string, attempts: number): Promise<void> {
+    await this.tasks.saveTask({ ...task, status: "failed", error, attempts, updatedAt: Date.now() });
+    const page = await this.tasks.getPage(task.bvid, task.cid);
+    if (page) await this.persistPage({ ...page, status: "failed", error });
+    log.error(`[VEC] task failed permanently task=${task.taskId}: ${error}`);
   }
 
   private async runPipeline(
@@ -352,7 +565,16 @@ export class VideoVectorizerService {
       log.error(`[VEC] failed bvid=${bvid} cid=${cid}: ${message}`);
       await this.fail(taskId, message);
       const record = await this.tasks.getPage(bvid, cid);
-      if (record) {
+      // A RECOVERED task that fails again is scheduled for another sweep (bounded
+      // by maxAttempts) instead of going terminal on the first retry; a first-run
+      // failure keeps the historical immediate-failure semantics.
+      const task = await this.loadTask(taskId);
+      const attempts = task?.attempts ?? 0;
+      const maxAttempts = Math.max(1, config.vectorize.recovery?.maxAttempts ?? 3);
+      if (record && task && attempts > 0 && attempts < maxAttempts) {
+        await this.persistPage({ ...record, status: "pending", error: message });
+        await this.tasks.saveTask({ ...task, status: "pending", error: message, updatedAt: Date.now() });
+      } else if (record) {
         await this.persistPage({ ...record, status: "failed", error: message });
       }
     } finally {

@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ChatService } from "../../../services/chat.js";
-import type { RAGService } from "../../../rag/service.js";
+import { RagScopeRequiredError, type RAGService } from "../../../rag/service.js";
 import type { SessionDocumentRepository } from "../../../repository/session-docs.js";
 import type { SearchScope } from "../../../context/types.js";
 import type { OcrClient } from "../../../doc-parser/ocr.js";
@@ -44,7 +44,11 @@ export function registerChatRoutes(
     ocr: OcrClient;
     limiter: SlidingWindowLimiter;
     capabilities: ModelCapabilityRegistry;
-    /** folder_ids → bvids via app-kg ResolveScope; absent/unavailable = unscoped (fail-open) */
+    /**
+     * folder_ids → bvids via app-kg ResolveScope (empty folder list = all of the user's
+     * folders). Absent/failed resolution is fail-CLOSED: the turn runs without a video
+     * scope and vector_search refuses, instead of searching the shared collection.
+     */
     resolveFolderScope?: (uid: string, folderIds: number[]) => Promise<string[]>;
     /** RAG search for POST /chat/search; absent = route returns 503 */
     rag?: Pick<RAGService, "search">;
@@ -260,6 +264,62 @@ export function registerChatRoutes(
       // the agent layer only ever sees a number. Invalid values are dropped.
       const reasoningEffort = normalizeReasoningEffort(body.reasoning_effort);
 
+      // ---- Retrieval scope: resolved BEFORE the SSE stream opens, so a scope failure
+      // is a clean 4xx/503 instead of a half-open stream. The video vector collection is
+      // shared across tenants, so a turn without a server-derived bvid scope is
+      // fail-closed: vector_search refuses instead of scanning every user's data.
+      // Clients only contribute cloud-file scope (uploadUuids); bvids are NEVER taken
+      // from the request body — they are always derived from this uid's favorites.
+      const uid = getRequestContext()?.uid;
+      const requestedUploadUuids = Array.isArray(body.scope?.uploadUuids)
+        ? body.scope.uploadUuids.filter((u): u is string => typeof u === "string" && u.trim().length > 0).slice(0, 100)
+        : [];
+      const scope: SearchScope = requestedUploadUuids.length > 0 ? { uploadUuids: requestedUploadUuids } : {};
+      // numeric strings are accepted too (older clients / query-string builders); invalid
+      // entries are dropped rather than silently widening the scope
+      const folderIds = Array.isArray(body.folder_ids)
+        ? body.folder_ids
+            .map((id) => Number(id))
+            .filter((id) => Number.isInteger(id) && id > 0)
+            .slice(0, 200)
+        : [];
+      if (folderIds.length > 0) {
+        // explicit folder scope must resolve — otherwise reject, never fall back to unscoped
+        if (uid === undefined) {
+          return reply.status(401).send({ detail: "缺少用户身份（X-Uid），无法解析收藏夹检索范围" });
+        }
+        if (!deps.resolveFolderScope) {
+          return reply.status(503).send({ detail: "检索范围解析服务不可用，暂时无法按收藏夹限定范围检索" });
+        }
+        let bvids: string[] | undefined;
+        try {
+          bvids = await deps.resolveFolderScope(uid, folderIds);
+        } catch (err) {
+          log.warn(`[HTTP] folder scope resolution failed (fail-closed): ${err instanceof Error ? err.message : err}`);
+          return reply.status(503).send({ detail: "检索范围解析失败（知识图谱服务不可用），请稍后重试" });
+        }
+        if (!bvids || bvids.length === 0) {
+          return reply.status(422).send({ detail: "所选收藏夹内没有已同步的视频，无法执行限定范围检索" });
+        }
+        scope.bvids = bvids;
+      } else if (uid !== undefined && deps.resolveFolderScope) {
+        // default scope = this caller's own synced favorites (app-kg: empty folder list
+        // means all of the user's folders). A resolution failure logs and leaves the turn
+        // scope-less ON PURPOSE — the tool layer then refuses (fail-closed) instead of
+        // widening the search to the whole collection.
+        try {
+          const bvids = await deps.resolveFolderScope(uid, []);
+          if (bvids && bvids.length > 0) scope.bvids = bvids;
+          else log.info("[HTTP] default scope empty — video retrieval disabled this turn (fail-closed)");
+        } catch (err) {
+          log.warn(
+            `[HTTP] default scope resolution failed — video retrieval disabled this turn (fail-closed): ${err instanceof Error ? err.message : err}`,
+          );
+        }
+      } else if (uid !== undefined) {
+        log.warn("[HTTP] resolveFolderScope not wired — video retrieval disabled for this turn (fail-closed)");
+      }
+
       // Declare takeover of the raw response (SSE writes directly to reply.raw, Fastify no longer intervenes)
       reply.hijack();
       reply.raw.writeHead(200, {
@@ -291,20 +351,6 @@ export function registerChatRoutes(
         closed = true;
         cancel.abort();
       });
-
-      // frontend contract: folder_ids resolve to a bvid scope via app-kg (MySQL
-      // collection/favorite_folders); unavailable resolver → unscoped fail-open
-      let scope = body.scope;
-      // Identity is gateway-injected only: a body-supplied uid must never override
-      // the X-Uid derived from forward-auth (tenant boundary).
-      const uid = getRequestContext()?.uid;
-      if (body.folder_ids && body.folder_ids.length > 0 && deps.resolveFolderScope && uid !== undefined) {
-        const bvids = await deps.resolveFolderScope(uid, body.folder_ids).catch((err) => {
-          log.warn(`[HTTP] folder scope resolution failed (unscoped): ${err instanceof Error ? err.message : err}`);
-          return undefined;
-        });
-        if (bvids) scope = { ...scope, bvids };
-      }
 
       try {
         for await (const frame of deps.chat.askStream({
@@ -354,8 +400,10 @@ export function registerChatRoutes(
       );
     }
 
-  // ---- Vector search (POST /chat/search) — mirrors the Python chat router's
-  // search contract: global video search, per-bvid dedup, preview cap ----
+  // ---- Vector search (POST /chat/search): tenant-scoped by construction. The video
+  // collection is shared across users, so the query scope is derived from THIS uid's
+  // favorites via app-kg; a missing/empty scope is an explicit 4xx (fail-closed) and
+  // never a whole-collection scan. Per-bvid dedup + preview cap are unchanged.
   app.post("/chat/search", async (req: FastifyRequest, reply: FastifyReply) => {
     const uid = getRequestContext()?.uid;
     // uid 已迁移为字符串（server.ts onRequest 钩子），只判存在性
@@ -370,9 +418,23 @@ export function registerChatRoutes(
     if (!query) {
       return reply.status(400).send({ detail: "查询不能为空" });
     }
+    if (!deps.resolveFolderScope) {
+      // No scope resolver → the only possible query would be the shared collection. Refuse.
+      return reply.status(400).send({ detail: "检索范围解析不可用（app-kg 作用域解析未配置），已拒绝全库检索" });
+    }
+    let bvids: string[];
+    try {
+      bvids = await deps.resolveFolderScope(uid, []);
+    } catch (err) {
+      log.warn(`[HTTP] chat search scope resolution failed (fail-closed): ${err instanceof Error ? err.message : err}`);
+      return reply.status(503).send({ detail: "检索范围解析失败（知识图谱服务不可用），请稍后重试" });
+    }
+    if (bvids.length === 0) {
+      return reply.status(422).send({ detail: "当前账号没有已同步的收藏视频，无法检索；请先同步收藏夹后重试" });
+    }
     const k = Math.min(Math.max(Number(body.k ?? 5) || 5, 1), 100);
     try {
-      const docs = await deps.rag.search(query, k);
+      const docs = await deps.rag.search(query, k, { bvids, uid });
       const results: Array<{ bvid: string; title: string; url: string; content_preview: string }> = [];
       const seen = new Set<string>();
       for (const doc of docs) {
@@ -389,6 +451,9 @@ export function registerChatRoutes(
       }
       return { results };
     } catch (err) {
+      if (err instanceof RagScopeRequiredError) {
+        return reply.status(422).send({ detail: err.message });
+      }
       log.error(`[HTTP] chat search failed: ${err instanceof Error ? err.message : err}`);
       return reply.status(500).send({ detail: "搜索失败，请稍后重试" });
     }

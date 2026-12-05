@@ -285,6 +285,21 @@ bili:
     proxy: ""                     # optional static egress proxy (http://host:port or socks5://)
     request_timeout_seconds: 30
 
+  # Long-running task recovery (async_tasks). A task left pending/processing
+  # after a crash is failed by the janitor instead of being reused forever.
+  # Build tasks are slower (folder sync + per-page ASR), so they get 30m;
+  # a single ASR page gets 15m. Startup scans immediately, then every interval.
+  # Env overrides: APPBILI__TASK_RECOVERY__JANITOR_INTERVAL_SECONDS
+  #                APPBILI__TASK_RECOVERY__BUILD_STALE_SECONDS
+  #                APPBILI__TASK_RECOVERY__ASR_STALE_SECONDS
+  task_recovery:
+    janitor_interval_seconds: 60
+    build_stale_seconds: 1800
+    asr_stale_seconds: 900
+    # DB heartbeat while a build/ASR flow runs (< 1/3 of the stale window).
+    # Env: APPBILI__TASK_RECOVERY__HEARTBEAT_SECONDS
+    heartbeat_seconds: 30
+
   cors:
     allow_origins:
       - http://localhost:3000

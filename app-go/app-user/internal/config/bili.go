@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 	"gopkg.in/yaml.v3"
@@ -28,6 +29,64 @@ type BiliConfig struct {
 	CORS     CORSConfig      `yaml:"cors"`
 	Log      LogConfig       `yaml:"log"`
 	Internal InternalConfig  `yaml:"internal"`
+	// TaskRecovery configures the stale-task janitor + reuse cutoffs for the
+	// build/ASR long-running flows (async_tasks). Zero values fall back to the
+	// defaults applied by loadBili (60s / 1800s / 900s).
+	TaskRecovery TaskRecoveryConfig `yaml:"task_recovery"`
+}
+
+// TaskRecoveryConfig — background recovery for async_tasks.
+type TaskRecoveryConfig struct {
+	// JanitorIntervalSeconds is the scan period of the stale-task janitor
+	// (default 60).
+	JanitorIntervalSeconds int `yaml:"janitor_interval_seconds"`
+	// HeartbeatSeconds: while a build/ASR flow runs, async_tasks.updated_at is
+	// refreshed on this cadence so a healthy long task never looks stale to the
+	// reuse guards or the janitor (default 30; clamped below the stale windows).
+	HeartbeatSeconds int `yaml:"heartbeat_seconds"`
+	// BuildStaleSeconds: a build task pending/processing with updated_at older
+	// than this is considered abandoned (default 1800 = 30m).
+	BuildStaleSeconds int `yaml:"build_stale_seconds"`
+	// ASRStaleSeconds: same for ASR tasks (default 900 = 15m).
+	ASRStaleSeconds int `yaml:"asr_stale_seconds"`
+}
+
+// applyDefaults fills the zero values with the documented defaults.
+func (c *TaskRecoveryConfig) applyDefaults() {
+	if c.JanitorIntervalSeconds <= 0 {
+		c.JanitorIntervalSeconds = 60
+	}
+	if c.BuildStaleSeconds <= 0 {
+		c.BuildStaleSeconds = 1800
+	}
+	if c.ASRStaleSeconds <= 0 {
+		c.ASRStaleSeconds = 900
+	}
+	if c.HeartbeatSeconds <= 0 {
+		c.HeartbeatSeconds = 30
+	}
+	// A heartbeat slower than a third of the smallest stale window would let a
+	// healthy task look stale between beats; clamp (never below 1s).
+	maxHeartbeat := c.ASRStaleSeconds
+	if c.BuildStaleSeconds < maxHeartbeat {
+		maxHeartbeat = c.BuildStaleSeconds
+	}
+	maxHeartbeat /= 3
+	if maxHeartbeat < 1 {
+		maxHeartbeat = 1
+	}
+	if c.HeartbeatSeconds > maxHeartbeat {
+		c.HeartbeatSeconds = maxHeartbeat
+	}
+}
+
+// HeartbeatInterval is the DB heartbeat cadence for running build/ASR flows.
+func (c TaskRecoveryConfig) HeartbeatInterval() time.Duration {
+	secs := c.HeartbeatSeconds
+	if secs <= 0 {
+		secs = 30
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // InternalConfig guards the /internal/bili M2M face (AI stack reads the
@@ -89,6 +148,7 @@ func loadBili(yamlBytes []byte) (*BiliConfig, error) {
 	if err := applyBiliEnv(&cfg); err != nil {
 		return nil, err
 	}
+	cfg.TaskRecovery.applyDefaults()
 	return &cfg, nil
 }
 
@@ -174,6 +234,10 @@ func applyBiliEnv(cfg *BiliConfig) error {
 	if v := get("APPBILI__LOG__FILE__PATH"); v != "" {
 		cfg.Log.File.Path = v
 	}
+	atoi("APPBILI__TASK_RECOVERY__JANITOR_INTERVAL_SECONDS", &cfg.TaskRecovery.JanitorIntervalSeconds)
+	atoi("APPBILI__TASK_RECOVERY__HEARTBEAT_SECONDS", &cfg.TaskRecovery.HeartbeatSeconds)
+	atoi("APPBILI__TASK_RECOVERY__BUILD_STALE_SECONDS", &cfg.TaskRecovery.BuildStaleSeconds)
+	atoi("APPBILI__TASK_RECOVERY__ASR_STALE_SECONDS", &cfg.TaskRecovery.ASRStaleSeconds)
 	return nil
 }
 

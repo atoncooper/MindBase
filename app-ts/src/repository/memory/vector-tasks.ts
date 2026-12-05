@@ -52,6 +52,30 @@ export class MemoryVectorTaskStore implements VectorTaskRepository {
     return r ? { ...r, steps: [...r.steps] } : undefined;
   }
 
+  /** Recovery scan: pending/processing tasks, oldest first (cutoffMs null = no age filter). */
+  async listRecoverableTasks(cutoffMs: number | null, limit: number): Promise<VecTaskRecord[]> {
+    return [...this.tasks.values()]
+      .filter((r) => (r.status === "pending" || r.status === "processing") && (cutoffMs === null || r.updatedAt <= cutoffMs))
+      .sort((a, b) => a.updatedAt - b.updatedAt)
+      .slice(0, Math.max(1, limit))
+      .map((r) => ({ ...r, steps: [...r.steps] }));
+  }
+
+  async listStaleProcessingPages(cutoffMs: number, limit: number): Promise<VecPageRecord[]> {
+    return [...this.pages.values()]
+      .filter((r) => r.status === "processing" && r.updatedAt <= cutoffMs)
+      .sort((a, b) => a.updatedAt - b.updatedAt)
+      .slice(0, Math.max(1, limit))
+      .map((r) => ({ ...r }));
+  }
+
+  async findLatestTaskForPage(bvid: string, cid: number): Promise<VecTaskRecord | undefined> {
+    const found = [...this.tasks.values()]
+      .filter((r) => r.bvid === bvid && r.cid === cid)
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    return found ? { ...found, steps: [...found.steps] } : undefined;
+  }
+
   async close(): Promise<void> {}
 }
 

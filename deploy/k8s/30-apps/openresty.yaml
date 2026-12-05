@@ -1,0 +1,152 @@
+# OpenResty 入口 — TLS 终止 + 路由 + 页面/媒体缓存（与 compose 同一份 openresty/ 配置）。
+#
+# - Service 名称保留历史名 `nginx`：集群内既有引用/README/metallb 说明都按这个名字指入口；
+#   实际 workload 是 Deployment/openresty，镜像必须是 openresty/openresty（stock nginx
+#   无法加载配置里的 lua_shared_dict / access_by_lua_file / more_set_headers）。
+# - 配置来自两个 ConfigMap（openresty-conf / openresty-lua，见 deploy/k8s/README.md §1b），
+#   TLS 来自 Secret openresty-tls（fullchain.pem / privkey.pem / dev-ca.crt）。
+# - 视频/媒体缓存是 per-pod emptyDir（可重建）。
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx
+  labels:
+    app: openresty
+spec:
+  type: LoadBalancer
+  selector:
+    app: openresty
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+    - name: https
+      port: 443
+      targetPort: 443
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openresty
+spec:
+  # 入口是无状态（缓存 per-pod emptyDir，TLS 来自 Secret）—— 2 副本消除入口单点。
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: openresty
+  template:
+    metadata:
+      labels:
+        app: openresty
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: openresty
+      initContainers:
+        - name: wait-upstreams
+          image: busybox:1.36
+          command: ["sh", "-c", "until nc -z frontend 3000 && nc -z app-ts 8000 && nc -z apisix 9080 && nc -z minio 9000; do echo waiting for frontend/app-ts/apisix/minio; sleep 3; done"]
+      containers:
+        - name: openresty
+          image: openresty/openresty:1.27.1.2-alpine
+          imagePullPolicy: IfNotPresent
+          env:
+            # nginx.conf 里的 env 指令要求这些变量存在于进程环境；空值/缺失按各自语义降级。
+            - name: PURGE_TOKEN
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: PURGE_TOKEN, optional: true }
+            - name: HLS_REDIS_HOST
+              value: redis
+            - name: HLS_REDIS_PORT
+              value: "6380"
+            - name: HLS_REDIS_DB
+              value: "1"
+            - name: HLS_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: REDIS_PASSWORD, optional: true }
+          # nginx.conf 的 resolver 写死 Docker 内嵌 DNS 127.0.0.11（compose 专用）。K8s 下启动时
+          # 改写为本 Pod resolv.conf 的集群 DNS，再以改写后的副本启动——变量 proxy_pass
+          # ($apisix_upstream/$frontend_upstream/$minio_upstream) 才能解析。
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              NS=$(awk '/^nameserver/{print $2; exit}' /etc/resolv.conf)
+              cp /usr/local/openresty/nginx/conf/nginx.conf /tmp/nginx.conf
+              sed -i "s/127\.0\.0\.11/${NS}/g" /tmp/nginx.conf
+              mkdir -p /var/cache/openresty && chmod 0777 /var/cache/openresty
+              exec /usr/local/openresty/bin/openresty -g 'daemon off;' -c /tmp/nginx.conf
+          ports:
+            - containerPort: 80
+            - containerPort: 443
+          volumeMounts:
+            - name: conf
+              mountPath: /usr/local/openresty/nginx/conf/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            - name: conf
+              mountPath: /etc/openresty/locations.conf
+              subPath: locations.conf
+              readOnly: true
+            - name: conf
+              mountPath: /etc/openresty/public-page-cache.conf
+              subPath: public-page-cache.conf
+              readOnly: true
+            - name: lua
+              mountPath: /etc/openresty/lua
+              readOnly: true
+            - name: tls
+              mountPath: /etc/openresty/certs
+              readOnly: true
+            - name: certbot-www
+              mountPath: /var/www/certbot
+            - name: cache
+              mountPath: /var/cache/openresty
+          startupProbe:
+            httpGet:
+              path: /_edge/health
+              port: 80
+              scheme: HTTP
+            periodSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /_edge/health
+              port: 80
+              scheme: HTTP
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 80
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+      volumes:
+        - name: conf
+          configMap:
+            name: openresty-conf
+        - name: lua
+          configMap:
+            name: openresty-lua
+        - name: tls
+          secret:
+            secretName: openresty-tls
+        - name: certbot-www
+          emptyDir: {}
+        - name: cache
+          emptyDir: {}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: openresty
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: openresty

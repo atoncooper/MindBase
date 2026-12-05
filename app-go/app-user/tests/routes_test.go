@@ -84,11 +84,13 @@ func TestRouteParity(t *testing.T) {
 			"POST /knowledge/build",
 			"GET /knowledge/build/active",
 			"GET /knowledge/build/status/:task_id",
+			"POST /knowledge/build/tasks/:task_id/cancel",
 			"GET /asr/content",
 			"POST /asr/create",
 			"POST /asr/update",
 			"POST /asr/reasr",
 			"GET /asr/status/:task_id",
+			"POST /asr/tasks/:task_id/cancel",
 			"GET /asr/versions",
 		}},
 		{"settings", "8015", settingsEngine, []string{

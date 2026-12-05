@@ -16,5 +16,11 @@ export interface KgBuildRepository {
   get(taskId: string, uid: string): Promise<KgBuildRecord | undefined>;
   /** the user's active (processing) build, if any */
   findActive(uid: string): Promise<KgBuildRecord | undefined>;
+  /**
+   * Recovery scan: builds still marked processing whose bookkeeping has not
+   * moved since the cutoff (restart / crash / hung run), oldest first, bounded.
+   * Reuses the existing kg_builds collection — no extra store.
+   */
+  listStaleProcessing(cutoffMs: number, limit: number): Promise<KgBuildRecord[]>;
   close(): Promise<void>;
 }

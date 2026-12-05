@@ -426,6 +426,9 @@ create table video
     vectorized_at      datetime     null,
     vector_chunk_count int          null,
     vector_error       text         null,
+    vector_asr_version int          null,
+    kg_status          varchar(20)  null,
+    kg_version         int          null,
     created_at         datetime     null,
     updated_at         datetime     null,
     constraint uq_video_bvid_cid

@@ -1,13 +1,14 @@
 # deploy/config — 生产级组件配置（非密钥）
 
 本目录是第三方基础设施组件（etcd / Redis / MySQL / MongoDB / Milvus）的**唯一服务端配置源**，
-供 `docker-compose.yml`、`deploy/docker`、`deploy/china`、`deploy/swarm`、`deploy/k8s`
-只读挂载；K8s 用同一份文件生成 ConfigMap，避免两处维护。**只保留生产形态**（无 dev/client 档）。
+供 `docker-compose.yml`、`deploy/docker`、`deploy/k8s` 只读挂载；K8s 用同一份文件生成 ConfigMap，避免两处维护。**只保留生产形态**（无 dev/client 档）。
+
+> 历史存档：`deploy/archive/china`、`deploy/archive/swarm` 是旧拓扑快照，仍引用本目录文件但不再维护。
 
 ## 边界（强约束）
 
 - ❌ 密钥/口令/含密码 DSN 不进本目录：口令在 `.env`（compose env / K8s Secret）。
-- ❌ 第一方服务配置不在这里（各服务 `default.yaml`；APISIX `apisix/`；nginx `nginx/`）。
+- ❌ 第一方服务配置不在这里（各服务 `default.yaml`；APISIX `apisix/`；入口 `openresty/`）。
 - ✅ 硬化、持久化、日志/慢查询、TLS、以及 **容量参数**（buffer pool / cache / maxmemory / 连接数）都在这里。
 - ✅ 容量参数不写死：由各组件的 `entrypoint-autosize.sh` 按 **容器 cgroup 内存上限 + CPU 核数**
   推导，启动时生成/渲染最终配置；容器资源上限在 compose/K8s 里显式声明。
@@ -51,8 +52,8 @@
 |----|------|-------|-------|---------|--------|
 | 根 `docker-compose.yml`（生产全栈） | `etcd.conf.yml`（TLS，8G） | `redis.conf`（TLS） | base + TLS + binlog + autosize | 模板 + autosize（TLS） | `milvus.yaml` |
 | `deploy/docker`（拆分） | `etcd.conf.yml`（TLS） | `redis.plain.conf` | base + binlog + autosize | 模板 + autosize（明文） | 镜像默认 |
-| `deploy/china` | bitnami env-only（例外） | `redis.plain.conf` | base + binlog + autosize | 模板 + autosize（明文） | 镜像默认 |
-| `deploy/swarm` | `etcd.conf.yml`（TLS） | `redis.plain.conf` | base + binlog + autosize | 模板 + autosize（明文） | 镜像默认 |
+| `deploy/archive/china`（已归档） | bitnami env-only（例外） | `redis.plain.conf` | base + binlog + autosize | 模板 + autosize（明文） | 镜像默认 |
+| `deploy/archive/swarm`（已归档） | `etcd.conf.yml`（TLS） | `redis.plain.conf` | base + binlog + autosize | 模板 + autosize（明文） | 镜像默认 |
 | `deploy/k8s` | `etcd.plain.conf.yml`（4G） | `redis.plain.conf` | base + binlog + autosize | 模板 + autosize（明文） | 镜像默认 |
 
 ## 校验 / 运维
@@ -120,6 +121,6 @@ Pod 的 cgroup 上限来自 StatefulSet `resources.limits`，entrypoint 在启�
 - **Neo4j**：官方镜像 entrypoint 按 `NEO4J_*` env 生成/追加 `neo4j.conf`，挂只读配置与其
   初始化逻辑冲突；Bolt TLS 是官方推荐 env 方式。
 - **MinIO**：无配置文件（见 `minio/README.md`）。
-- **deploy/china 的 bitnami etcd**：镜像只认 `ETCD_*` env。
+- **deploy/archive/china 的 bitnami etcd**（已归档）：镜像只认 `ETCD_*` env。
 - **Higress**：配置持久化在 `data/higress` 数据目录（控制台管理）。
 - **deploy/docker、china、swarm、K8s 的 MongoDB/Milvus 数据层 TLS** 尚未同步（见 docs/tls.md §6）。

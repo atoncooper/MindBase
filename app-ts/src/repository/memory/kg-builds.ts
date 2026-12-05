@@ -22,5 +22,15 @@ export class MemoryKgBuildStore implements KgBuildRepository {
     return Promise.resolve(found ? { ...found } : undefined);
   }
 
+  listStaleProcessing(cutoffMs: number, limit: number): Promise<KgBuildRecord[]> {
+    return Promise.resolve(
+      [...this.records.values()]
+        .filter((r) => r.status === "processing" && r.updatedAt <= cutoffMs)
+        .sort((a, b) => a.updatedAt - b.updatedAt)
+        .slice(0, Math.max(1, limit))
+        .map((r) => ({ ...r, steps: [...r.steps] })),
+    );
+  }
+
   async close(): Promise<void> {}
 }

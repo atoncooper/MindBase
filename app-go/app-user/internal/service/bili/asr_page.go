@@ -43,6 +43,13 @@ type ASRPageService struct {
 	// the durable store; the mirror only accelerates polling).
 	mu   sync.RWMutex
 	live map[string]*liveTask
+
+	// flows tracks the cancellable context of the running goroutine per task id
+	// so the HTTP cancel endpoint can interrupt it (see registry.go).
+	flows *FlowRegistry
+	// heartbeat refreshes async_tasks.updated_at while a page is transcribed so
+	// a long (up to 10 min) ASR never looks stale to the reuse guard/janitor.
+	heartbeat *TaskHeartbeat
 }
 
 type liveTask struct {
@@ -68,13 +75,30 @@ type EventPublisher interface {
 }
 
 func NewASRPageService(cfg *config.BiliConfig, db *gorm.DB, content *repo.ASRContentRepo,
-	transcriber *asr.Transcriber, events EventPublisher, resolver Resolver) *ASRPageService {
+	transcriber *asr.Transcriber, events EventPublisher, resolver Resolver, flows *FlowRegistry) *ASRPageService {
+	if flows == nil {
+		flows = NewFlowRegistry(context.Background())
+	}
+	heartbeatInterval := 30 * time.Second
+	if cfg != nil {
+		heartbeatInterval = cfg.TaskRecovery.HeartbeatInterval()
+	}
 	return &ASRPageService{
 		cfg: cfg, db: db,
 		videos: repo.NewVideoRepo(), versions: repo.NewVideoVersionRepo(),
 		tasks: repo.NewTaskRepo(), content: content, transcriber: transcriber,
-		events: events, resolver: resolver, live: map[string]*liveTask{},
+		events: events, resolver: resolver, live: map[string]*liveTask{}, flows: flows,
+		heartbeat: NewTaskHeartbeat(db, heartbeatInterval),
 	}
+}
+
+// asrStaleBefore is the reuse cutoff for ASR tasks (janitor zombie guard).
+func (s *ASRPageService) asrStaleBefore() time.Time {
+	secs := 900
+	if s.cfg != nil && s.cfg.TaskRecovery.ASRStaleSeconds > 0 {
+		secs = s.cfg.TaskRecovery.ASRStaleSeconds
+	}
+	return time.Now().UTC().Add(-time.Duration(secs) * time.Second)
 }
 
 func (s *ASRPageService) setLive(taskID, status string, progress int, msg string) {
@@ -121,10 +145,15 @@ func (s *ASRPageService) CreateTask(ctx context.Context, uid int64, bvid string,
 		return map[string]any{"task_id": "", "status": "done", "progress": 100, "message": "已处理", "reused": true}, nil
 	}
 
-	// Any live task for this page (async_tasks + mirror)?
+	// Any live task for this page (async_tasks + mirror)? Stale rows are
+	// ignored: a crashed task must not be reused before the janitor fails it.
 	if existing != nil {
-		if task := s.findLiveTaskForPage(ctx, bvid, cid); task != nil {
-			return map[string]any{"task_id": task.TaskID, "status": utils.DerefStr(task.Status), "progress": utils.DerefInt(task.Progress), "message": "任务进行中", "reused": true}, nil
+		live, lerr := s.tasks.FindLiveASRTaskForPage(ctx, s.db, bvid, cid, s.asrStaleBefore())
+		if lerr != nil {
+			return nil, lerr
+		}
+		if live != nil {
+			return map[string]any{"task_id": live.TaskID, "status": utils.DerefStr(live.Status), "progress": utils.DerefInt(live.Progress), "message": "任务进行中", "reused": true}, nil
 		}
 	}
 
@@ -151,47 +180,26 @@ func (s *ASRPageService) CreateTask(ctx context.Context, uid int64, bvid string,
 	// Background processing (strong reference — the goroutine owns the flow).
 	// task.ID (the async_tasks primary key) is handed over directly so every
 	// progress/complete/fail UPDATE is a primary-key write instead of a
-	// task_id lookup + UPDATE.
-	flowCtx := context.Background()
-	go s.ProcessPage(flowCtx, uid, taskID, task.ID, existing.ID, bvid, cid, pageIndex)
+	// task_id lookup + UPDATE. The flow context is registered so the cancel
+	// endpoint can interrupt it.
+	flowCtx, done := s.flows.Begin(taskID)
+	stopHeartbeat := s.heartbeat.Start(flowCtx, task.ID)
+	go func() {
+		defer done()
+		defer stopHeartbeat()
+		s.ProcessPage(flowCtx, uid, taskID, task.ID, existing.ID, bvid, cid, pageIndex)
+	}()
 
 	return map[string]any{"task_id": taskID, "status": "pending", "progress": 0, "message": "已创建", "reused": false}, nil
-}
-
-// findLiveTaskForPage returns the in-flight ASR task for one page (bvid+cid).
-//
-// Query shape is intentionally kept as "newest pending/processing asr rows,
-// LIMIT 50, match the JSON target in memory": it is fully served by the
-// async_tasks (task_type, status, id) index added in db/system.sql and
-// db/migrations/20261107_user_perf_indexes.sql — MySQL walks that index
-// backwards for ORDER BY id DESC, filters status in (pending, processing) and
-// stops after 50 entries. async_tasks.target is JSON and cannot be indexed by
-// (bvid, cid), so the in-memory scan over at most 50 rows replaces a per-page
-// lookup query.
-func (s *ASRPageService) findLiveTaskForPage(ctx context.Context, bvid string, cid int64) *model.AsyncTask {
-	// async_tasks rows whose target matches the page and status pending/processing.
-	var rows []model.AsyncTask
-	if err := s.db.WithContext(ctx).
-		Where("task_type = ? AND status IN (?, ?)", "asr", "pending", "processing").
-		Order("id DESC").Limit(50).Find(&rows).Error; err != nil {
-		return nil
-	}
-	for i := range rows {
-		var target map[string]any
-		if jsonUnmarshal(rows[i].Target, &target) != nil {
-			continue
-		}
-		if target["bvid"] == bvid && jsonInt64(target["cid"]) == cid {
-			return &rows[i]
-		}
-	}
-	return nil
 }
 
 // ProcessPage runs the full pipeline: progress 10 获取音频 → 25 下载 → 55 ASR
 // → 85 落库 → 100 done. Failures mark the task failed and force
 // is_processed=false.
 func (s *ASRPageService) ProcessPage(ctx context.Context, uid int64, taskID string, taskRowID, videoRowID int64, bvid string, cid int64, pageIndex int) {
+	if s.finishIfCancelled(ctx, taskID, taskRowID, videoRowID) {
+		return
+	}
 	client, _, err := s.resolver.Resolve(ctx, uid)
 	if err != nil {
 		s.failTask(ctx, taskID, taskRowID, videoRowID, err.Error())
@@ -201,11 +209,19 @@ func (s *ASRPageService) ProcessPage(ctx context.Context, uid int64, taskID stri
 	step := func(progress int, msg string) {
 		s.setLive(taskID, "processing", progress, msg)
 		_ = s.tasks.UpdateProgress(ctx, s.db, taskRowID, progress, "", "")
-		s.events.Task(ctx, events.TaskEvent{TaskID: taskID, TaskType: "asr", Status: "processing", Progress: progress, Message: msg})
+		if s.events != nil {
+			s.events.Task(ctx, events.TaskEvent{TaskID: taskID, TaskType: "asr", Status: "processing", Progress: progress, Message: msg})
+		}
 	}
 
+	if s.finishIfCancelled(ctx, taskID, taskRowID, videoRowID) {
+		return
+	}
 	step(10, "获取音频信息")
 	audioURL := client.GetAudioURL(ctx, bvid, cid)
+	if s.finishIfCancelled(ctx, taskID, taskRowID, videoRowID) {
+		return
+	}
 	if audioURL == "" {
 		s.failTask(ctx, taskID, taskRowID, videoRowID, "无法获取音频流地址")
 		return
@@ -250,6 +266,9 @@ func (s *ASRPageService) ProcessPage(ctx context.Context, uid int64, taskID stri
 		}
 	}
 
+	if s.finishIfCancelled(ctx, taskID, taskRowID, videoRowID) {
+		return
+	}
 	if downloaded {
 		if st, serr := os.Stat(local); serr == nil {
 			slog.Info("[ASR][DEBUG] downloaded", "size", st.Size())
@@ -261,6 +280,9 @@ func (s *ASRPageService) ProcessPage(ctx context.Context, uid int64, taskID stri
 			return
 		}
 		files = append(files, wav)
+		if s.finishIfCancelled(ctx, taskID, taskRowID, videoRowID) {
+			return
+		}
 
 		step(55, "Running ASR")
 		chunkSeconds := 1200
@@ -297,11 +319,17 @@ func (s *ASRPageService) ProcessPage(ctx context.Context, uid int64, taskID stri
 		}
 	}
 
+	if s.finishIfCancelled(ctx, taskID, taskRowID, videoRowID) {
+		return
+	}
 	if strings.TrimSpace(text) == "" || len([]rune(strings.TrimSpace(text))) < s.cfg.ASR.MinTextChars {
 		s.failTask(ctx, taskID, taskRowID, videoRowID, "ASR 结果过短或为空")
 		return
 	}
 
+	if s.finishIfCancelled(ctx, taskID, taskRowID, videoRowID) {
+		return
+	}
 	step(85, "写入数据库")
 	row, err := s.videos.GetByBvidCid(ctx, s.db, bvid, cid)
 	if err != nil || row == nil {
@@ -328,6 +356,9 @@ func (s *ASRPageService) ProcessPage(ctx context.Context, uid int64, taskID stri
 		s.failTask(ctx, taskID, taskRowID, videoRowID, fmt.Sprintf("写入版本失败: %v", err))
 		return
 	}
+	if s.finishIfCancelled(ctx, taskID, taskRowID, videoRowID) {
+		return
+	}
 	if err := s.videos.MarkProcessed(ctx, s.db, row.ID, prevVersion); err != nil {
 		s.failTask(ctx, taskID, taskRowID, videoRowID, fmt.Sprintf("更新状态失败: %v", err))
 		return
@@ -336,8 +367,10 @@ func (s *ASRPageService) ProcessPage(ctx context.Context, uid int64, taskID stri
 	s.setLive(taskID, "done", 100, "完成")
 	_ = s.tasks.Complete(ctx, s.db, taskRowID, repo.MustJSON(map[string]any{"bvid": bvid, "cid": cid, "version": newVersion}))
 	slog.Info("[ASR] page done", "bvid", bvid, "cid", cid, "version", newVersion, "task_id", taskID)
-	s.events.Task(ctx, events.TaskEvent{TaskID: taskID, TaskType: "asr", Status: "done", Progress: 100, Message: "完成"})
-	s.events.PageReady(ctx, events.PageReadyEvent{UID: uid, BvID: bvid, CID: cid, Version: newVersion, TaskID: taskID})
+	if s.events != nil {
+		s.events.Task(ctx, events.TaskEvent{TaskID: taskID, TaskType: "asr", Status: "done", Progress: 100, Message: "完成"})
+		s.events.PageReady(ctx, events.PageReadyEvent{UID: uid, BvID: bvid, CID: cid, Version: newVersion, TaskID: taskID})
+	}
 }
 
 // transcribeChunks runs chunk transcriptions with bounded parallelism,
@@ -368,13 +401,84 @@ func (s *ASRPageService) transcribeChunks(ctx context.Context, chunks []string) 
 }
 
 func (s *ASRPageService) failTask(ctx context.Context, taskID string, taskRowID, videoRowID int64, msg string) {
+	if s.finishIfCancelled(ctx, taskID, taskRowID, videoRowID) {
+		return
+	}
 	slog.Warn("[ASR] page failed", "task_id", taskID, "video_row", videoRowID, "err", msg)
 	s.setLive(taskID, "failed", 100, msg)
 	if videoRowID > 0 {
 		_ = s.videos.MarkUnprocessed(ctx, s.db, videoRowID)
 	}
 	_ = s.tasks.Fail(ctx, s.db, taskRowID, msg)
-	s.events.Task(ctx, events.TaskEvent{TaskID: taskID, TaskType: "asr", Status: "failed", Progress: 100, Message: msg})
+	if s.events != nil {
+		s.events.Task(ctx, events.TaskEvent{TaskID: taskID, TaskType: "asr", Status: "failed", Progress: 100, Message: msg})
+	}
+}
+
+// finishIfCancelled reports whether the flow context was cancelled and, if so,
+// finalizes the row as cancelled (idempotent; never overwrites a final row).
+func (s *ASRPageService) finishIfCancelled(ctx context.Context, taskID string, taskRowID, videoRowID int64) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	s.finishCancelled(ctx, taskID, taskRowID)
+	return true
+}
+
+// finishCancelled finalizes an ASR task as cancelled. Bookkeeping uses a
+// non-cancelled context so the DB update still lands after ctx is done.
+func (s *ASRPageService) finishCancelled(ctx context.Context, taskID string, taskRowID int64) {
+	bg := context.WithoutCancel(ctx)
+	row, changed, err := s.tasks.CancelTask(bg, s.db, taskID, time.Now().UTC())
+	if err != nil {
+		slog.Warn("[ASR] cancel bookkeeping failed", "task_id", taskID, "err", err)
+	}
+	if changed && row != nil {
+		s.setLive(taskID, repo.TaskStatusCancelled, 0, "已取消")
+		slog.Info("[ASR] cancelled", "task_id", taskID)
+		if s.events != nil {
+			s.events.Task(bg, events.TaskEvent{TaskID: taskID, TaskType: "asr", Status: repo.TaskStatusCancelled, Progress: utils.DerefInt(row.Progress), Message: "已取消"})
+		}
+	}
+}
+
+// CancelTask stops a running ASR flow and marks the row cancelled. Idempotent:
+// a terminal task returns its current state.
+func (s *ASRPageService) CancelTask(ctx context.Context, uid int64, taskID string) (map[string]any, error) {
+	row, err := s.tasks.GetByTaskID(ctx, s.db, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil || row.TaskType != repo.TaskTypeASR || (row.UID != nil && *row.UID != uid) {
+		return nil, &utils.HTTPError{Status: http.StatusNotFound, Message: "任务不存在"}
+	}
+	status := utils.DerefStr(row.Status)
+	if status == repo.TaskStatusDone || status == repo.TaskStatusFailed || status == repo.TaskStatusCancelled {
+		return asrTaskStatus(row, false), nil
+	}
+	s.flows.Cancel(taskID)
+	row, changed, err := s.tasks.CancelTask(context.WithoutCancel(ctx), s.db, taskID, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	if changed && row != nil {
+		s.setLive(taskID, repo.TaskStatusCancelled, utils.DerefInt(row.Progress), "已取消")
+		slog.Info("[ASR] cancel requested", "task_id", taskID, "uid", uid)
+		if s.events != nil {
+			s.events.Task(context.WithoutCancel(ctx), events.TaskEvent{TaskID: taskID, TaskType: "asr", Status: repo.TaskStatusCancelled, Progress: utils.DerefInt(row.Progress), Message: "已取消"})
+		}
+	}
+	return asrTaskStatus(row, changed), nil
+}
+
+// asrTaskStatus renders the cancel/status wire payload.
+func asrTaskStatus(row *model.AsyncTask, changed bool) map[string]any {
+	return map[string]any{
+		"task_id":   row.TaskID,
+		"status":    utils.DerefStr(row.Status),
+		"progress":  utils.DerefInt(row.Progress),
+		"cancelled": changed || utils.DerefStr(row.Status) == repo.TaskStatusCancelled,
+	}
 }
 
 // GetContent — MongoDB first, MySQL fallback (parity with get_content).
@@ -451,13 +555,20 @@ func (s *ASRPageService) ReASR(ctx context.Context, uid int64, bvid string, page
 	return s.CreateTask(ctx, uid, bvid, row.CID, row.PageIndex, utils.DerefStr(row.PageTitle))
 }
 
-// GetTaskStatus polls the durable store first, then the mirror.
-func (s *ASRPageService) GetTaskStatus(_ context.Context, taskID string) map[string]any {
+// GetTaskStatus reads the fast in-memory mirror first, then the durable
+// async_tasks row (survives restarts and shows cancelled/stale-recovered rows).
+func (s *ASRPageService) GetTaskStatus(ctx context.Context, taskID string) map[string]any {
 	s.mu.RLock()
 	lv := s.live[taskID]
 	s.mu.RUnlock()
 	if lv != nil {
 		return map[string]any{"task_id": taskID, "status": lv.status, "progress": lv.progress, "message": lv.message}
+	}
+	if row, err := s.tasks.GetByTaskID(ctx, s.db, taskID); err == nil && row != nil {
+		return map[string]any{
+			"task_id": taskID, "status": utils.DerefStr(row.Status),
+			"progress": utils.DerefInt(row.Progress), "message": utils.DerefStr(row.Error),
+		}
 	}
 	return map[string]any{"task_id": taskID, "status": "unknown", "progress": 0, "message": "任务不存在或已过期"}
 }

@@ -105,8 +105,37 @@ export interface BuildStartResult {
   completion?: Promise<void>;
 }
 
+export interface KgBuildRecoveryOptions {
+  /** processing rows older than this are considered abandoned */
+  staleMs: number;
+  /** max builds revived per sweep */
+  limit: number;
+  /** max recovery attempts per build before it is failed permanently */
+  maxAttempts?: number;
+  /** test seam */
+  now?: number;
+}
+
+export interface KgBuildRecoveryReport {
+  scanned: number;
+  resumed: number;
+  failed: number;
+  skipped: number;
+}
+
 export class KgService {
+  /** taskIds whose background run is live in THIS process (avoid double-resume). */
+  private readonly running = new Set<string>();
+
   constructor(private readonly deps: KgServiceDeps) {}
+
+  /** Register a background run so the recovery sweep never double-enqueues it. */
+  private track(taskId: string, run: Promise<void>): Promise<void> {
+    this.running.add(taskId);
+    return run.finally(() => {
+      this.running.delete(taskId);
+    });
+  }
 
   /** Neo4j reachable (checked through the graph store's stats round-trip). */
   async isAvailable(): Promise<boolean> {
@@ -159,7 +188,7 @@ export class KgService {
       updatedAt: now,
     };
     await this.deps.builds.save(record);
-    const completion = this.runVideo(record, bvids);
+    const completion = this.track(record.taskId, this.runVideo(record, bvids));
     log.info(`[KG] build started task_id=${record.taskId} uid=${uid} bvids=${bvids.length}`);
     return { taskId: record.taskId, reused: false, completion };
   }
@@ -179,6 +208,7 @@ export class KgService {
       folderIds: [],
       bvidCount: 0,
       docCount: targets.length,
+      ...(uploadUuids.length > 0 ? { uploadUuids: [...uploadUuids] } : {}),
       status: "processing",
       progress: 0,
       currentStep: "init",
@@ -187,7 +217,7 @@ export class KgService {
       updatedAt: now,
     };
     await this.deps.builds.save(record);
-    const completion = this.runCloud(record, targets);
+    const completion = this.track(record.taskId, this.runCloud(record, targets));
     log.info(`[KG] cloud build started task_id=${record.taskId} uid=${uid} docs=${targets.length}`);
     return { taskId: record.taskId, reused: false, completion };
   }
@@ -239,6 +269,86 @@ export class KgService {
 
   active(uid: string): Promise<KgBuildRecord | undefined> {
     return this.deps.builds.findActive(uid);
+  }
+
+  /**
+   * Recovery sweep (boot + periodic): revive builds left `processing` by a
+   * crash/restart. Reuses the SAME task record (idempotent — per-page/per-doc
+   * pipelines skip unchanged work), re-resolves the original scope, and caps the
+   * attempts so a poison build ends as an explicit `failed` instead of looping.
+   * Never throws: a sweep failure is logged and the other records continue.
+   */
+  async recoverStaleBuilds(opts: KgBuildRecoveryOptions): Promise<KgBuildRecoveryReport> {
+    const now = opts.now ?? Date.now();
+    const cutoff = now - Math.max(0, opts.staleMs);
+    const maxAttempts = Math.max(1, opts.maxAttempts ?? 2);
+    const report: KgBuildRecoveryReport = { scanned: 0, resumed: 0, failed: 0, skipped: 0 };
+
+    let stale: KgBuildRecord[];
+    try {
+      stale = await this.deps.builds.listStaleProcessing(cutoff, Math.max(1, opts.limit));
+    } catch (err) {
+      log.error("[KG] recovery scan failed: " + (err instanceof Error ? err.message : String(err)));
+      return report;
+    }
+
+    for (const record of stale) {
+      report.scanned += 1;
+      if (this.running.has(record.taskId)) {
+        report.skipped += 1;
+        continue;
+      }
+      const attempts = (record.attempts ?? 0) + 1;
+      const reset: KgBuildRecord = {
+        ...record,
+        attempts,
+        status: "processing",
+        progress: 0,
+        currentStep: "recovered",
+        error: undefined,
+        steps: [...record.steps.slice(-48), { name: "recovered", status: "processing", progress: 0, at: now }],
+        updatedAt: now,
+      };
+      if (attempts > maxAttempts) {
+        await this.deps.builds
+          .save({ ...reset, status: "failed", error: `恢复重试次数用尽（${attempts - 1} 次），请重新触发构建`, updatedAt: now })
+          .catch((err) => log.error("[KG] recovery persist failed: " + (err instanceof Error ? err.message : String(err))));
+        report.failed += 1;
+        continue;
+      }
+      try {
+        if (record.source === "cloud") {
+          const targets = await this.collectCloudDocs(record.uid, record.uploadUuids ?? []);
+          if (targets.length === 0) throw new Error("云盘文档范围内没有可恢复的目标文件");
+          reset.docCount = targets.length;
+          await this.deps.builds.save(reset);
+          void this.track(record.taskId, this.runCloud(reset, targets));
+        } else {
+          const bvids = await this.deps.graph.resolveScope(record.uid, record.folderIds);
+          if (bvids.length === 0) throw new Error("收藏夹范围内没有可恢复的视频（请先同步收藏夹）");
+          reset.bvidCount = bvids.length;
+          await this.deps.builds.save(reset);
+          void this.track(record.taskId, this.runVideo(reset, bvids));
+        }
+        report.resumed += 1;
+        log.warn(
+          `[KG] recovered stale build task_id=${record.taskId} uid=${record.uid} source=${record.source} attempt=${attempts}`,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        await this.deps.builds
+          .save({ ...reset, status: "failed", error: `恢复失败: ${message}`, updatedAt: now })
+          .catch((saveErr) => log.error("[KG] recovery persist failed: " + (saveErr instanceof Error ? saveErr.message : String(saveErr))));
+        report.failed += 1;
+        log.error(`[KG] recovery failed task_id=${record.taskId}: ${message}`);
+      }
+    }
+    if (report.scanned > 0) {
+      log.info(
+        `[KG] recovery sweep scanned=${report.scanned} resumed=${report.resumed} failed=${report.failed} skipped=${report.skipped}`,
+      );
+    }
+    return report;
   }
 
   /** Background video run: per-page concurrency + failure isolation + progress.

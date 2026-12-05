@@ -13,6 +13,13 @@
 #   PAY_READONLY_KEY      pay_readonly consumer (membership reads)
 #   PAY_OPS_KEY           pay_ops consumer (grant / refund); app-admin uses it
 #
+# Optional per-service internal keys (Wave2 key split); each falls back to
+# APISIX_CONSUMER_KEY so an unmodified .env keeps the single-key behavior:
+#   APISIX_TS_KEY         internal_ts      (app-ts -> app-task M2M routes)
+#   APISIX_MCP_KEY        internal_mcp     (app-content-mcp -> note/board/quiz)
+#   APISIX_SANDBOX_KEY    internal_sandbox (app-ts -> app-sandbox control plane)
+#   APISIX_TASK_KEY       internal_task    (app-task executor -> app-ts/pay)
+#
 # Usage: render-config.sh <template> <output>
 set -eu
 
@@ -51,8 +58,18 @@ pay_ops=${PAY_OPS_KEY:-$(random_key)}
 # 与 app-pay 的 ${PAY_INTERNAL_KEY:${APISIX_CONSUMER_KEY:}} 默认值保持一致。
 pay_internal=${PAY_INTERNAL_KEY:-${APISIX_CONSUMER_KEY:-}}
 
+# Per-service internal keys: dedicated value when configured, shared key otherwise.
+ts_key=${APISIX_TS_KEY:-$APISIX_CONSUMER_KEY}
+mcp_key=${APISIX_MCP_KEY:-$APISIX_CONSUMER_KEY}
+sandbox_key=${APISIX_SANDBOX_KEY:-$APISIX_CONSUMER_KEY}
+task_key=${APISIX_TASK_KEY:-$APISIX_CONSUMER_KEY}
+
 sed \
   -e "s|__APISIX_CONSUMER_KEY__|$(escape_sed "$APISIX_CONSUMER_KEY")|g" \
+  -e "s|__APISIX_TS_KEY__|$(escape_sed "$ts_key")|g" \
+  -e "s|__APISIX_MCP_KEY__|$(escape_sed "$mcp_key")|g" \
+  -e "s|__APISIX_SANDBOX_KEY__|$(escape_sed "$sandbox_key")|g" \
+  -e "s|__APISIX_TASK_KEY__|$(escape_sed "$task_key")|g" \
   -e "s|__PAY_INTERNAL_KEY__|$(escape_sed "$pay_internal")|g" \
   -e "s|__PAY_READONLY_KEY__|$(escape_sed "$pay_readonly")|g" \
   -e "s|__PAY_OPS_KEY__|$(escape_sed "$pay_ops")|g" \
@@ -84,7 +101,7 @@ if grep -q '__APISIX_TLS_CERT_PEM__' "$out"; then
   fi
 fi
 
-if grep -q '__APISIX_CONSUMER_KEY__\|__PAY_READONLY_KEY__\|__PAY_OPS_KEY__\|__PAY_INTERNAL_KEY__\|__APISIX_TLS_' "$out"; then
+if grep -q '__APISIX_CONSUMER_KEY__\|__APISIX_TS_KEY__\|__APISIX_MCP_KEY__\|__APISIX_SANDBOX_KEY__\|__APISIX_TASK_KEY__\|__PAY_READONLY_KEY__\|__PAY_OPS_KEY__\|__PAY_INTERNAL_KEY__\|__APISIX_TLS_' "$out"; then
   echo "[apisix-config] placeholder left after render; check template" >&2
   exit 1
 fi

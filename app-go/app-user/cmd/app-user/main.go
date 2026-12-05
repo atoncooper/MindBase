@@ -244,9 +244,22 @@ func main() {
 	publisher := events.NewPublisher(sharedRedis)
 	contentRepo := repo.NewASRContentRepo(mongoStore.Database())
 	transcriber := asr.NewTranscriber(cfgBili)
-	asrSvc := biliservice.NewASRPageService(cfgBili, biliGDB, contentRepo, transcriber, publisher, resolver)
+	// In-process cancellation registry shared by build/ASR flows: the cancel
+	// endpoints interrupt the goroutine, the janitor handles rows left behind by
+	// a crash. Parented to bgCtx so shutdown cancels every running flow.
+	flows := biliservice.NewFlowRegistry(bgCtx)
+	asrSvc := biliservice.NewASRPageService(cfgBili, biliGDB, contentRepo, transcriber, publisher, resolver, flows)
 	favSvc := biliservice.NewFavoriteService(biliGDB)
-	buildSvc := biliservice.NewBuildService(cfgBili, biliGDB, favSvc, asrSvc, publisher, resolver)
+	buildSvc := biliservice.NewBuildService(cfgBili, biliGDB, favSvc, asrSvc, publisher, resolver, flows)
+	// Stale-task janitor: immediate scan at startup + periodic recovery of
+	// pending/processing build (30m) / asr (15m) rows abandoned by a crash.
+	janitor := biliservice.NewTaskJanitor(biliGDB, publisher, cfgBili.TaskRecovery, flows)
+	go janitor.Run(bgCtx)
+	slog.Info("[TASK_JANITOR] started",
+		"interval_s", cfgBili.TaskRecovery.JanitorIntervalSeconds,
+		"build_stale_s", cfgBili.TaskRecovery.BuildStaleSeconds,
+		"asr_stale_s", cfgBili.TaskRecovery.ASRStaleSeconds,
+		"heartbeat_s", cfgBili.TaskRecovery.HeartbeatSeconds)
 	scopeSvc := biliservice.NewKnowledgeScopeService(biliGDB)
 	pagesSvc := biliservice.NewVideoPagesService(biliGDB)
 	biliEngine := bilirouter.New(bilirouter.Deps{

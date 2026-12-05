@@ -15,6 +15,24 @@ import (
 	"gorm.io/gorm"
 )
 
+// async_tasks task types / lifecycle statuses (shared vocabulary with the
+// service layer and the janitor). The table is shared with the AI stack's
+// vec_page rows, so every update stays scoped to a task_type.
+const (
+	TaskTypeBuild = "build"
+	TaskTypeASR   = "asr"
+
+	TaskStatusPending    = "pending"
+	TaskStatusProcessing = "processing"
+	TaskStatusDone       = "done"
+	TaskStatusFailed     = "failed"
+	TaskStatusCancelled  = "cancelled"
+
+	// StaleRecoveryError is persisted as async_tasks.error when the janitor
+	// fails an abandoned pending/processing row.
+	StaleRecoveryError = "stale recovery"
+)
+
 // ── Video (ASR state machine) ────────────────────────────────────────
 
 type VideoRepo struct{}
@@ -277,13 +295,14 @@ func (TaskRepo) GetByTaskID(ctx context.Context, db *gorm.DB, taskID string) (*m
 	return &t, nil
 }
 
-// Start marks processing (progress=5).
+// Start marks processing (progress=5). Conditional on pending: a cancelled or
+// already-final row must not be resurrected by a racing flow.
 func (TaskRepo) Start(ctx context.Context, db *gorm.DB, id int64) error {
 	now := time.Now().UTC()
 	progress := 5
-	status := "processing"
-	return db.WithContext(ctx).Model(&model.AsyncTask{}).Where("id = ?", id).
-		Updates(map[string]any{"status": status, "progress": progress, "updated_at": now}).Error
+	return db.WithContext(ctx).Model(&model.AsyncTask{}).
+		Where("id = ? AND status = ?", id, TaskStatusPending).
+		Updates(map[string]any{"status": TaskStatusProcessing, "progress": progress, "updated_at": now}).Error
 }
 
 // UpdateProgress advances progress/message (steps JSON replaced wholesale).
@@ -296,16 +315,20 @@ func (TaskRepo) UpdateProgress(ctx context.Context, db *gorm.DB, id int64, progr
 	if resultJSON != "" {
 		updates["result"] = resultJSON
 	}
-	return db.WithContext(ctx).Model(&model.AsyncTask{}).Where("id = ?", id).Updates(updates).Error
+	return db.WithContext(ctx).Model(&model.AsyncTask{}).
+		Where("id = ? AND status IN (?, ?)", id, TaskStatusPending, TaskStatusProcessing).
+		Updates(updates).Error
 }
 
 // Complete / Fail finalize with completed_at (status-dependent stamping,
-// parity with the Python repository).
+// parity with the Python repository). Both are conditional on the task still
+// being active so a late goroutine can never overwrite cancelled/failed/done.
 func (TaskRepo) Complete(ctx context.Context, db *gorm.DB, id int64, resultJSON string) error {
 	now := time.Now().UTC()
 	status := "done"
 	progress := 100
-	return db.WithContext(ctx).Model(&model.AsyncTask{}).Where("id = ?", id).
+	return db.WithContext(ctx).Model(&model.AsyncTask{}).
+		Where("id = ? AND status IN (?, ?)", id, TaskStatusPending, TaskStatusProcessing).
 		Updates(map[string]any{"status": status, "progress": progress,
 			"result": resultJSON, "completed_at": now, "updated_at": now}).Error
 }
@@ -313,16 +336,20 @@ func (TaskRepo) Complete(ctx context.Context, db *gorm.DB, id int64, resultJSON 
 func (TaskRepo) Fail(ctx context.Context, db *gorm.DB, id int64, errMsg string) error {
 	now := time.Now().UTC()
 	status := "failed"
-	return db.WithContext(ctx).Model(&model.AsyncTask{}).Where("id = ?", id).
+	return db.WithContext(ctx).Model(&model.AsyncTask{}).
+		Where("id = ? AND status IN (?, ?)", id, TaskStatusPending, TaskStatusProcessing).
 		Updates(map[string]any{"status": status, "error": errMsg,
 			"completed_at": now, "updated_at": now}).Error
 }
 
-// FindActiveBuildByUID returns the pending/processing build row for a uid.
-func (TaskRepo) FindActiveBuildByUID(ctx context.Context, db *gorm.DB, uid int64) (*model.AsyncTask, error) {
+// FindActiveBuildByUID returns the active build row for a uid. Rows whose
+// updated_at is older than staleBefore are ignored (janitor zombies): without
+// this cutoff a crashed build would be reused forever before the janitor runs.
+func (TaskRepo) FindActiveBuildByUID(ctx context.Context, db *gorm.DB, uid int64, staleBefore time.Time) (*model.AsyncTask, error) {
 	var t model.AsyncTask
 	err := db.WithContext(ctx).
-		Where("uid = ? AND task_type = ? AND status IN (?, ?)", uid, "build", "pending", "processing").
+		Where("uid = ? AND task_type = ? AND status IN (?, ?) AND updated_at >= ?",
+			uid, TaskTypeBuild, TaskStatusPending, TaskStatusProcessing, staleBefore).
 		Order("id DESC").First(&t).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
@@ -331,6 +358,114 @@ func (TaskRepo) FindActiveBuildByUID(ctx context.Context, db *gorm.DB, uid int64
 		return nil, err
 	}
 	return &t, nil
+}
+
+// FindLiveASRTaskForPage returns the in-flight ASR task for one page, ignoring
+// rows staler than staleBefore. The query shape is kept index-friendly: the
+// newest pending/processing asr rows (bounded by 50) are filtered by the JSON
+// target in memory because async_tasks.target is not a key column.
+func (TaskRepo) FindLiveASRTaskForPage(ctx context.Context, db *gorm.DB, bvid string, cid int64, staleBefore time.Time) (*model.AsyncTask, error) {
+	var rows []model.AsyncTask
+	if err := db.WithContext(ctx).
+		Where("task_type = ? AND status IN (?, ?) AND updated_at >= ?",
+			TaskTypeASR, TaskStatusPending, TaskStatusProcessing, staleBefore).
+		Order("id DESC").Limit(50).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		target := decodeTaskTarget(rows[i].Target)
+		if target == nil {
+			continue
+		}
+		if target["bvid"] == bvid && taskTargetCID(target["cid"]) == cid {
+			return &rows[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// FindStaleActiveTasks lists pending/processing rows of one task type whose
+// updated_at is older than staleBefore, oldest first (janitor batch).
+func (TaskRepo) FindStaleActiveTasks(ctx context.Context, db *gorm.DB, taskType string, staleBefore time.Time, limit int) ([]model.AsyncTask, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	var rows []model.AsyncTask
+	err := db.WithContext(ctx).
+		Where("task_type = ? AND status IN (?, ?) AND updated_at < ?",
+			taskType, TaskStatusPending, TaskStatusProcessing, staleBefore).
+		Order("id ASC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
+// FailStale moves one stale active row to failed. The WHERE clause repeats the
+// staleness guard so a flow that advanced between the scan and this update is
+// never killed by the janitor (race-safe, idempotent).
+func (TaskRepo) FailStale(ctx context.Context, db *gorm.DB, id int64, staleBefore time.Time, message string) (bool, error) {
+	now := time.Now().UTC()
+	res := db.WithContext(ctx).Model(&model.AsyncTask{}).
+		Where("id = ? AND status IN (?, ?) AND updated_at < ?",
+			id, TaskStatusPending, TaskStatusProcessing, staleBefore).
+		Updates(map[string]any{
+			"status": TaskStatusFailed, "error": message,
+			"completed_at": now, "updated_at": now,
+		})
+	return res.RowsAffected > 0, res.Error
+}
+
+// TouchActive is the DB heartbeat for a running flow: it refreshes updated_at
+// while (and only while) the row is still pending/processing. A terminal or
+// cancelled row is left untouched, so a heartbeat goroutine naturally becomes a
+// no-op (the caller stops it when TouchActive reports false).
+func (TaskRepo) TouchActive(ctx context.Context, db *gorm.DB, id int64) (bool, error) {
+	res := db.WithContext(ctx).Model(&model.AsyncTask{}).
+		Where("id = ? AND status IN (?, ?)", id, TaskStatusPending, TaskStatusProcessing).
+		Update("updated_at", time.Now().UTC())
+	return res.RowsAffected > 0, res.Error
+}
+
+// CancelTask marks an active task cancelled (idempotent: a terminal row is left
+// untouched). Returns the current row (nil when the task does not exist) and
+// whether this call performed the transition.
+func (TaskRepo) CancelTask(ctx context.Context, db *gorm.DB, taskID string, now time.Time) (*model.AsyncTask, bool, error) {
+	res := db.WithContext(ctx).Model(&model.AsyncTask{}).
+		Where("task_id = ? AND status IN (?, ?)", taskID, TaskStatusPending, TaskStatusProcessing).
+		Updates(map[string]any{
+			"status": TaskStatusCancelled, "completed_at": now, "updated_at": now,
+		})
+	if res.Error != nil {
+		return nil, false, res.Error
+	}
+	row, err := (TaskRepo{}).GetByTaskID(ctx, db, taskID)
+	if err != nil {
+		return nil, false, err
+	}
+	return row, res.RowsAffected > 0, nil
+}
+
+// decodeTaskTarget parses an async_tasks.target JSON object (nil when the raw
+// value is not a JSON object).
+func decodeTaskTarget(raw string) map[string]any {
+	var m map[string]any
+	if json.Unmarshal([]byte(raw), &m) != nil {
+		return nil
+	}
+	return m
+}
+
+// taskTargetCID accepts the JSON number forms produced by the handlers
+// (float64 after encoding/json, or int64 for in-memory callers).
+func taskTargetCID(v any) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	default:
+		return 0
+	}
 }
 
 // MarshalJSON helper for nullable JSON columns.

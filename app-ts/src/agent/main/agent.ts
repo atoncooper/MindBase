@@ -32,7 +32,13 @@ function buildScopeLine(scope: SearchScope): string {
   if (scope.mediaIds && scope.mediaIds.length > 0) {
     parts.push(`限定视频分P范围：${scope.mediaIds.length} 个`);
   }
-  return parts.length > 0 ? parts.join("；") : "检索范围：全部知识库";
+  // No scope is a fail-closed state, not "search everything": the vector collection is
+  // shared across users, so vector_search refuses instead of widening to the whole corpus.
+  return (
+    parts.length > 0
+      ? parts.join("；")
+      : "检索范围：未指定（本轮无视频检索作用域，vector_search 会被拒绝；如问题依赖视频内容，请先让用户选择收藏夹/视频范围，或改用其他工具）"
+  );
 }
 
 /**

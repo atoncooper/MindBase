@@ -1,0 +1,154 @@
+name: CI - Config
+
+# 配置面静态校验（不启动任何容器）：
+#   1) 根 compose 在默认 profile 与 --profile full 下都能解析（含 T1 起为必填的密钥变量）；
+#   2) APISIX 模板可渲染为合法 YAML（含 TLS 资源渲染路径）；
+#   3) deploy/k8s 下所有 YAML 可被解析；
+#   4) deploy/docker 拆分栈入口 compose 可解析。
+# 目的：入口层/网关/部署清单的漂移在 PR 阶段暴露，而不是上线时才发现。
+on:
+  push:
+    paths:
+      - "compose/**"
+      - "docker-compose.yml"
+      - ".env.example"
+      - "apisix/**"
+      - "openresty/**"
+      - "deploy/**"
+      - ".github/workflows/ci-config.yml"
+  pull_request:
+    paths:
+      - "compose/**"
+      - "docker-compose.yml"
+      - ".env.example"
+      - "apisix/**"
+      - "openresty/**"
+      - "deploy/**"
+      - ".github/workflows/ci-config.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compose-config:
+    name: docker compose config (default + full)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare CI .env (dummy values for required secrets; never real credentials)
+        run: |
+          cp .env.example .env
+          add() {
+            if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else echo "$1=$2" >> .env; fi
+          }
+          # T1 起以下变量为 ${VAR:?} 必填；CI 仅喂占位值，避免把真实密钥带进 CI。
+          add MYSQL_ROOT_PASSWORD ci-dummy-mysql-root
+          add MYSQL_PASSWORD ci-dummy-mysql
+          add APPTASK_MYSQL_ROOT_PASSWORD ci-dummy-apptask-root
+          add APPTASK_MYSQL_PASSWORD ci-dummy-apptask
+          add PAY_MYSQL_ROOT_PASSWORD ci-dummy-pay-root
+          add PAY_MYSQL_PASSWORD ci-dummy-pay
+          add MONGO_PASSWORD ci-dummy-mongo
+          add REDIS_PASSWORD ci-dummy-redis
+          add NEO4J_PASSWORD ci-dummy-neo4j
+          add MINIO_ACCESS_KEY ci-dummy-minio
+          add MINIO_SECRET_KEY ci-dummy-minio-secret
+          add RDBMS__URL "mysql+aiomysql://mind_base:ci-dummy@mysql:3306/mind_base"
+          add REDIS__URL "redis://:ci-dummy@redis:6379/1"
+          add MONGO__URI "mongodb://admin:ci-dummy@mongo:27017/?authSource=admin"
+          add APISIX_CONSUMER_KEY ci-dummy-consumer-key
+          add APISIX_ADMIN_KEY ci-dummy-admin-key
+
+      - name: Validate compose (default profile)
+        run: docker compose config >/dev/null
+
+      - name: Validate compose (--profile full)
+        run: docker compose --profile full config >/dev/null
+
+  apisix-render:
+    name: APISIX template render + YAML parse
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyYAML
+        run: python -m pip install --quiet pyyaml
+
+      - name: Render template (throwaway TLS material) and validate
+        env:
+          APISIX_CONSUMER_KEY: ci-dummy-consumer-key
+          APISIX_ADMIN_KEY: ci-dummy-admin-key
+          PAY_READONLY_KEY: ci-dummy-pay-readonly
+          PAY_OPS_KEY: ci-dummy-pay-ops
+          PAY_INTERNAL_KEY: ci-dummy-pay-internal
+          APISIX_TLS_CERT_FILE: /tmp/ci-tls.crt
+          APISIX_TLS_KEY_FILE: /tmp/ci-tls.key
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -keyout /tmp/ci-tls.key -out /tmp/ci-tls.crt -subj "/CN=apisix-ci"
+          sh apisix/render-config.sh apisix/apisix.yaml.template /tmp/apisix.yaml
+          python - <<'PY'
+          import yaml
+
+          with open("/tmp/apisix.yaml", encoding="utf-8") as f:
+              doc = yaml.safe_load(f)
+          assert isinstance(doc, dict), type(doc)
+          for key in ("routes", "upstreams", "consumers", "global_rules"):
+              assert key in doc and doc[key], f"missing/empty section: {key}"
+          routes = doc["routes"]
+          assert len(routes) >= 40, f"route count {len(routes)} looks truncated"
+          ids = [r.get("id") for r in routes]
+          assert all(ids) and len(set(ids)) == len(ids), "duplicate/missing route ids"
+          print(f"rendered routes={len(routes)} upstreams={len(doc['upstreams'])} consumers={len(doc['consumers'])}")
+          PY
+
+  k8s-manifests:
+    name: deploy/k8s YAML parse
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyYAML
+        run: python -m pip install --quiet pyyaml
+
+      - name: Parse every YAML document under deploy/k8s
+        run: |
+          python - <<'PY'
+          import pathlib
+          import sys
+          import yaml
+
+          files = [p for p in sorted(pathlib.Path("deploy/k8s").rglob("*")) if p.suffix in (".yaml", ".yml")]
+          if not files:
+              sys.exit("no YAML files under deploy/k8s")
+          docs, errors = 0, []
+          for p in files:
+              try:
+                  parsed = [d for d in yaml.safe_load_all(p.read_text(encoding="utf-8")) if d is not None]
+                  docs += len(parsed)
+              except Exception as exc:  # noqa: BLE001 - CI 校验器需要把所有错误汇总后一次失败
+                  errors.append((str(p), str(exc)))
+          print(f"parsed {docs} YAML documents from {len(files)} files")
+          for path, err in errors:
+              print(f"::error file={path}::{err}")
+          if errors:
+              sys.exit(1)
+          PY
+
+  deploy-docker-config:
+    name: deploy/docker compose config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate split-stack entry compose files
+        env:
+          REDIS_PASSWORD: ci-dummy-redis
+        run: |
+          docker compose -f deploy/docker/00-certs.yml config >/dev/null
+          docker compose -f deploy/docker/14-openresty.yml config >/dev/null

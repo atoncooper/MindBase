@@ -309,17 +309,22 @@ describe("vector/knowledge routes", () => {
     expect(admin.statusCode).toBe(200);
   });
 
-  it("POST /chat/search dedups by bvid and caps previews", async () => {
+  it("POST /chat/search dedups by bvid, caps previews and searches only the caller's scope", async () => {
     const tasks = new MemoryVectorTaskStore();
     const sources = { getLatest: async () => undefined, close: async () => {} };
+    const searchCalls: unknown[][] = [];
     const searchRag = {
       getCollectionStats: async () => ({ collectionName: "c", totalChunks: 0, totalVideos: 0, available: true }),
-      search: async () => [
-        { text: "a".repeat(300), metadata: { bvid: "BV1", title: "t1", url: "u1" } },
-        { text: "b", metadata: { bvid: "BV1", title: "t1", url: "u1" } },
-      ],
+      search: async (...args: unknown[]) => {
+        searchCalls.push(args);
+        return [
+          { text: "a".repeat(300), metadata: { bvid: "BV1", title: "t1", url: "u1" } },
+          { text: "b", metadata: { bvid: "BV1", title: "t1", url: "u1" } },
+        ];
+      },
     } as unknown as RAGService;
     const vectorizer = new VideoVectorizerService({ rag: searchRag, sources, tasks });
+    // T4: /chat/search resolves the caller's own favorites via app-kg and refuses without a scope.
     app = await buildServer({
       chat,
       harness: fakeHarness,
@@ -327,6 +332,7 @@ describe("vector/knowledge routes", () => {
       sessionDocs: fakeDocs,
       vectorizer,
       appBili: fakeAppBili([]),
+      resolveFolderScope: async () => ["BV1"],
     } as Parameters<typeof buildServer>[0]);
 
     const res = await app.inject({
@@ -339,6 +345,8 @@ describe("vector/knowledge routes", () => {
     const body = res.json();
     expect(body.results).toHaveLength(1);
     expect(body.results[0].content_preview.endsWith("...")).toBe(true);
+    // tenant scope is applied at the RAG call, never "no filter = whole collection"
+    expect(searchCalls[0]?.[2]).toEqual({ bvids: ["BV1"], uid: "7" });
 
     const empty = await app.inject({ method: "POST", url: "/chat/search", payload: { query: "" }, headers: { "x-uid": "7" } });
     expect(empty.statusCode).toBe(400);

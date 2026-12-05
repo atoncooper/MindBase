@@ -1,6 +1,9 @@
 # 服务 API Key 体系：app-user（auth 路由）签发 + APISIX 校验（防串用）
 
-> 状态：设计稿（未实施）。目标：把内部服务间调用从"一把共享 key"升级为
+> 状态：设计稿（完整目标尚未实施）。**2026-12-05 Wave2 已先落地第一刀**：新增
+> `internal_ts` / `internal_mcp` / `internal_sandbox` / `internal_task` 4 个
+> consumer + 按调用方收窄白名单，`internal` 保留过渡，迁移见 §16。
+> 目标：把内部服务间调用从"一把共享 key"升级为
 > "按服务签发、按路由授权、可审计、可吊销"的密钥体系。
 >
 > 2026-11-08 更新：原 `app-board-mcp` / `app-note-mcp` / `app-quiz-mcp` 三个 MCP server 已合并为
@@ -297,3 +300,83 @@ consumers:
 - [ ] 吊销某 key 后：self-verify 401；reload 后网关 401
 - [ ] 轮换期间新旧 key 并存可用
 - [ ] 用户侧全部功能（聊天/笔记/云盘/支付）回归通过，鉴权链路无感知
+
+## 16. Wave2 落地（2026-12-05）：按服务分权第一刀（向后兼容）
+
+本节记录**当前代码已实现**的部分；§8/§9 的完整体系（app-user 签发、库内台账、
+自动轮换、self-verify）仍待后续 PR。原则：**不新增必填变量、不改现有 `.env`
+即可上线**。
+
+### 16.1 新增 consumer（模板 + 渲染脚本）
+
+| username | key 模板占位符 | 渲染时取值 | 调用方 | 用于路由 |
+|---|---|---|---|---|
+| `internal`（保留） | `__APISIX_CONSUMER_KEY__` | `APISIX_CONSUMER_KEY` | 全部过渡调用方 | 全部 key-auth 路由（过渡） |
+| `internal_ts` | `__APISIX_TS_KEY__` | `APISIX_TS_KEY` → 回落共享 key | app-ts | `tasks_register` / `internal_task_complete` / `internal_email_send` |
+| `internal_mcp` | `__APISIX_MCP_KEY__` | `APISIX_MCP_KEY` → 回落 | app-content-mcp | `note_internal` / `board_internal` / `quiz_internal` |
+| `internal_sandbox` | `__APISIX_SANDBOX_KEY__` | `APISIX_SANDBOX_KEY` → 回落 | app-ts | `sandbox_internal` |
+| `internal_task` | `__APISIX_TASK_KEY__` | `APISIX_TASK_KEY` → 回落 | app-task executor | `internal_quiz_generate` / `internal_quiz_status` / `pay_internal`（timeout/execute） |
+
+`apisix/render-config.sh` 对四个 `APISIX_*_KEY` 做
+`${VAR:-$APISIX_CONSUMER_KEY}` 展开，因此**未配置时四个 consumer 与 internal
+同 key，行为与单 key 完全一致**。
+
+### 16.2 路由白名单（当前值，均保留 internal 过渡）
+
+| 路由 id | whitelist |
+|---|---|
+| `board_internal` / `note_internal` / `quiz_internal` | `internal`, `internal_mcp` |
+| `sandbox_internal` | `internal`, `internal_sandbox` |
+| `internal_quiz_generate` / `internal_quiz_status` | `internal`, `internal_task` |
+| `tasks_register` / `internal_task_complete` / `internal_email_send` | `internal`, `internal_ts` |
+| `pay_internal`（timeout/execute 兜底） | `internal`, `internal_task`, `pay_readonly`, `pay_ops` |
+
+> `internal_quiz_generate/status`、`internal_task_*`、`tasks_register` 仍复用
+> `pc_internal_keyauth` / `pc_internal_keyauth_task` 的 key-auth/限流配置，只在
+> 路由级覆盖 `consumer-restriction`（APISIX 中 route plugin 覆盖 plugin_config 同名插件）。
+
+### 16.3 调用方 env（compose 可选派生，均回落共享 key）
+
+| 服务 | 变量 | 取值 |
+|---|---|---|
+| app-ts | `APP_TASK__API_KEY` | `${APISIX_TS_KEY:-${APISIX_CONSUMER_KEY}}` |
+| app-ts | `SANDBOX__API_KEY` | `${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY}}` |
+| app-ts | `CONTENT_MCP__API_KEY` | `${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY}}` |
+| app-content-mcp | `CONTENTMCP__UPSTREAM__API_KEY` / `CONTENTMCP__SERVER__SERVICE_API_KEY` | `${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY}}` |
+| app-sandbox | `SANDBOX__AUTH__API_KEY` | `${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY}}` |
+| app-task | `APPTASK__HTTP_EXECUTOR__GATEWAY_API_KEY` / `APPTASK__APP__CONSUMER_KEY` | `${APISIX_TASK_KEY:-${APISIX_CONSUMER_KEY}}` |
+
+app-ts 的其余 M2M 调用（app-user/app-cloud 直连、app-pay/quiz 经网关）继续使用
+共享 `APISIX_CONSUMER_KEY`，不在本刀范围内。
+
+### 16.4 迁移步骤
+
+1. **零改动上线**：不设任何 `APISIX_*_KEY`，直接 `docker compose up -d`
+   （render 后新 consumer 与 internal 同 key；白名单均保留 internal）。
+2. **签发独立 key**：为四个变量各生成随机值写入 `.env`
+   （`APISIX_TS_KEY` / `APISIX_MCP_KEY` / `APISIX_SANDBOX_KEY` / `APISIX_TASK_KEY`，
+   不与 `APISIX_CONSUMER_KEY` 相同）。
+3. **先网关后服务**：`docker compose up -d apisix`（render+reload，新旧 key 并存）
+   → 再滚动重启 app-ts / app-content-mcp / app-sandbox / app-task。
+4. **验证**：各服务正常路径 200；交叉调用负测——
+   app-content-mcp 的 key 调 `pay_internal` 应 **403**（错误信息含 consumer 名）。
+5. **收尾（后续 PR）**：全部调用方稳定后，从各路由白名单移除 `internal` 并删除
+   该 consumer；再把 `APISIX_CONSUMER_KEY` 标记 deprecated。
+
+**回滚**：unset 四个 `APISIX_*_KEY` → 重渲染 APISIX（consumer key 回到共享值）→
+重启调用方即可；因 `internal` 始终保留，回滚期间旧 key 仍可用。
+
+### 16.5 验证命令（本刀验收）
+
+```sh
+# 渲染 + YAML 解析（dummy key 仅本地验证，勿用于部署）
+APISIX_CONSUMER_KEY=test sh apisix/render-config.sh apisix/apisix.yaml.template /tmp/a.yaml
+python -c "import yaml;d=yaml.safe_load(open('/tmp/a.yaml'));print([c['username'] for c in d['consumers']])"
+# 期望包含 internal, internal_ts, internal_mcp, internal_sandbox, internal_task, pay_*
+docker compose config -q
+```
+
+> ⚠️ 未配置独立 key 时四个新 consumer 与 internal **同 key**，APISIX key-auth
+> 可能按 consumer 加载顺序匹配；因此过渡期白名单同时保留 `internal`，并建议
+> 尽快按 16.4 配置独立 key 以消除同 key 歧义。
+

@@ -86,14 +86,36 @@ export class BiliEventBridge {
         log.warn(`[BRIDGE] page_ready missing fields: ${payload.slice(0, 200)}`);
         return;
       }
-      const result = await this.vectorizer.createTask({
-        uid,
-        bvid,
-        cid,
-        pageIndex: Number(data.page_index ?? 0) || 0,
-        pageTitle: typeof data.page_title === "string" ? data.page_title : undefined,
-      });
-      log.info(`[BRIDGE] vectorization triggered bvid=${bvid} cid=${cid} task=${result.task_id ?? "skipped"}`);
+      try {
+        const result = await this.vectorizer.createTask({
+          uid,
+          bvid,
+          cid,
+          pageIndex: Number(data.page_index ?? 0) || 0,
+          pageTitle: typeof data.page_title === "string" ? data.page_title : undefined,
+        });
+        log.info(`[BRIDGE] vectorization triggered bvid=${bvid} cid=${cid} task=${result.task_id ?? "skipped"}`);
+      } catch (err) {
+        // Never drop the event: persist a retryable task (vec_tasks) so the
+        // recovery sweep (boot + periodic) revives it instead of losing the page.
+        const message = err instanceof Error ? err.message : String(err);
+        log.warn(`[BRIDGE] page_ready handling failed bvid=${bvid} cid=${cid}: ${message} — persisting retryable task`);
+        try {
+          const persisted = await this.vectorizer.recordFailedEvent({
+            uid,
+            bvid,
+            cid,
+            pageIndex: Number(data.page_index ?? 0) || 0,
+            pageTitle: typeof data.page_title === "string" ? data.page_title : undefined,
+            error: message,
+          });
+          log.info(`[BRIDGE] retryable task persisted task=${persisted.task_id} deduped=${persisted.deduped}`);
+        } catch (persistErr) {
+          log.error(
+            `[BRIDGE] failed to persist retryable task bvid=${bvid} cid=${cid}: ${persistErr instanceof Error ? persistErr.message : persistErr}`,
+          );
+        }
+      }
       return;
     }
     // bili:tasks — no live consumer since the Python WS registry retired.

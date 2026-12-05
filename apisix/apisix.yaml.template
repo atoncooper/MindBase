@@ -17,38 +17,40 @@
 # mind-base-net. All deployment stacks mount this same seed + config.yaml.
 #
 # Auth model:
-#   - User endpoints (/task-quiz/chat, /task-quiz/register, /tasks, /tasks/*):
-#       forward-auth -> backend /internal/auth/verify (validates session_token,
-#       injects X-Uid). Backend/app-task read uid from X-Uid header.
+#   - User endpoints (/task-quiz/chat, /task-quiz/register, /tasks, /tasks/*,
+#     /v1/*): forward-auth -> app-user /internal/auth/verify (validates
+#     session_token, injects X-Uid). Downstream services/app-task read uid from
+#     the X-Uid header and never re-validate the session.
 #   - User pay endpoints (/pay/*): forward-auth -> X-Uid -> app-pay (same model).
 #   - app-pay service-to-service (/internal/pay/*): key-auth. M2 channel callbacks
 #     (/pay/callback/*) carry gateway-channel signature instead of user auth.
 #   - Service-to-service (/internal/quiz/generate-llm, /tasks/register):
-#       key-auth (consumer "internal"). backend calls /tasks/register with apikey;
-#       uid passed in request body (agent already knows it).
+#       key-auth (consumer "internal"). app-ts calls /tasks/register with apikey;
+#       uid passed in request body (the AI side already knows it).
 #
 # Secrets are injected at render time by render-config.sh (__APISIX_* placeholders);
 # runtime config lives in etcd and is managed through the Admin API / Dashboard.
 #
 # Upstream normalization:
-#   - retries: 2 for normal APIs; 0 for SSE (replaying a half stream corrupts it)
-#   - timeout: connect/send 5s; read 30s normal / 300s SSE
-#   - keepalive_pool: reuse backend connections (size/idle_timeout/requests)
+#   - retries: 2 by default; 0 for the non-idempotent pay-grant upstream.
+#   - timeout: connect/send 5s; read 30s normal, 300s on the app-ts upstream,
+#     overridden to 3600s on SSE/agent routes.
+#   - keepalive_pool: reuse upstream connections (size/idle_timeout/requests)
 #   - checks: active probes GET /health every 5s; passive observes real traffic.
-#     Both backends expose /health (FastAPI /health, app-task /health). Even a
-#     single node benefits: a failing node is marked unhealthy so APISIX returns
-#     503 fast instead of hanging on a dead backend.
+#     Every service exposes /health. Even a single node benefits: a failing node
+#     is marked unhealthy so APISIX returns 503 fast instead of hanging.
 #
 # Route matching: higher priority wins; ties broken by path length (longer first).
-#   - /tasks/register (100) beats /tasks/* (10) so backend->app-task uses key-auth.
-#   - catch_all (1) is the fallback for /auth /chat /favorites ... -> backend.
+#   - /tasks/register (100) beats /tasks/* (10) so app-ts->app-task uses key-auth.
+#   - /tasks/*/detail and /tasks/*/answer (100) beat /tasks/* (10) -> app-content.
+#   - no catch-all: every API prefix must be listed explicitly (unknown URI = 404).
 
 # ============================================================
 # Global rules (run before every route's plugins)
 # ============================================================
 global_rules:
   # Real client IP from the edge. OpenResty overwrites X-Forwarded-For with the
-  # socket peer (see nginx/nginx.conf), so this restores the true client address.
+  # socket peer (see openresty/nginx.conf), so this restores the true client address.
   # Without it remote_addr is the edge container IP and every per-IP limit
   # (limit-req / limit-conn) would collapse into one shared bucket.
   - id: global_real_ip
@@ -171,7 +173,7 @@ upstreams:
           http_failures: 3
 
   # app-content（note 面 · 统一端口 8004（HTTPS））—— 笔记面（Go；/notes/* 用户路由 +
-  # /internal/note/* M2M；schema 所有权已从 Python backend 迁入）
+  # /internal/note/* M2M；notes 表 schema 归 app-content）
   - id: upstream-app-content-note
     name: app-content
     type: roundrobin
@@ -213,7 +215,7 @@ upstreams:
           http_failures: 3
 
   # app-content（quiz 面 · 统一端口 8004（HTTPS））—— 测验存储面（Go；history/错题本/导出/
-  # 详情/删除/分享；schema 所有权自 Python backend 迁入）
+  # 详情/删除/分享；quiz 表 schema 归 app-content）
   - id: upstream-app-content-quiz
     name: app-content
     type: roundrobin
@@ -254,10 +256,10 @@ upstreams:
           http_statuses: [500, 502, 503, 504]
           http_failures: 3
 
-  # app-ts —— agent + RAG 服务（Node/Fastify；聊天域切流目标：/chat 的
-  # ask/stream + sessions/history + board/complete + documents。Python 面已
-  # 退役：未列举的 /chat/* URI 将 404，无 catch_all 兜底——新端点必须显式加路由。
-  # SSE 读超时沿用原 backend-sse 的 300s。
+  # app-ts —— agent + RAG 服务（Node/Fastify；/chat 的 ask/stream +
+  # sessions/history + board/complete + documents + OpenAI 兼容 /v1）。
+  # 未列举的 /chat/* URI 一律 404（无通配兜底），新端点必须显式加路由。
+  # SSE 读超时由路由 timeout 覆盖为 3600s。
   - id: upstream-app-ts
     name: app-ts
     type: roundrobin
@@ -357,7 +359,7 @@ upstreams:
           http_statuses: [404, 500, 502, 503, 504]
 
   # app-user（统一 8006 监听口；bili 路由）—— B 站数据获取面（Go；收藏夹/ASR/知识库
-  # build 编排；schema 所有权自 Python backend 迁入）
+  # build 编排；bili 域表 schema 归 app-user）
   - id: upstream-app-user-bili
     name: app-user
     type: roundrobin
@@ -599,7 +601,7 @@ plugin_configs:
   #   route's proxy-rewrite).
   # - consumer-restriction: a leaked pay_readonly / pay_ops key must NOT reach
   #   code-upload or task-execution surfaces.
-  # - limit-req / limit-conn: one misbehaving caller cannot stampede a backend.
+  # - limit-req / limit-conn: one misbehaving caller cannot stampede an upstream.
   - id: pc_internal_keyauth
     plugins:
       request-id:
@@ -721,6 +723,12 @@ routes:
       domain: internal
     upstream_id: upstream-app-ts
     plugin_config_id: pc_internal_keyauth
+    plugins:
+      consumer-restriction:
+        type: consumer_name
+        whitelist:
+          - internal
+          - internal_task
 
   # app-task -> main app poll quiz generation status (async A+B).
   # priority 110 > quiz_internal (100) — same shadow guard as generate-llm.
@@ -732,8 +740,14 @@ routes:
       domain: internal
     upstream_id: upstream-app-ts
     plugin_config_id: pc_internal_keyauth
+    plugins:
+      consumer-restriction:
+        type: consumer_name
+        whitelist:
+          - internal
+          - internal_task
 
-  # agent(backend) -> app-task register (service-to-service, key-auth; uid in body)
+  # app-ts -> app-task register (service-to-service, key-auth; uid in body)
   # priority 100 so /tasks/register is NOT shadowed by /tasks/* (forward-auth)
   # Lua scripts: upload/list/logs (service-to-service, key-auth). Script
   # uploads change executable code, so this MUST stay key-protected.
@@ -760,6 +774,12 @@ routes:
       domain: internal
     upstream_id: upstream-app-task
     plugin_config_id: pc_internal_keyauth_task
+    plugins:
+      consumer-restriction:
+        type: consumer_name
+        whitelist:
+          - internal
+          - internal_ts
 
   - id: internal_email_send
     uri: /internal/email/send
@@ -769,6 +789,12 @@ routes:
       domain: internal
     upstream_id: upstream-app-task
     plugin_config_id: pc_internal_keyauth_task
+    plugins:
+      consumer-restriction:
+        type: consumer_name
+        whitelist:
+          - internal
+          - internal_ts
 
   # app-ts -> app-sandbox 控制层（M2M，key-auth；仅放行 /v1 执行面，管理面不经网关）。
   # 只允许服务端调用；app-ts 侧仅在 sandbox.enabled=true 时使用。
@@ -800,6 +826,7 @@ routes:
         type: consumer_name
         whitelist:
           - internal
+          - internal_sandbox
       limit-conn:
         conn: 20
         burst: 10
@@ -837,6 +864,12 @@ routes:
       domain: user
     upstream_id: upstream-app-task
     plugin_config_id: pc_internal_keyauth_task
+    plugins:
+      consumer-restriction:
+        type: consumer_name
+        whitelist:
+          - internal
+          - internal_ts
 
   # User -> app-task task list (forward-auth, X-Uid injected)
   - id: tasks_list
@@ -1054,6 +1087,7 @@ routes:
         type: consumer_name
         whitelist:
           - internal
+          - internal_task
           - pay_readonly
           - pay_ops
 
@@ -1100,7 +1134,7 @@ routes:
   # plus the acting user's X-Uid; proxy-rewrite strips the /internal prefix so
   # app-content serves its normal /board/* handlers. Caller-supplied X-Uid is trusted for
   # key-auth holders by design (same trust model as app-task's uid-in-body).
-  # priority 100 so /internal/board/* never falls into board_user/catch_all.
+  # priority 100 so /internal/board/* never falls into board_user.
   # limit-req: per-caller (remote_addr) 20 rps + burst 10 — the gateway-side
   # backstop so no key-auth holder can stampede app-content (standalone mode
   # keeps counters in local shm, no etcd needed).
@@ -1131,12 +1165,13 @@ routes:
         type: consumer_name
         whitelist:
           - internal
+          - internal_mcp
 
   # Internal (M2M) -> app-content（note 面）: note agent tools (save_note /
   # list_notes / get_note / update_note) call /internal/note/notes with the
   # shared apikey plus the acting user's X-Uid (same trust model as
   # board_internal / app-pay /internal/*). priority 100 so /internal/note/*
-  # never falls into notes_user/catch_all.
+  # never falls into notes_user.
   - id: note_internal
     uri: /internal/note/*
     methods: [GET, POST, PUT, DELETE, PATCH]
@@ -1164,9 +1199,10 @@ routes:
         type: consumer_name
         whitelist:
           - internal
+          - internal_mcp
 
   # quiz_internal —— app-content-mcp → app-content（quiz 面）的 M2M 写入路由（quiz agent 落库）。
-  # priority 100：/internal/quiz/* 不落 quiz_user/catch_all。信任模型同 note_internal。
+  # priority 100：/internal/quiz/* 不落 quiz_user。信任模型同 note_internal。
   - id: quiz_internal
     uri: /internal/quiz/*
     methods: [GET, POST]
@@ -1194,6 +1230,7 @@ routes:
         type: consumer_name
         whitelist:
           - internal
+          - internal_mcp
 
   # 用户端认证端点 (/auth/*) -> app-user（auth 监听口 8006）。app-user 自己
   # 校验 Bearer token（authGuard），无需 forward-auth；仍剥离伪造身份头以防伪造 X-Uid。
@@ -1243,11 +1280,9 @@ routes:
         status_code: 401
 
 
-  # /chat 的聊天域切流（显式枚举，priority 60 压过 chat_sse 的 /chat/*）：
+  # /chat AI 面（显式枚举；priority 60）：
   # ask/stream（SSE）+ sessions/history REST + board AI 补全 → app-ts。
-  # /chat/search 已另落 vec_knowledge_ts；/chat/messages 等未列举 URI 将 404
-  # （Python 面已退役）
-  # （AI 域）。回滚：删除本路由对应 uri 即回落 Python。
+  # /chat/search 另落 vec_knowledge_ts；未列举的 /chat/* URI 一律 404。
   # 公共健康检查（edge -> APISIX -> app-ts）。仅 GET /health，无 forward-auth：
   # 外部 LB/监控探活用；返回内容只有 status/版本，不含用户数据。
   - id: system_ts
@@ -1303,9 +1338,43 @@ routes:
         key_type: var
         key: remote_addr
 
+  # OpenAI-compatible surface (POST /v1/chat/completions, see
+  # app-ts/src/transport/http/routes/openai.ts). It previously had no gateway
+  # route, so it was reachable only on app-ts:8000 directly — callers could
+  # spoof the X-Uid header. Same forward-auth + 3600s SSE policy as chat_ts.
+  - id: openai_ts
+    uris: [/v1, /v1/*]
+    priority: 60
+    labels:
+      domain: user
+    upstream_id: upstream-app-ts
+    timeout:
+      connect: 5
+      send: 30
+      read: 3600
+    plugins:
+      request-id:
+        include_in_response: true
+        header_name: X-Request-Id
+      proxy-rewrite:
+        headers:
+          remove: [X-Uid, X-Roles]
+      forward-auth:
+        uri: "https://app-user:8006/internal/auth/verify"
+        request_headers: [Authorization]
+        upstream_headers: [X-Uid, X-Roles]
+        timeout: 5000
+        status_code: 401
+      limit-conn:
+        conn: 200
+        burst: 80
+        default_conn_delay: 0.1
+        rejected_code: 503
+        key_type: var
+        key: remote_addr
+
   # /knowledge/kg/* -> app-ts（KG AI 编排：抽取/实体链接/子图；存储在 app-go/app-kg
-  # 经 gRPC。契约镜像 Python，前端 kgApi 零改动。切流自主 backend catch_all。
-  # 回滚 = 删除本路由（该 URI 将 404——Python 面已退役，无回落）。
+  # 经 gRPC；前端 kgApi 契约不变）。
   - id: kg_ts
     uris: [/knowledge/kg, /knowledge/kg/*]
     priority: 50
@@ -1327,12 +1396,10 @@ routes:
         status_code: 401
 
 
-  # /quiz/* -> app-content（quiz 面；Go 测验存储服务；切流自主 backend catch_all。
-  # 宽验证 forward-auth 与 catch_all 语义一致：无凭证放行，公开分享页
-  # /quiz/shared/{token} 免登录可达，受保护端点对缺失 X-Uid 自行 401。
-  # 过渡期 Python 的 AI 端点（generate/submit）仍直写共享 quiz 表，与
-  # app-content quiz 面并行读写（对齐 task_quiz_* 共享表先例）。
-  # 回滚方式：删除本路由（该 URI 将 404——Python 面已退役，无回落）。
+  # /quiz/* -> app-content（quiz 存储面；quiz 表与题目文档归它所有）。
+  # 宽验证 forward-auth：无凭证放行，公开分享页 /quiz/shared/{token} 免登录
+  # 可达，受保护端点对缺失 X-Uid 自行 401。AI 出题/批改端点由 app-ts 更高
+  # priority 的 quiz_ai* 路由承接。
   - id: quiz_user
     uris: [/quiz, /quiz/*]
     priority: 50
@@ -1378,7 +1445,7 @@ routes:
         status_code: 401
 
   # /quiz/generate-from-summary -> app-ts（AI 编排；summary → 分块 → LLM 出题 →
-  # app-content（quiz 面）internal 落库）。priority 110 > quiz_ai (100)，该 uri 已离开 Python。
+  # app-content（quiz 面）internal 落库）。priority 110 > quiz_ai (100)。
   - id: quiz_ai_summary
     uri: /quiz/generate-from-summary
     methods: [POST]
@@ -1479,11 +1546,10 @@ routes:
         timeout: 5000
         status_code: 401
 
-  # /favorites/* /asr/* /knowledge(build|folders) -> app-user（bili 监听口 8010；
-  # 切流自主 backend catch_all。宽验证 forward-auth 与 catch_all 语义一致。
-  # 注意 uri 列表是显式的：/knowledge/stats、/knowledge/video/*、/vec/* 等
-  # AI 域端点已切 vec_knowledge_ts -> app-ts（2026-10-06），与 bili_user 不相交。
-  # 回滚方式：删除本路由（该 URI 将 404——Python 面已退役，无回落）。
+  # /favorites/* /asr/* /knowledge(build|folders) -> app-user（bili 面，单监听 8006）。
+  # 宽验证 forward-auth：无凭证放行，受保护端点自行校验 X-Uid。
+  # uri 列表是显式的：/knowledge/stats、/knowledge/video/*、/vec/* 等 AI 域端点
+  # 归 vec_knowledge_ts -> app-ts，与 bili_user 不相交。
   - id: bili_user
     uris: [/favorites, /favorites/*, /asr, /asr/*, /knowledge/build, /knowledge/build/*, /knowledge/folders/sync]
     priority: 50
@@ -1506,11 +1572,9 @@ routes:
 
 
   # /vec/page/* + /knowledge(stats|folders/status|pages/vectorized|clear|video/*)
-  # + /chat/search -> app-ts（视频分P向量化管线 + 知识库管理面，迁移自 Python
-  # VectorPageService/knowledge router。向量真账本 = app-ts Mongo vec_pages/vec_tasks；
-  # 收藏夹 scope 经 app-user（bili 面）internal 只读端点。/knowledge/build* 与
-  # /knowledge/folders/sync 仍归 app-user（用户域），uri 列表显式不相交。
-  # 回滚 = 删除本路由（该 URI 将 404——Python 面已退役，无回落）。
+  # + /chat/search -> app-ts（视频分P向量化管线 + 知识库管理面）。向量真账本 =
+  # app-ts Mongo vec_pages/vec_tasks；收藏夹 scope 经 app-user（bili 面）internal
+  # 只读端点。/knowledge/build* 与 /knowledge/folders/sync 归 app-user，不相交。
   - id: vec_knowledge_ts
     uris: [/vec, /vec/*, /knowledge/stats, /knowledge/folders/status, /knowledge/pages/vectorized, /knowledge/clear, /knowledge/video, /knowledge/video/*, /chat/search, /blindspot, /blindspot/*, /skills, /skills/*]
     priority: 55
@@ -1533,7 +1597,6 @@ routes:
 
   # /academic/* -> app-ts（网页端科研工作台 REST，plan/1.0.17 Phase 2；uid 由
   # forward-auth 注入 X-Uid，数据在 app-ts 自有库 mind_base_ts.academic_*）。
-  # 回滚 = 删除本路由（该 URI 将 404——Python 面已退役，无回落）。
   - id: academic_ts
     uris: [/academic, /academic/*]
     priority: 55
@@ -1554,9 +1617,9 @@ routes:
         timeout: 5000
         status_code: 401
 
-  # /preferences + /avatar -> app-user（settings 监听口 8015；用户
-  # KV 偏好 + 头像上传与服务，2026-10-06 迁自 Python；avatar/file
-  # 无鉴权 —— <img> 直读语义，lenient verify 无凭证时放行）。
+  # /preferences + /avatar -> app-user（settings 面，单监听 8006；用户
+  # KV 偏好 + 头像上传与服务；avatar/file 无鉴权 —— <img> 直读语义，
+  # lenient verify 无凭证时放行）。
   - id: prefs_avatar_user
     uris: [/preferences, /preferences/*, /avatar, /avatar/*]
     priority: 50
@@ -1577,8 +1640,8 @@ routes:
         timeout: 5000
         status_code: 401
 
-  # Coding Plan（VIP/SVIP 第三方编程套餐，settings 域；2026-11-09 从 auth 域迁入）。
-  # 用户端点 -> app-user（settings 监听口 8015），forward-auth 注入 X-Uid；
+  # Coding Plan（VIP/SVIP 第三方编程套餐，settings 面）。
+  # 用户端点 -> app-user（settings 面，单监听 8006），forward-auth 注入 X-Uid；
   # 服务端自校验会员闸门（403 non-VIP / 404 不存在 / 503 会员服务不可用）。
   - id: coding_plans_user
     uris: [/settings/coding-plans, /settings/coding-plans/*]
@@ -1686,8 +1749,7 @@ routes:
         whitelist:
           - internal
 
-  # /workspaces/* -> app-cloud（RAG 工作区 CRUD/绑定/文件展开，2026-10-06 迁自
-  # Python workspace router；camelCase wire。回滚 = 删除本路由即回落 catch_all。）
+  # /workspaces/* -> app-cloud（RAG 工作区 CRUD/绑定/文件展开；camelCase wire）。
   - id: workspaces_user
     uris: [/workspaces, /workspaces/*]
     priority: 50
@@ -1708,10 +1770,9 @@ routes:
         timeout: 5000
         status_code: 401
 
-  # /notes/* -> app-content（note 面；笔记服务；切流自主 backend catch_all。宽验证
-  # forward-auth 与 catch_all 语义一致：无凭证放行，公开分享页
-  # /notes/shared/{token} 免登录可达，受保护端点对缺失 X-Uid 自行 401。
-  # 回滚方式：删除本路由（该 URI 将 404——Python 面已退役，无回落）。
+  # /notes/* -> app-content（note 面；notes 表与正文归它所有）。宽验证
+  # forward-auth：无凭证放行，公开分享页 /notes/shared/{token} 免登录可达，
+  # 受保护端点对缺失 X-Uid 自行 401。
   - id: notes_user
     uris: [/notes, /notes/*]
     priority: 50
@@ -1752,11 +1813,58 @@ __APISIX_TLS_KEY_PEM__
 # ============================================================
 consumers:
   # Service-to-service M2M consumer. limit-count is a per-consumer quota so a
-  # misfiring caller degrades to 429 instead of saturating the backend.
+  # misfiring caller degrades to 429 instead of saturating the upstream.
   - username: internal
     plugins:
       key-auth:
         key: __APISIX_CONSUMER_KEY__  # rendered from env APISIX_CONSUMER_KEY
+      limit-count:
+        count: 12000
+        time_window: 60
+        rejected_code: 429
+        key_type: var
+        key: consumer_name
+  # Wave2 per-service M2M identities (additive; consumer "internal" stays for
+  # backward compatibility). Each key falls back to APISIX_CONSUMER_KEY at render
+  # time when its env var is unset, so an existing .env keeps working unchanged.
+  - username: internal_ts
+    # app-ts -> app-task control routes (/tasks/register, /internal/task|email)
+    plugins:
+      key-auth:
+        key: __APISIX_TS_KEY__
+      limit-count:
+        count: 12000
+        time_window: 60
+        rejected_code: 429
+        key_type: var
+        key: consumer_name
+  - username: internal_mcp
+    # app-content-mcp -> app-content /internal/{note,board,quiz}/*
+    plugins:
+      key-auth:
+        key: __APISIX_MCP_KEY__
+      limit-count:
+        count: 12000
+        time_window: 60
+        rejected_code: 429
+        key_type: var
+        key: consumer_name
+  - username: internal_sandbox
+    # app-ts -> app-sandbox control plane (/internal/sandbox/v1/*)
+    plugins:
+      key-auth:
+        key: __APISIX_SANDBOX_KEY__
+      limit-count:
+        count: 12000
+        time_window: 60
+        rejected_code: 429
+        key_type: var
+        key: consumer_name
+  - username: internal_task
+    # app-task executor -> app-ts quiz generation + app-pay timeout callback
+    plugins:
+      key-auth:
+        key: __APISIX_TASK_KEY__
       limit-count:
         count: 12000
         time_window: 60

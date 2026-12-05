@@ -103,6 +103,13 @@ vectorize:
   concurrency: 2          # 同时跑管线任务的分P数
   asrTimeoutMs: 720000    # 委派 app-user ASR 的总超时（转写 + 轮询余量）
   pollIntervalMs: 3000
+  # 自愈：重启/崩溃/事件丢失后补跑 vec_tasks。启动跑一次（含近期 pending），之后按间隔扫 processing 僵死记录。
+  recovery:
+    enabled: true
+    staleMs: 1800000      # 30m：pending/processing 记录静默超过该时长视为丢失/僵死
+    intervalMs: 600000    # 10m 周期扫一次
+    limit: 20             # 单次最多补跑任务数
+    maxAttempts: 3        # 单任务最多自动恢复次数，超过置 failed（可手动 /vec/page/retry）
 
 aiGateway:
   # OpenAI 兼容面（LLM / embedding）；nativeBaseURL 由 baseUrl 派生（去尾 /v1 加 /api/v1）
@@ -189,6 +196,14 @@ kg:
   cloudMaxDocs: 200
   # 云盘文档列表分页大小（app-cloud /internal/cloud/kg/documents 单页上限 100）
   cloudListPageSize: 50
+  # 自愈：重启后残留 processing 的 kg_builds 会永久阻塞该用户的单活跃构建，
+  # 启动扫一次 + 周期扫：按原作用域（folder_ids / upload_uuids）续跑，超过次数置 failed。
+  recovery:
+    enabled: true
+    staleMs: 1800000      # 30m
+    intervalMs: 600000    # 10m
+    limit: 10             # 单次最多恢复构建数
+    maxAttempts: 2        # 单构建最多自动恢复次数
 
 toolsStub:
   # false = 不注册 list_videos/get_video_summaries（VideoMetaRepository 还是内存假数据；

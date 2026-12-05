@@ -1,6 +1,6 @@
 # app-content 内容域服务（Go：app-note + app-quiz + app-board 三服务合并为单进程）—— server2
 #   单进程/单端口 8004（HTTPS）：/board、/notes、/quiz、/tasks 与 /internal/*
-#   全部挂同一个 listener（证书用 server1 拷来的同一套 dev-CA），业务流量经 APISIX/nginx。
+#   全部挂同一个 listener（证书用 server1 拷来的同一套 dev-CA），业务流量经 APISIX/OpenResty。
 #   原 32-app-note.yml / 33-app-quiz.yml / 37-app-board.yml 已合并为本文件，
 #   env 为三套旧 env 的并集（APPBOARD__ / APPNOTE__ / APPQUIZ__ + 共享 env）。
 #   docker compose --env-file ../../.env -f 30-app-content.yml up -d
@@ -31,7 +31,7 @@ services:
       # 服务间 M2M 共享密钥（/internal/* 二次校验；与 server1 APISIX consumer key 同值）
       - CONTENT__INTERNAL_API_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
     ports:
-      # 单端口（TLS）仅绑回环；对外入口只有 nginx / APISIX。
+      # 单端口（TLS）仅绑回环；对外入口只有 OpenResty / APISIX。
       - "127.0.0.1:${APP_CONTENT_PORT:-8004}:8004"
     volumes:
       - app_content_logs:/app/logs

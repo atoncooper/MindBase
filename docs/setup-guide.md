@@ -182,7 +182,7 @@ curl -s http://127.0.0.1:8017/health      # 沙箱控制层（需先启 sandbox�
 
 **有容器 unhealthy / Exited。** 先 `docker compose ps` 找出异常服务，再 `docker compose logs -f <服务名>`。最常见原因：缺 `secrets/api_key_encryption_key`（3.1）、`APISIX_CONSUMER_KEY` 为空导致 apisix 渲染失败（3.3，看 apisix 日志 `[apisix-config]`）、`AI_GATEWAY__API_KEY` 留空。
 
-**镜像拉不动 / 构建很慢（国内网络）。** 给 Docker 配镜像加速器：Docker Desktop → Settings → Docker Engine（Linux 改 `/etc/docker/daemon.json`），加 `registry-mirrors` 后重启 Docker；方法见 [deploy/china/README.md](../deploy/china/README.md)「镜像拉取与加速」（**只取加速器配置**；该目录编排文件是旧快照，不要用它启动）。GitHub 慢可用代理或 ZIP 包。
+**镜像拉不动 / 构建很慢（国内网络）。** 给 Docker 配镜像加速器：Docker Desktop → Settings → Docker Engine（Linux 改 `/etc/docker/daemon.json`），加 `registry-mirrors` 后重启 Docker；方法见 [deploy/archive/china/README.md](../deploy/archive/china/README.md)「镜像拉取与加速」（**只取加速器配置**；该目录已归档，编排文件是旧快照，不要用它启动）。GitHub 慢可用代理或 ZIP 包。
 
 **AI 调用失败（对话报错、转写失败、出题失败）。** 依次检查：①是否执行 `--profile ai`、`higress` 是否 healthy；②控制台供应商 key 是否有效、模型路由是否覆盖默认模型名（`z-ai/glm-5.3-flash`、`text-embedding-v4`、`gte-rerank-v2`）；③`.env` 的 `AI_GATEWAY__API_KEY` 是否与网关消费者 key 完全一致；④改完 `.env` 后执行 `docker compose up -d app-ts app-cloud app-user` 让服务重新读取。若换过 embedding 模型，检索会为空，需要重建向量库。
 

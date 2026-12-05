@@ -7,16 +7,17 @@ MindBase 是多服务系统：**app-ts**（Node 22/Fastify，AI 域：chat/agent
 > ⚠️ **Python backend（`app/`）已于 2026-10-06 彻底退役**：compose 无 backend 服务、APISIX 无 backend upstream 与 catch_all 兜底（未列举路径一律 404，新端点必须显式加路由）。退役过程见 [python-decommission.md](archive/python-decommission.md)。
 
 ```
-浏览器
-  │
+浏览器 / 移动端
+  │  只调用统一命名空间 /mindbase/api/v1/*（frontendv2/lib/api/prefix.ts）
   ▼
-OpenResty :80 / :443（TLS 终止 + 负载均衡 + 静态页/页面/媒体缓存）
-  │
-  ├── /minio-proxy/ ────────────────────────────► minio :9000（同源代理预签名 URL）
-  ├── /cloud/（5GB 上传绕网关）─ auth_request ──► app-cloud :8007
-  │
-  ▼  其余 API（X-Requested-With: XMLHttpRequest 双用途分发）
-APISIX :9080（容器内；鉴权 + 路由 + 限流）
+OpenResty :80 / :443（TLS 终止 + 负载均衡 + 页面/媒体缓存）
+  │  location ^~ /mindbase/api/v1/ → 剥离前缀 → https://apisix:9443
+  ├── /mindbase/api/v1/media/、/minio-proxy/、/hls/、/cloud-stream/ ──► MinIO :9000（预签名 + 缓存；hls_token.lua / upload_guard.lua）
+  ├── /mindbase/api/v1/cloud/upload/* ─ auth_request ──► app-cloud :8007（仅上传会话元数据；字节走预签名直传 MinIO）
+  ├── /mindbase/s/{cloud,notes,quiz}/…、/cloud/s/、/notes/shared/、/quiz/shared/ ──► frontend（公开分享页 SSR）
+  └── 其余页面 / 静态资源 ──► frontend
+  ▼
+APISIX :9080 / :9443（鉴权 + 路由 + 限流；etcd 为运行期真值，模板仅首启种子）
   │ forward-auth: 调 app-user（auth 路由）/internal/auth/verify，注入 X-Uid / X-Roles
   │ key-auth:     服务间端点（/internal/*、/tasks/register 等）
   │
@@ -31,7 +32,7 @@ APISIX :9080（容器内；鉴权 + 路由 + 限流）
 
 服务间协作（不经 APISIX）：app-ts → app-kg 走 **gRPC**（:8013）；app-ts/app-go 各服务经内网直连 MySQL/Mongo/Redis/Milvus/Neo4j/MinIO/Higress。
 
-**管理台（不经主站 nginx/APISIX）**：UI `app-admin :3001` 与 API `app-admin-api :8016` 都仅回环；浏览器访问 UI，UI Nginx 同源代理 `/api`。API 直连共享 MySQL 读用户/分享元数据、只写 `cloud_shares` 审核 4 列；受控内容预览（Issue #154）经 app-cloud `GET /internal/cloud/admin-review/*`（Bearer 共享令牌）换取短时效内联授权，每次查看落 `admin_audit`。`app-cloud` 同时负责审核列 schema migration，但不代理 admin 查询。
+**管理台（不经主站 OpenResty/APISIX）**：UI `app-admin :3001` 与 API `app-admin-api :8016` 都仅回环；浏览器访问 UI，UI Nginx 同源代理 `/api`。API 直连共享 MySQL 读用户/分享元数据、只写 `cloud_shares` 审核 4 列；受控内容预览（Issue #154）经 app-cloud `GET /internal/cloud/admin-review/*`（Bearer 共享令牌）换取短时效内联授权，每次查看落 `admin_audit`。`app-cloud` 同时负责审核列 schema migration，但不代理 admin 查询。
 
 开发模式（不跑 compose）下没有 OpenResty/APISIX：前端 dev server :3000 经 `next.config.ts` 的 rewrites 把 API 转发到 APISIX :9080（dev 网关），见 [getting-started.md](getting-started.md)。
 
@@ -60,17 +61,17 @@ APISIX :9080（容器内；鉴权 + 路由 + 限流）
 | frontend | Next.js 16（`frontendv2/`） | 3000 | `3000`（compose 字面量） | 默认（standalone） | 用户端 SPA（standalone 构建） |
 | openresty | openresty/openresty:1.27.1.2-alpine | 80 / 443 | 80 / 443 | 默认（standalone） | 统一入口：TLS、负载均衡（APISIX upstream）、页面/接口分发、多级缓存 + 软 purge；业务 API → APISIX |
 | apisix | atoncooper/mind-base-apisix（stock 3.20 + sync） | 9080 / 9443 / 9180 | 宿主 19180:9180，仅本机/指定 IP（compose 端口 + config allow_admin） | 默认（traditional + etcd） | API 网关：forward-auth / key-auth / 路由 / 限流；配置存 etcd，Admin API/内嵌 Dashboard（HTTPS）管理 |
-| mysql | mysql:8.4 | 3306 | `${MYSQL_PORT:-3306}` | 始终 | 主库 `mind_base`（`db/system.sql` 初始化） |
-| mongo | mongo:7 | 27017 | `${MONGO_PORT:-27017}` | 始终 | 库 `mind_base`（Go 服务 + 共享集合）与 `mind_base_ts`（app-ts 自有） |
-| redis | redis:7 | 6379 | — | 始终 | 限流/验证码/quota/分享缓存/`bili:page_ready` 事件桥 |
+| mysql | mysql:8.4 | 3306 | 127.0.0.1:3306 | 始终 | 主库 `mind_base`（`db/system.sql` 初始化） |
+| mongo | mongo:7 | 27017 | 127.0.0.1:27017 | 始终 | 库 `mind_base`（Go 服务 + 共享集合）与 `mind_base_ts`（app-ts 自有） |
+| redis | redis:7 | 6379 | 127.0.0.1:6379 | 始终 | 限流/验证码/quota/分享缓存/`bili:page_ready` 事件桥 |
 | etcd | etcd v3.5 | — | — | 默认（standalone） | APISIX 配置存储 + Milvus 元数据 |
-| minio | MinIO | 9000 / 控制台 9001 | 9001 | 默认（standalone） | 云盘对象 `drive-videos` / 技能 zip / 壁纸 |
-| milvus | milvus v2.6 standalone | 19530 | 19530 | 默认（storage） | 向量库（Milvus database `mind_base_ts`：`bilibili_videos` / `cloud_drive` / `kg_entities`） |
-| neo4j | neo4j 5 community | 7474 / 7687 | — | 默认（storage） | 知识图谱图结构（权威写者 = app-kg） |
+| minio | MinIO | 9000 / 控制台 9001 | 127.0.0.1:9001 | 默认（standalone） | 云盘对象 `drive-videos` / 技能 zip / 壁纸 |
+| milvus | milvus v2.6 standalone | 19530 | 127.0.0.1:19530 / :9091 | 默认（storage） | 向量库（Milvus database `mind_base_ts`：`bilibili_videos` / `cloud_drive` / `kg_entities`） |
+| neo4j | neo4j 5 community | 7474 / 7687 | 127.0.0.1:7474 / :7687 | 默认（storage） | 知识图谱图结构（权威写者 = app-kg） |
 | app-task-mysql | mysql:8.4 | 3306 | 无 | 默认（task） | app-task 独立库 `app_task` |
 | app-pay-mysql | mysql:8.4 | 3306 | 127.0.0.1:3307 | 默认（pay） | 交易库 `app_pay` |
 | app-pay-test-mysql | mysql:8.4 | 3306 | 127.0.0.1:18306 | pay-test | 测试库 `app_pay_test` |
-| redis-commander / mongo-express | — | 8081 | 8081 / 8082 | tools | 管理界面 |
+| redis-commander / mongo-express | — | 8081 | 127.0.0.1:8081 / 127.0.0.1:8082（BasicAuth） | tools | 仅本机调试 |
 
 profile 汇总：
 
@@ -92,17 +93,20 @@ profile 汇总：
 
 ## 请求路由（OpenResty → APISIX → 服务）
 
-### OpenResty（`openresty/nginx.conf` + `locations.conf`；详见 [openresty-edge.md](openresty-edge.md)）
+### OpenResty 边缘（`openresty/nginx.conf` + `locations.conf`；详见 [openresty-edge.md](openresty-edge.md)）
 
-- 80 / 443 两个 server 共用 `locations.conf`；443 用 `secrets/certs/openresty/` 自签开发证书（`scripts/gen-certs.sh` 的 `edge` 模式生成，仓库根 `secrets/` 整体 gitignore）。
-- **页面路由（→ frontend）**：`/`、`/chat`、`/research`、`/notes`、`/quiz`、`/favorites`、`/tasks`、`/skills`、`/settings`、`/blindspot` 等精确路径返回 SPA。
-- **双用途分发**：既是前端页面又是 API 前缀的路径（如 `/tasks`、`/notes`），通过 `X-Requested-With: XMLHttpRequest` 请求头区分——API 请求内部改写转 APISIX，页面请求转 frontend 并走缓存。
-- **API 转发（→ apisix）**：`/auth` `/chat`（SSE 关缓冲）`/knowledge` `/asr` `/vec` `/notes` `/quiz` `/board/` `/task-quiz/` `/tasks` `/skills` `/blindspot` `/preferences` `/avatar` `/workspaces` 等。
-- **直连（绕 APISIX）**：`/cloud/` → app-cloud（5GB 上传；身份经 auth_request 子请求向 app-user（auth 路由）验证并注入 X-Uid/X-Roles；`/cloud/s/` 公开分享免鉴权）；`/minio-proxy/` → minio。
+- 80 / 443 两个 server 共用 `locations.conf`；443 用 `secrets/certs/openresty/` 自签开发证书（`scripts/gen-certs.sh` 的 `edge` 模式生成，仓库根 `secrets/` 整体 gitignore）；对 APISIX `https://apisix:9443` 校验其叶子（`proxy_ssl_verify on` + dev-CA）。
+- **唯一 API 命名空间**：浏览器/SSR 只调用 `/mindbase/api/v1/*`（`frontendv2/lib/api/prefix.ts`）；`location ^~ /mindbase/api/v1/` 剥离前缀后转发 APISIX。`/mindbase/api/v1/internal/*` 在边缘直接 404（服务间端点只能经内网 APISIX 访问）。
+- **页面路由（→ frontend）**：`/`、`/mindbase/`、`/mindbase/s/{cloud,notes,quiz}/…`、`/cloud/s/`、`/notes/shared/`、`/quiz/shared/` 等页面/公开分享页返回 SPA；匿名页面按 `public-page-cache.conf` 短缓存。
+- **媒体/对象（→ MinIO）**：`/mindbase/api/v1/media/`（预签名 URL；写方法经 `upload_guard.lua` 校验会话与大小）、`/minio-proxy/`（legacy 预签名）、`/hls/`（`hls_token.lua` 查 Redis）、`/cloud-stream/`（X-Accel-Redirect 内部转发）。
+- **直连（绕 APISIX，仅上传元数据）**：`/mindbase/api/v1/cloud/upload/*` 通过 `auth_request` 子请求向 app-user `/internal/auth/verify` 校验并注入 `X-Uid`/`X-Roles` 后直连 app-cloud:8007；上传字节走预签名直传 MinIO，不经过网关。**其余 `/cloud/*`（含旧 `/cloud/` 裸前缀）一律经 APISIX forward-auth。**
+- **legacy 双用途（仅兼容旧客户端）**：`/tasks`、`/notes`、`/quiz`、`/settings`、`/skills`、`/chat`、`/favorites` 等旧前缀仍靠 `X-Requested-With: XMLHttpRequest` 区分页面/API；新代码不得依赖该头，统一走 `/mindbase/api/v1`。
 
-### APISIX（`apisix/apisix.yaml.template` 启动时渲染为 apisix.yaml，declarative standalone，无 catch_all）
+### APISIX（`apisix/apisix.yaml.template` 启动时渲染；**etcd 为运行期真值**，模板仅首启种子 + 证书/consumer 同步；47 条路由，无 catch_all，未列举路径一律 404）
 
-| 路由（前缀） | 上游 | 鉴权 |
+> 下表是 OpenResty 剥离 `/mindbase/api/v1` 前缀后、APISIX 内部匹配的裸路径；客户端实际请求为 `/mindbase/api/v1/<path>`。legacy 裸前缀仍可直接访问（兼容面，新代码不要用）。
+
+| 路由（前缀，APISIX 内部） | 上游 | 鉴权 |
 |--------------|------|------|
 | `/auth` `/auth/*` | app-user:8006（auth 路由） | 自校验 Bearer + 限流 |
 | `/chat/ask/agent/stream` `/chat/ask/stream` `/chat/sessions*` `/chat/history*` `/chat/board/complete` `/chat/documents` | app-ts | forward-auth → `X-Uid`/`X-Roles` |
@@ -115,7 +119,7 @@ profile 汇总：
 | `/tasks/{id}/detail` `/tasks/{id}/answer` | app-content:8004（quiz 面，priority 100） | forward-auth |
 | `/task-quiz/chat` `/task-quiz/register` `/internal/quiz/generate-llm` `/internal/quiz/status/*` | app-ts | 前两者 forward-auth；后两者 key-auth（app-task 执行器回调） |
 | `/tasks` `/tasks/*` `/tasks/register` `/scripts*` `/internal/task/*` `/internal/email/send` | app-task | 用户面 forward-auth；服务面 key-auth |
-| `/cloud` `/cloud/*` | app-cloud | forward-auth |
+| `/cloud` `/cloud/*` | app-cloud（edge 例外：`/cloud/upload/*` 由 OpenResty auth_request 直连） | forward-auth |
 | `/workspaces*` | app-cloud（`workspaces_user`） | forward-auth |
 | `/notes*` 之外的 `/internal/note/*` `/internal/board/*` `/internal/quiz/*` | app-content（note/board/quiz 三面） | key-auth（MCP/服务间） |
 | `/preferences*` `/avatar/*` | app-user:8006（settings 路由；`prefs_avatar_user`） | forward-auth |
@@ -125,7 +129,7 @@ profile 汇总：
 | `/academic` `/academic/*` | app-ts（`academic_ts`，priority 55） | forward-auth（科研工作台 REST；uid 由网关注入） |
 | `/internal/sandbox/*` | app-sandbox | key-auth（app-ts 执行面；管理面 `/internal/admin/*` 不经网关） |
 
-forward-auth 统一调 app-user（auth 路由）的 `POST /internal/auth/verify` 宽验证 `Authorization: Bearer <session_token>`：无凭证放行（公有端点），无效 401，有效则经 proxy-rewrite **剥离客户端伪造的头**后注入 `X-Uid`/`X-Roles`。**下游服务信任网关注入的头，不自验会话；`/cloud/*` 也已改为经 APISIX forward-auth（不再由 edge 做 auth_request）。**
+forward-auth 统一调 app-user 的 `POST /internal/auth/verify` 宽验证 `Authorization: Bearer <session_token>`：无凭证放行（公有端点）、无效 401、有效则经 proxy-rewrite **剥离客户端伪造的 X-Uid/X-Roles** 后注入真实身份。**下游服务信任网关注入的头、不自验会话。** edge 侧唯一例外是 `/cloud/upload/*`（上传会话元数据，见上）；其余用户 API 全部经 APISIX。
 
 ---
 

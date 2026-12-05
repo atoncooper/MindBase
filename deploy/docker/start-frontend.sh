@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ================================================================
-# server1（边缘层）一键启动：证书 -> etcd -> minio -> apisix -> frontend -> nginx
+# server1（边缘层）一键启动：证书 -> etcd -> minio -> apisix -> frontend -> openresty（网络别名 nginx）
 # 前提：仓库在本机 deploy/docker 的上两级（../../）；swarm 已建；overlay 已创建
 #   docker network create -d overlay --attachable mind-base-overlay
 # 用法：bash start-frontend.sh [--pull]
@@ -56,11 +56,11 @@ up 13-apisix.yml apisix;             wait_ready mind-base-apisix 120
 echo "==> [5/6] frontend"
 up 10-frontend.yml frontend;         wait_ready mind-base-frontend 120
 
-echo "==> [6/6] nginx"
-up 14-nginx.yml nginx;               wait_ready mind-base-nginx 60
+echo "==> [6/6] openresty"
+up 14-openresty.yml openresty;       wait_ready mind-base-openresty 60
 
 echo
 echo "✅ server1 边缘层完成。"
-echo "   浏览器不弹警告：把 secrets/certs/nginx/dev-ca.crt 导入系统/浏览器『受信任的根证书颁发机构』"
+echo "   浏览器不弹警告：把 secrets/certs/openresty/dev-ca.crt 导入系统/浏览器『受信任的根证书颁发机构』"
 echo "   （Subject/SAN 由 .env 的 MB_CERT_HOST / MB_CERT_EXTRA_SAN 控制）"
 docker ps --format 'table {{.Names}}	{{.Status}}	{{.Ports}}'

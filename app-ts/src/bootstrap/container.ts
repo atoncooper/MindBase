@@ -188,6 +188,8 @@ import { MemoryVectorTaskStore } from "../repository/memory/vector-tasks.js";
 import { MongoVectorTaskStore } from "../repository/mongo/vector-tasks.js";
 import { AppUserBiliClient } from "../clients/app-user-bili-client.js";
 import { VideoVectorizerService } from "../services/video-vectorizer.js";
+import { VectorRecoveryService } from "../services/vector-recovery.js";
+import { KgRecoveryService } from "../services/kg-recovery.js";
 import { BiliEventBridge } from "../bootstrap/redis-events.js";
 import { AppTaskClient } from "../clients/app-task-client.js";
 import { AppUserAuthClient } from "../clients/app-user-auth-client.js";
@@ -1549,6 +1551,32 @@ export async function bootstrap() {
   const biliEvents = new BiliEventBridge(vectorizer);
   await biliEvents.start();
 
+  // 7.1 Long-task self-healing (boot sweep + periodic): a restart/crash or a lost
+  // bili:page_ready used to strand vec_tasks (pending/processing) and kg_builds
+  // (processing blocks the per-uid single-active guard) forever. Restores them
+  // against the existing records — no new storage.
+  const vectorRecoveryConfig = config.vectorize.recovery ?? {};
+  const vectorRecovery = config.vectorize.enabled && vectorRecoveryConfig.enabled !== false
+    ? new VectorRecoveryService(vectorizer, {
+        intervalMs: vectorRecoveryConfig.intervalMs ?? 600_000,
+        staleMs: vectorRecoveryConfig.staleMs ?? 1_800_000,
+        ...(vectorRecoveryConfig.limit !== undefined ? { limit: vectorRecoveryConfig.limit } : {}),
+        ...(vectorRecoveryConfig.maxAttempts !== undefined ? { maxAttempts: vectorRecoveryConfig.maxAttempts } : {}),
+      })
+    : undefined;
+  await vectorRecovery?.start();
+
+  const kgRecoveryConfig = config.kg.recovery ?? {};
+  const kgRecovery = kgService && kgRecoveryConfig.enabled !== false
+    ? new KgRecoveryService(kgService, {
+        intervalMs: kgRecoveryConfig.intervalMs ?? 600_000,
+        staleMs: kgRecoveryConfig.staleMs ?? 1_800_000,
+        ...(kgRecoveryConfig.limit !== undefined ? { limit: kgRecoveryConfig.limit } : {}),
+        ...(kgRecoveryConfig.maxAttempts !== undefined ? { maxAttempts: kgRecoveryConfig.maxAttempts } : {}),
+      })
+    : undefined;
+  await kgRecovery?.start();
+
   // 8. 双账本对账 job（周期性，snapshot 进 /agent/runtime）
   reconJob.start();
 
@@ -1589,6 +1617,8 @@ export async function bootstrap() {
     await mongoAcademicEvidence?.close();
     await mongoNotifications?.close();
     await mongoRevisions?.close();
+    vectorRecovery?.stop();
+    kgRecovery?.stop();
     aiTaskScheduler?.stop();
     if (autopilotTimer) clearInterval(autopilotTimer);
     await mongoAutopilot?.close();
