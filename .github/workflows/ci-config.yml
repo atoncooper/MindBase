@@ -97,7 +97,9 @@ jobs:
           for key in ("routes", "upstreams", "consumers", "global_rules"):
               assert key in doc and doc[key], f"missing/empty section: {key}"
           routes = doc["routes"]
-          assert len(routes) >= 40, f"route count {len(routes)} looks truncated"
+          # 2026-12: Bilibili/KG/task routes removed -> 34 routes in the seed.
+          # The floor only guards against a truncated render, not exact parity.
+          assert len(routes) >= 30, f"route count {len(routes)} looks truncated"
           ids = [r.get("id") for r in routes]
           assert all(ids) and len(set(ids)) == len(ids), "duplicate/missing route ids"
           print(f"rendered routes={len(routes)} upstreams={len(doc['upstreams'])} consumers={len(doc['consumers'])}")
