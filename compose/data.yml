@@ -1,6 +1,6 @@
-# 数据组件（被根 docker-compose.yml include）：mysql（主/任务/支付/测试）、redis、mongo、milvus、neo4j、etcd、minio。
+# 数据组件（被根 docker-compose.yml include）：mysql（主/支付/测试）、redis、mongo、milvus、etcd、minio。
 #
-# 宿主端口策略：数据面/控制面端口（mysql/redis/mongo/milvus/neo4j/minio 控制台）一律只绑
+# 宿主端口策略：数据面/控制面端口（mysql/redis/mongo/milvus/minio 控制台）一律只绑
 # 127.0.0.1（本机调试用），容器间通过 mind-base-net 服务名互访，不依赖宿主发布端口。
 # 密钥类变量一律用 "${VAR:?…}" 形式：缺失/为空时 docker compose 直接报错，不再回流到弱默认口令。
 
@@ -33,30 +33,6 @@ services:
       - ../db/system.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:?set_MYSQL_ROOT_PASSWORD_in_.env}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  app-task-mysql:
-    <<: *defaults
-    image: mysql:8.4
-    container_name: mind-base-app-task-mysql
-    profiles: ["", "task", "full"]
-    environment:
-      - MYSQL_ROOT_PASSWORD=${APPTASK_MYSQL_ROOT_PASSWORD:?set_APPTASK_MYSQL_ROOT_PASSWORD_in_.env}
-      - MYSQL_DATABASE=app_task
-      - MYSQL_USER=app_task
-      - MYSQL_PASSWORD=${APPTASK_MYSQL_PASSWORD:?set_APPTASK_MYSQL_PASSWORD_in_.env}
-    entrypoint: ["/bin/sh", "/opt/mindbase/entrypoint-autosize.sh"]
-    mem_limit: 768m
-    cpus: 1.0
-    volumes:
-      - ../deploy/config/mysql/conf.d/00-base.cnf:/etc/mysql/conf.d/00-base.cnf:ro
-      - ../deploy/config/mysql/conf.d/95-binlog.cnf:/etc/mysql/conf.d/95-binlog.cnf:ro
-      - ../deploy/config/mysql/entrypoint-autosize.sh:/opt/mindbase/entrypoint-autosize.sh:ro
-      - app_task_mysql_data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${APPTASK_MYSQL_ROOT_PASSWORD:?set_APPTASK_MYSQL_ROOT_PASSWORD_in_.env}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -161,33 +137,6 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
-
-  neo4j:
-    <<: *defaults
-    image: neo4j:5-community
-    container_name: mind-base-neo4j
-    profiles: ["", "storage", "full"]
-    ports:
-      - "127.0.0.1:7474:7474"   # Browser UI (dev/debug only)
-      - "127.0.0.1:7687:7687"   # Bolt protocol (app connects here)
-    environment:
-      - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:?set_NEO4J_PASSWORD_in_.env}
-      - NEO4J_dbms_ssl_policy_bolt_enabled=true
-      - NEO4J_dbms_ssl_policy_bolt_base__directory=/certs/bolt
-      - NEO4J_dbms_ssl_policy_bolt_private__key=private.key
-      - NEO4J_dbms_ssl_policy_bolt_public__certificate=public.crt
-      - NEO4J_dbms_ssl_policy_bolt_client__auth=NONE
-      - NEO4J_server_bolt_tls__level=REQUIRED
-    volumes:
-      - neo4j_data:/data
-      - neo4j_logs:/logs
-      - ../secrets/certs/neo4j:/certs:ro
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
-      interval: 15s
-      timeout: 10s
-      retries: 5
-      start_period: 40s
 
   etcd:
     <<: *defaults

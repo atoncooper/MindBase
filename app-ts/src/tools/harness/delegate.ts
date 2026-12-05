@@ -87,16 +87,12 @@ function truncate(content: string): string {
 }
 
 /**
- * Sub-agents INHERIT the main turn's retrieval scope. Clearing it (the previous
- * behaviour) made every delegated vector_search scan the whole shared video
- * collection — a cross-tenant leak. Inheritance keeps the child inside the same
- * tenant scope; if the parent scope is empty the child stays empty and the
- * vector_search tool rejects it (fail-closed) instead of widening it.
+ * Sub-agents INHERIT the main turn's cloud-file scope (uploadUuids). Identity is
+ * inherited separately via ctx.uid, so a delegated vector_search still runs inside
+ * the caller's own uid scope; narrowing to the attached files is preserved.
  */
 function delegateScopeFor(scope: SearchScope): SearchScope {
   return {
-    ...(scope.bvids && scope.bvids.length > 0 ? { bvids: [...scope.bvids] } : {}),
     ...(scope.uploadUuids && scope.uploadUuids.length > 0 ? { uploadUuids: [...scope.uploadUuids] } : {}),
-    ...(scope.mediaIds && scope.mediaIds.length > 0 ? { mediaIds: [...scope.mediaIds] } : {}),
   };
 }

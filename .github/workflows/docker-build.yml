@@ -37,10 +37,6 @@ jobs:
             dockerfile: app-go/app-content/Dockerfile
             image: atoncooper/mind-base-app-content
             name: app-content
-          - context: ./app-go/app-kg
-            dockerfile: app-go/app-kg/Dockerfile
-            image: atoncooper/mind-base-app-kg
-            name: app-kg
           - context: .
             dockerfile: app-ts/Dockerfile
             image: atoncooper/mind-base-app-ts

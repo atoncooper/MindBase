@@ -1,5 +1,5 @@
 # 业务服务（被根 docker-compose.yml include）：frontend(+frontend-tls)、app-ts、app-user、app-cloud、app-content、
-# app-content-mcp、app-kg、app-sandbox(+sandbox-tls)、app-task、app-pay、app-pay-test、app-admin-api、app-admin。
+# app-content-mcp、app-sandbox(+sandbox-tls)、app-pay、app-pay-test、app-admin-api、app-admin。
 
 x-defaults: &defaults
   restart: unless-stopped
@@ -114,14 +114,10 @@ services:
       - SANDBOX__ENABLED=true
       - SANDBOX__API_KEY=${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}}
       - CONTENT_MCP__API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:-}}
-      - APP_TASK__API_KEY=${APISIX_TS_KEY:-${APISIX_CONSUMER_KEY:-}}
       - LOG__DIR=/app/logs
       - NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
       - APP_AUTH__BASE_URL=https://app-user:8006
-      - APP_BILI__BASE_URL=https://app-user:8006
       - APP_USER_SETTINGS__BASE_URL=https://app-user:8006
-      - APP_TASK__BASE_URL=https://apisix:9443
-      - TASK_QUIZ__EXECUTOR_URL=https://apisix:9443/internal/quiz/generate-llm
       - APP_PAY__BASE_URL=https://apisix:9443/internal/pay
       - APP_QUIZ__BASE_URL=https://apisix:9443/internal/quiz
       - SANDBOX__BASE_URL=https://apisix:9443/internal/sandbox
@@ -129,8 +125,6 @@ services:
       - SERVER__TLS__ENABLED=true
       - SERVER__TLS__CERT=/app/certs/server.crt
       - SERVER__TLS__KEY=/app/certs/server.key
-      - KG_GRPC__TLS__ENABLED=true
-      - KG_GRPC__TLS__CA_FILE=/etc/ssl/certs/ca-certificates.crt
       - MILVUS__ADDRESS=milvus:19530
       - MILVUS__SSL=true
       - MILVUS__TLS__ROOT_CERT=/app/certs/dev-ca.crt
@@ -178,24 +172,14 @@ services:
       - SECURITY__API_KEY_ENCRYPTION_KEY_FILE=/run/secrets/api_key_encryption_key
       - EMAIL__ENABLED=true
       - EMAIL__API_KEY=${EMAIL__API_KEY:-}
-      - SMS__ACCESS_KEY_ID=${SMS__ACCESS_KEY_ID:-}
-      - SMS__ACCESS_KEY_SECRET=${SMS__ACCESS_KEY_SECRET:-}
-      - WECHAT__ENABLED=false
-      - WECHAT__APP_ID=${WECHAT__APP_ID:-}
-      - WECHAT__APP_SECRET=${WECHAT__APP_SECRET:-}
-      - WECHAT__REDIRECT_URI=
       - APPAUTH__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - APPAUTH__WORKER_ID=2
       - APPAUTH__LOG__OUTPUT=both
       - APPAUTH__APP_PAY__BASE_URL=https://apisix:9443
       - APPSETTINGS__APP_CLOUD__BASE_URL=https://app-cloud:8007
       - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
-      - APPBILI__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - MONGO__URI=${MONGO__URI:?set_MONGO__URI_in_.env}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
-      - APPBILI__ASR__BASE_URL=http://106.53.220.71:18080/api/v1
-      - APPBILI__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
-      - APPBILI__LOG__OUTPUT=both
       - APPSETTINGS__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - MINIO__ENDPOINT=
       - MINIO__ACCESS_KEY=
@@ -298,41 +282,6 @@ services:
       - app_sandbox_logs:/app/logs
       - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
-  app-kg:
-    <<: *defaults
-    image: atoncooper/mind-base-app-kg:latest
-    pull_policy: never  # 本地构建产物;绝不拉 Hub——镜像缺失时先 docker compose build <服务>
-    build:
-      context: ../app-go/app-kg
-      dockerfile: Dockerfile
-    container_name: mind-base-app-kg
-    profiles: ["", "kg", "full"]
-    depends_on:
-      mysql:
-        condition: service_healthy
-      neo4j:
-        condition: service_healthy
-    env_file:
-      - ../.env
-    environment:
-      - APPKG__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
-      - KG__URI=bolt+s://neo4j:7687
-      - KG__PASSWORD=${NEO4J_PASSWORD:?set_NEO4J_PASSWORD_in_.env}
-      - MYSQL_TLS_MODE=skip-verify
-      - APPKG__LOG__OUTPUT=both
-      - APPKG__SERVER__INTERNAL_TOKEN=${APP_KG_INTERNAL_TOKEN:-}
-      - APPKG__SERVER__TLS__ENABLED=true
-      - APPKG__SERVER__TLS__CERT=/app/certs/server.crt
-      - APPKG__SERVER__TLS__KEY=/app/certs/server.key
-      - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
-    ports:
-      - "127.0.0.1:8013:8013"
-      - "127.0.0.1:8014:8014"
-    volumes:
-      - app_kg_logs:/app/logs
-      - ../secrets/certs/app-kg:/app/certs:ro
-      - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
-
   app-cloud:
     <<: *defaults
     image: atoncooper/mind-base-app-cloud:latest
@@ -369,7 +318,6 @@ services:
       - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
       - SECURITY__API_KEY_ENCRYPTION_KEY_FILE=/run/secrets/api_key_encryption_key
       - APPCLOUD__ATTEST__SECRET=${APP_CLOUD_ATTEST_SECRET:-}
-      - APPCLOUD__KG__TOKEN=${APP_KG_INTERNAL_TOKEN:-}
       - MINIO__PUBLIC_ENDPOINT=https://localhost/mindbase/api/v1/media
       # 空值 = MinIO 事件结算端点 fail-closed（503）；上传仍可由 complete 端点结算。生产建议配置
       - MINIO__EVENT_TOKEN=${MINIO_EVENT_TOKEN:-}
@@ -429,40 +377,6 @@ services:
       - ../secrets/certs/app-content:/app/certs
       - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
-  app-task:
-    <<: *defaults
-    image: atoncooper/app-task:latest
-    container_name: mind-base-app-task
-    profiles: ["", "task", "full"]
-    depends_on:
-      apisix:
-        condition: service_healthy
-      app-task-mysql:
-        condition: service_healthy
-    env_file:
-      - ../.env
-    environment:
-      - APPTASK__RDBMS__URL=mysql+aiomysql://app_task:${APPTASK_MYSQL_PASSWORD:?set_APPTASK_MYSQL_PASSWORD_in_.env}@app-task-mysql:3306/app_task
-      - APPTASK__APP__BASE_URL=https://apisix:9443
-      - APPTASK__APP__CONSUMER_KEY=${APISIX_TASK_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
-      - APPTASK__HTTP_EXECUTOR__GATEWAY_HOSTS=apisix:9443
-      - APPTASK__HTTP_EXECUTOR__GATEWAY_API_KEY=${APISIX_TASK_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
-      - APPTASK__HTTP_EXECUTOR__CA_FILE=/app/pay-certs/ca.crt
-      - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
-      - APPTASK__EMAIL__API_KEY=${APPTASK_EMAIL_API_KEY:-}
-      - APPTASK__TIMEZONE=Asia/Shanghai
-      - APPTASK__LOG__OUTPUT=both
-      - HTTP_PROXY=
-      - HTTPS_PROXY=
-      - NO_PROXY=localhost,127.0.0.1,::1,apisix,app-user,app-pay,app-cloud,app-content,app-content-mcp,app-task-mysql,mysql,mongo,redis,minio,higress,host.docker.internal,.local,.svc,.internal
-    ports:
-      - "127.0.0.1:8001:8001"
-    volumes:
-      - app_task_logs:/app/logs
-      - ../app-pay/certs:/app/pay-certs:ro
-      - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
-      - app_task_certs:/app/certs
-
   app-pay:
     <<: *defaults
     image: atoncooper/mind-base-app-pay:latest
@@ -482,7 +396,6 @@ services:
     env_file:
       - ../.env
     environment:
-      - APPTASK_BASE_URL=https://apisix:9443
       - JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai -Djavax.net.ssl.trustStore=/app/certs/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Djavax.net.ssl.trustStoreType=PKCS12
       - ALIPAY_ENABLED=true
       - ALIPAY_GATEWAY_URL=https://openapi-sandbox.dl.alipaydev.com/gateway.do

@@ -1,4 +1,4 @@
-# MongoDB（笔记正文/修订、quiz 题目、asr_documents、board 正文）—— server2
+# MongoDB（笔记正文/修订、quiz 题目、board 正文）—— server2
 #   docker compose --env-file ../../.env -f 21-mongo.yml up -d
 name: mb-mongo
 

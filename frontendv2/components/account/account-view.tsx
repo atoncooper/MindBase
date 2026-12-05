@@ -9,7 +9,7 @@
  *
  * 视觉采用 Google Account 配色（#f8f9fa 页面底、#dadce0 描边、#0b57d0 主色、
  * #202124 正文），通过 globals.css 的 .g-account 作用域覆盖语义 token，
- * 现有资料/邮箱/手机/密码/Coding Plan 卡片的业务逻辑保持不变。
+ * 现有资料/邮箱/密码/Coding Plan 卡片的业务逻辑保持不变。
  */
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -29,13 +29,10 @@ import {
 } from "@/lib/api";
 import { ProfileCard } from "./profile-card";
 import { EmailCard } from "./email-card";
-import { PhoneCard } from "./phone-card";
 import { PasswordCard } from "./password-card";
-import { BilibiliBindModal } from "./bilibili-bind-modal";
 import { CodingPlanCard } from "./coding-plan-card";
 import { AccountOverview, OverviewMeta } from "./account-overview";
 import {
-    BilibiliSection,
     MembershipSection,
     QuotaSection,
     SecurityPending,
@@ -68,7 +65,6 @@ export function AccountView() {
         const hash = window.location.hash.replace("#", "");
         return isSectionKey(hash) ? hash : "overview";
     });
-    const [bindOpen, setBindOpen] = useState(false);
 
     const flash = useCallback(
         (message: string, type: "success" | "error") => {
@@ -105,7 +101,7 @@ export function AccountView() {
         }
     }, []);
 
-    // 首屏：资料优先（快），安全概览在后台跑（B 站实时校验可能 2–8s）。
+    // 首屏：资料优先（快），安全概览在后台跑。
     useEffect(() => {
         let cancelled = false;
         loadMembership();
@@ -175,11 +171,7 @@ export function AccountView() {
         return <AccountError message={error ?? "加载失败"} onRetry={() => void retryProfile()} />;
     }
 
-    const securityRequired =
-        active === "email" ||
-        active === "phone" ||
-        active === "password" ||
-        active === "bilibili";
+    const securityRequired = active === "email" || active === "password";
 
     const headerMeta =
         active === "overview" ? (
@@ -256,17 +248,6 @@ export function AccountView() {
                         />
                     </div>
                 );
-            case "phone":
-                return (
-                    <div className="w-full">
-                        <PhoneCard
-                            profile={profile!}
-                            security={security!}
-                            onReload={() => void reloadAfterEdit()}
-                            onToast={flash}
-                        />
-                    </div>
-                );
             case "password":
                 return (
                     <div className="w-full">
@@ -277,13 +258,6 @@ export function AccountView() {
                             onToast={flash}
                         />
                     </div>
-                );
-            case "bilibili":
-                return (
-                    <BilibiliSection
-                        security={security!}
-                        onBind={() => setBindOpen(true)}
-                    />
                 );
             case "membership":
                 return <MembershipSection membership={membership} tiers={tiers} />;
@@ -337,16 +311,6 @@ export function AccountView() {
                 </div>
             </div>
 
-            <BilibiliBindModal
-                variant="google"
-                isOpen={bindOpen}
-                onClose={() => setBindOpen(false)}
-                onBound={() => {
-                    setBindOpen(false);
-                    flash("B 站账号绑定成功", "success");
-                    void reloadAfterEdit();
-                }}
-            />
         </div>
     );
 }

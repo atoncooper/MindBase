@@ -239,14 +239,6 @@ pipeline:
     max_images: 40             # extracted images OCR'd per scanned PDF
     timeout_seconds: 90        # per OCR call
 
-kg:
-  # app-kg internal cloud-doc routing endpoints (health-mux JSON; L1 graph
-  # writes). Empty base URL disables graph writes — summaries still land in
-  # Mongo and L1 degrades to Mongo matching. Token must match app-kg's
-  # server.internal_token (compose passes the same APP_KG_INTERNAL_TOKEN).
-  base_url: "https://app-kg:8014"  # HTTPS (phase 2); SAN app-kg + SSL_CERT_FILE trust
-  token: ""                  # env APPCLOUD__KG__TOKEN
-
 ws_bridge:
   enabled: true              # publish status changes to Redis for the backend WS bridge
   channel: cloud:status

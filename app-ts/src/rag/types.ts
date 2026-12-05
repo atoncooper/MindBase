@@ -13,17 +13,6 @@ export interface Chunk {
   charEnd: number;
 }
 
-/** bilibili video-level metadata */
-export interface VideoContent {
-  bvid: string;
-  cid?: number;
-  title: string;
-  source?: string;
-  url?: string;
-  content: string;
-  outline?: string;
-}
-
 /** Document returned after retrieval (chunk + metadata + score) */
 export interface Document {
   text: string;
@@ -32,38 +21,29 @@ export interface Document {
   metadata: DocumentMetadata;
 }
 
+/** Cloud-drive document chunk metadata (the only RAG corpus since the Bilibili domain was dropped). */
 export interface DocumentMetadata {
-  bvid?: string;
-  cid?: number;
-  pageIndex?: number;
-  chunkIndex?: number;
   chunkId: string;
+  chunkIndex?: number;
   title?: string;
-  pageTitle?: string;
-  source?: string;
   sectionTitle?: string;
   contentType?: string;
-  url?: string;
   /** Cloud-drive dimensions */
   uploadUuid?: string;
   uid?: string;
   sourceType?: string;
 }
 
-/** Retrieval filter scope (mirrors the scope param of Python search) */
+/** Retrieval filter scope — the cloud drive is always uid-scoped; uploadUuids narrows to files. */
 export interface RagFilter {
-  bvids?: string[];
-  uploadUuids?: string[];
   uid?: string;
-  workspacePages?: Array<{ bvid: string; pageIndex: number }>;
+  uploadUuids?: string[];
 }
 
 export interface CollectionStats {
   collectionName: string;
   totalChunks: number;
-  totalVideos: number;
+  /** distinct cloud documents carrying vectors */
+  totalDocuments: number;
   available: boolean;
-  cloudCollectionName: string;
-  cloudChunks: number;
-  cloudAvailable: boolean;
 }

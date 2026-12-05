@@ -16,8 +16,8 @@ import (
 )
 
 // MongoStore — access to the shared MongoDB collections used by the drive:
-// cloud_drive_documents (parsed full text, owned by app-cloud) and
-// asr_documents (read-only; cloud videos keep bvid=upload_uuid, cid=0).
+// cloud_drive_documents (parsed full text, owned by app-cloud) plus the
+// app-cloud summaries collection. No cross-domain Bilibili/ASR collections.
 type MongoStore struct {
 	client *mongo.Client
 	db     *mongo.Database
@@ -45,29 +45,6 @@ func (m *MongoStore) Close(ctx context.Context) error {
 		return nil
 	}
 	return m.client.Disconnect(ctx)
-}
-
-// ASRPreview returns up to maxLen chars of the latest ASR text for a cloud
-// video (bvid=upload_uuid, cid=0 placeholder — parity with the Python detail
-// endpoint).
-func (m *MongoStore) ASRPreview(ctx context.Context, uploadUUID string, maxLen int) string {
-	if m == nil || m.db == nil {
-		return ""
-	}
-	var doc struct {
-		Content string `bson:"content"`
-	}
-	err := m.db.Collection("asr_documents").FindOne(ctx,
-		bson.M{"bvid": uploadUUID},
-		options.FindOne().SetSort(bson.M{"version": -1}),
-	).Decode(&doc)
-	if err != nil {
-		return ""
-	}
-	if len(doc.Content) > maxLen {
-		return doc.Content[:maxLen]
-	}
-	return doc.Content
 }
 
 // DocumentPreview returns a cleaned slice of the parsed document text stored

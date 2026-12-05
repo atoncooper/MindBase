@@ -2,7 +2,7 @@
 # Consolidated from the former app-auth / app-bili / app-settings Deployments:
 # one workload, one Service, three listener ports. Port/path semantics are
 # unchanged — 8006 = auth routes + APISIX forward-auth verify (/internal/auth/verify),
-# 8010 = bilibili acquisition routes, 8015 = user preferences/avatar routes.
+# 端口：8006 = auth，8015 = settings（preferences/avatar）；B 站域已移除。
 # Env parity with docker-compose.yml service 'app-user' (union of the three old
 # services' env); secrets come from the mindbase-env Secret (created once via
 # kubectl create secret from .env).
@@ -42,11 +42,10 @@ spec:
         app: app-user
     spec:
       initContainers:
-        # Union of the three old wait-deps: shared MySQL, Mongo (bili ASR docs),
-        # Redis (auth token cache + bili build events), MinIO (settings avatar).
+        # Shared MySQL + Redis (auth token cache) + MinIO (settings avatar).
         - name: wait-deps
           image: busybox:1.36
-          command: ["sh", "-c", "until nc -z mysql 3306 && nc -z mongo 27017 && nc -z redis 6379 && nc -z minio 9000; do echo waiting for mysql/mongo/redis/minio; sleep 3; done"]
+          command: ["sh", "-c", "until nc -z mysql 3306 && nc -z redis 6379 && nc -z minio 9000; do echo waiting for mysql/redis/minio; sleep 3; done"]
       containers:
         - name: app-user
           image: atoncooper/mind-base-app-user:latest
@@ -65,8 +64,6 @@ spec:
                 secretKeyRef: { name: mindbase-env, key: MYSQL_PASSWORD }
             - name: APPAUTH__RDBMS__URL
               value: "mysql+aiomysql://mind_base:$(MYSQL_PASSWORD)@mysql:3306/mind_base"
-            - name: APPBILI__RDBMS__URL
-              value: "mysql+aiomysql://mind_base:$(MYSQL_PASSWORD)@mysql:3306/mind_base"
             - name: APPSETTINGS__RDBMS__URL
               value: "mysql+aiomysql://mind_base:$(MYSQL_PASSWORD)@mysql:3306/mind_base"
             # Master key (SESSDATA decrypt) via the _FILE convention; the .env
@@ -74,15 +71,12 @@ spec:
             # the mounted Secret path.
             - name: SECURITY__API_KEY_ENCRYPTION_KEY_FILE
               value: "/run/secrets/api_key_encryption_key"
-            # ASR native passthrough fixed to /api/v1 (same as compose; the real
             # vendor key lives in the gateway).
             - name: AI_GATEWAY__BASE_URL
               value: "http://higress:8080/api/v1"
             - name: APPAUTH__WORKER_ID
               value: "2"
             - name: APPAUTH__LOG__OUTPUT
-              value: "both"
-            - name: APPBILI__LOG__OUTPUT
               value: "both"
             - name: APPSETTINGS__LOG__OUTPUT
               value: "both"
@@ -95,14 +89,9 @@ spec:
             # auth M2M face: GET /internal/auth/user/{uid} (AI stack task-quiz).
             - name: APPAUTH__INTERNAL__API_KEY
               value: "$(APISIX_CONSUMER_KEY)"
-            # bili M2M face: GET /internal/bili/* (AI stack knowledge scope).
-            - name: APPBILI__INTERNAL__API_KEY
-              value: "$(APISIX_CONSUMER_KEY)"
           ports:
             - name: http-auth
               containerPort: 8006
-            - name: http-bili
-              containerPort: 8010
             - name: http-settings
               containerPort: 8015
           volumeMounts:

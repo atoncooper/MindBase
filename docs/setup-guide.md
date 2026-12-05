@@ -24,7 +24,6 @@ docker compose version    # 需要 v2，输出形如 Docker Compose version v2.x
 
 | 项目 | 建议 | 说明 |
 |------|------|------|
-| 内存 | **16GB（最低 8GB）** | 全量服务常驻约 7–9GB；Milvus / Neo4j / MinIO 是内存大户，8GB 会紧张 |
 | 磁盘 | **预留 40GB 以上** | 镜像与构建缓存数 GB，数据库 / 向量 / 文件数据随同步内容增长 |
 | 网络 | 能访问 Docker Hub 与 GitHub | 国内网络建议先配镜像加速器，见第 8 节 |
 
@@ -80,7 +79,6 @@ cp .env.example .env        # PowerShell: Copy-Item .env.example .env
 | `OPENSANDBOX_API_KEY` | 沙箱（科研代码执行）用；`openssl rand -hex 32` 生成，空值时 OpenSandbox 拒绝启动。 |
 | `SANDBOX_ENABLED=true` | 让 AI 服务真正调用沙箱（默认 `false` 时 `run_code` 会如实提示未配置）。 |
 | `SANDBOX_ADMIN_TOKEN` | 管理台「沙箱」面板令牌（与 app-sandbox 同值）；留空 = 面板禁用，不影响其他后台功能。 |
-| `APPTASK_EMAIL_API_KEY` | 定时出题邮件（Resend 的 `re_` 开头 key）；不填时邮件只记 dry_run，不会真的发送。 |
 | `PAY_MYSQL_*` / `PAY_OPS_KEY` | 会员 / 支付：`PAY_MYSQL_*` 用本地默认值即可；`PAY_OPS_KEY` 可选（管理台「退款复核」用，留空则该页隐藏）。 |
 | `APP_CLOUD_ADMIN_REVIEW_TOKEN` | 管理台「分享内容受控预览」。 |
 | `TAVILY_API_KEY` / `SEARXNG_URL`、`LANGSMITH_*`、`CONTENT_MCP_*` | 可选增强：联网搜索质量、调用链追踪、外部 MCP 宿主接入。 |
@@ -120,7 +118,6 @@ docker compose --profile full up -d
 ```
 
 - 更新代码：`git pull` 后 `docker compose up -d --build`（项目镜像需要重建）。
-- 定时任务执行器来自远程镜像，升级用 `docker compose pull app-task && docker compose up -d app-task`。
 - 停止：`docker compose down`（保留数据）；`docker compose down -v` 会删除全部数据卷，谨慎使用。
 
 ## 5. 配置 AI 供应商（关键步骤，只需一次）
@@ -149,7 +146,6 @@ docker compose up -d app-ts app-cloud app-user
 |------|------|------|
 | 用户端 | `http://localhost`（备用 `http://localhost:3000`） | 能打开登录页即正常 |
 | 管理台 | `http://127.0.0.1:3001` | 分享审核 / 沙箱运维；默认 `admin` / `app-admin`，**首登强制改密** |
-| 定时任务控制台 | `http://127.0.0.1:8001` | 默认 `admin` / `app-task-admin`，登录后请立即改密 |
 
 ### 6.2 命令行健康检查
 
@@ -159,26 +155,24 @@ docker compose up -d app-ts app-cloud app-user
 curl -s http://127.0.0.1:8000/health      # AI 域主服务；milvus.available=true 表示向量库就绪
 curl -s http://127.0.0.1:8001/health      # 定时任务执行器
 curl -s http://127.0.0.1:8016/health      # 管理台 API
-curl -s http://127.0.0.1:8014/health      # 知识图谱存储（MySQL/Neo4j 不可用时 503）
 curl -sk https://127.0.0.1:8002/health    # 交易/会员（HTTPS；未启 pay 时无输出属正常）
 curl -s http://127.0.0.1:8017/health      # 沙箱控制层（需先启 sandbox）
 ```
 
-注意：**不要用 `http://localhost/health` 验证服务**——该路径不是网关路由，会 404；判断 nginx / 前端是否正常，直接看 `http://localhost` 页面即可。启动失败时：`docker compose ps` 找异常服务，再 `docker compose logs -f <服务名>` 看日志。
+注意：**不要用 `http://localhost/health` 验证服务**——该路径不是网关路由，会 404；判断 OpenResty / 前端是否正常，直接看 `http://localhost` 页面即可。启动失败时：`docker compose ps` 找异常服务，再 `docker compose logs -f <服务名>` 看日志。
 
 ## 7. 开始使用
 
-1. 打开 `http://localhost`，用 **B 站 App 扫码**登录（也支持账号密码）。
-2. 导航「**收藏夹**」：选择收藏夹并同步；之后自动进入处理链路——下载音频 / 抓字幕 → 语音转写 → 切块向量化。耗时取决于视频数量（每篇通常几分钟），页面可见进度。
+1. 打开 `http://localhost`，用 **邮箱密码 / 邮箱验证码 / Google OAuth** 登录。
+2. 导航「**云盘**」：上传一个文档（PDF / Word / Markdown / 图片等），系统自动解析 → 切块 → 向量化；状态变成 done 后即可问答与检索。
 3. 打开「**对话**」提问，回答带来源引用；也可以让 AI 帮你整理笔记、生成题目、操作思维导图。
 4. 「**科研**」：科研工作台（项目六阶段、文献检索与核验、稿件写作）。其中「在沙箱里跑分析脚本」默认可用（沙箱随 `docker compose up -d` 启动，app-ts 侧 `SANDBOX_ENABLED=true`）。
-5. 「**题目练习**」生成 / 批改题目；「**定时出题**」设定时间后自动出题并发邮件（需 3.4 的邮件配置）。
-6. 其他入口：「更多」→ 知识图谱 / 知识盲区；「笔记」「思维导图」「云盘」「技能」；右上角「设置」改偏好与壁纸。
-7. 管理与运维：管理台 `http://127.0.0.1:3001`（分享审核、沙箱面板、支付运营、账户与审计；默认 `admin` / `app-admin`，首登改密）。支付运营读 `app-pay` 库（`--profile pay`），退款复核需 `PAY_OPS_KEY`。
+5. 「**题目练习**」生成 / 批改题目（AI 自由出题 / 错题强化 / 错题图片 / 自定义大纲）。
+6. 管理与运维：管理台 `http://127.0.0.1:3001`（分享审核、沙箱面板、支付运营、账户与审计；默认 `admin` / `app-admin`，首登改密）。支付运营读 `app-pay` 库（`--profile pay`），退款复核需 `PAY_OPS_KEY`。
 
 ## 8. 常见问题
 
-**3000 / 80 端口打不开。** 容器还在构建或启动：`docker compose ps` 看状态，`docker compose logs -f nginx frontend` 看日志。80/443 被别的程序占用时先停掉占用进程；需要换端口时改 `docker-compose.yml` 里 `frontend` 的 `ports:`。
+**3000 / 80 端口打不开。** 容器还在构建或启动：`docker compose ps` 看状态，`docker compose logs -f openresty frontend` 看日志。80/443 被别的程序占用时先停掉占用进程；需要换端口时改 `docker-compose.yml` 里 `frontend` 的 `ports:`。
 
 **有容器 unhealthy / Exited。** 先 `docker compose ps` 找出异常服务，再 `docker compose logs -f <服务名>`。最常见原因：缺 `secrets/api_key_encryption_key`（3.1）、`APISIX_CONSUMER_KEY` 为空导致 apisix 渲染失败（3.3，看 apisix 日志 `[apisix-config]`）、`AI_GATEWAY__API_KEY` 留空。
 
@@ -189,8 +183,6 @@ curl -s http://127.0.0.1:8017/health      # 沙箱控制层（需先启 sandbox�
 **沙箱 / `run_code` 不可用。** 沙箱三件套（`app-sandbox` / `sandbox-tls` / `opensandbox-server`）已随默认 `docker compose up -d` 启动，先 `docker compose ps` 确认均 healthy；`OPENSANDBOX_API_KEY` 非空且两边一致；app-ts 侧 `SANDBOX_ENABLED=true`（compose 已注入）并重启过 `app-ts`。只想演示控制层链路时可在 `.env` 设 `SANDBOX_RUNTIME_TYPE=fake`，它不会真实隔离执行代码。
 
 **管理台 502 / 登录不了。** 管理台页面（3001）把 `/api` 反代到 `app-admin-api`（8016）：先 `curl -s http://127.0.0.1:8016/health`，502 时看 `docker compose logs -f app-admin-api`（常见：数据库未就绪、8016 被占用）。默认 `admin` / `app-admin`，首登强制改密；沙箱面板还需 3.4 的 `SANDBOX_ADMIN_TOKEN`。
-
-**磁盘告警 / 空间不足。** `docker system df` 看占用；`docker builder prune -f`、`docker image prune -f` 清理缓存与悬空镜像；`docker compose down` 停栈并保留数据。数据卷（MySQL / Mongo / Milvus / Neo4j / MinIO）会随同步内容增长，长期使用请放在空间充足的分区；同一时间只运行一套 compose。
 
 **想彻底重来。** `docker compose down -v` 删除全部数据卷（含账号、知识库、向量），执行前请确认；`secrets/api_key_encryption_key` 删除后，已加密的用户凭证无法恢复。
 

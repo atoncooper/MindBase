@@ -31,7 +31,6 @@ type Token struct {
 // Features is GET /auth/features (enabled login channels).
 type Features struct {
 	EmailRegisterEnabled bool `json:"email_register_enabled"`
-	SMSEnabled           bool `json:"sms_enabled"`
 	GoogleEnabled        bool `json:"google_enabled"`
 }
 
@@ -50,33 +49,6 @@ type Captcha struct {
 	Required    bool   `json:"required"`
 }
 
-// QRCode is GET /auth/qrcode.
-type QRCode struct {
-	QRCodeKey         string `json:"qrcode_key"`
-	QRCodeURL         string `json:"qrcode_url"`
-	QRCodeImageBase64 string `json:"qrcode_image_base64"`
-}
-
-// QRCodePoll is GET /auth/qrcode/poll/{qrcode_key}. session_id and user_info
-// only appear once the scan is confirmed.
-type QRCodePoll struct {
-	Status    string      `json:"status"`
-	Message   string      `json:"message"`
-	SessionID string      `json:"session_id,omitempty"`
-	UserInfo  *QRCodeUser `json:"user_info,omitempty"`
-}
-
-// QRCodeUser is the user_info block of a confirmed QR-code poll. The bind
-// branch carries roles only; the login branch also carries session_token.
-type QRCodeUser struct {
-	UID          int64    `json:"uid"`
-	Mid          int64    `json:"mid"`
-	Uname        *string  `json:"uname"`
-	Face         *string  `json:"face"`
-	Roles        []string `json:"roles"`
-	SessionToken string   `json:"session_token,omitempty"`
-}
-
 // AttestChallenge is GET /auth/attest/challenge.
 type AttestChallenge struct {
 	Challenge string `json:"challenge"`
@@ -87,14 +59,6 @@ type AttestChallenge struct {
 type AttestTicket struct {
 	Ticket    string `json:"ticket"`
 	ExpiresIn int    `json:"expires_in"`
-}
-
-// WeChatOptions is GET /auth/wechat/qrcode.
-type WeChatOptions struct {
-	Enabled     bool   `json:"enabled"`
-	AppID       string `json:"app_id"`
-	RedirectURI string `json:"redirect_uri"`
-	State       string `json:"state"`
 }
 
 // ── Account surface ──────────────────────────────────────────────────
@@ -167,27 +131,11 @@ type BindEmail struct {
 	Email   string `json:"email"`
 }
 
-// BindPhone is PUT /auth/phone and POST /auth/phone/verify.
-type BindPhone struct {
-	Message string `json:"message"`
-	Phone   string `json:"phone"`
-}
-
 // VerifyEmail is POST /auth/email/verify.
 type VerifyEmail struct {
 	Message string `json:"message"`
 	Email   string `json:"email"`
 	Purpose string `json:"purpose"`
-}
-
-// BilibiliStatus is the bilibili block of GET /auth/security.
-type BilibiliStatus struct {
-	Bound    bool    `json:"bound"`
-	Valid    bool    `json:"valid"`
-	Mid      *int64  `json:"mid"`
-	Nickname *string `json:"nickname"`
-	Avatar   *string `json:"avatar"`
-	Message  string  `json:"message"`
 }
 
 // Security is GET /auth/security.
@@ -198,7 +146,6 @@ type Security struct {
 	PhoneVerified bool             `json:"phone_verified"`
 	HasPassword   bool             `json:"has_password"`
 	OAuthBindings []map[string]any `json:"oauth_bindings"`
-	Bilibili      BilibiliStatus   `json:"bilibili"`
 }
 
 // ── Internal (M2M) surface ───────────────────────────────────────────
@@ -219,13 +166,3 @@ type InternalVerify struct {
 
 // ── Coding Plan ──────────────────────────────────────────────────────
 // Moved to internal/dto/settings (settings domain, /settings/coding-plans).
-
-// QRPollResult is the outcome of one QR-code poll call. It carries the
-// session cookies and refresh token between the passport client and the
-// router; those fields are never serialized to the end user.
-type QRPollResult struct {
-	Status       string
-	Message      string
-	Cookies      map[string]string
-	RefreshToken string
-}

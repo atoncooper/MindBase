@@ -15,10 +15,8 @@
 #
 # Optional per-service internal keys (Wave2 key split); each falls back to
 # APISIX_CONSUMER_KEY so an unmodified .env keeps the single-key behavior:
-#   APISIX_TS_KEY         internal_ts      (app-ts -> app-task M2M routes)
 #   APISIX_MCP_KEY        internal_mcp     (app-content-mcp -> note/board/quiz)
 #   APISIX_SANDBOX_KEY    internal_sandbox (app-ts -> app-sandbox control plane)
-#   APISIX_TASK_KEY       internal_task    (app-task executor -> app-ts/pay)
 #
 # Usage: render-config.sh <template> <output>
 set -eu
@@ -59,21 +57,23 @@ pay_ops=${PAY_OPS_KEY:-$(random_key)}
 pay_internal=${PAY_INTERNAL_KEY:-${APISIX_CONSUMER_KEY:-}}
 
 # Per-service internal keys: dedicated value when configured, shared key otherwise.
-ts_key=${APISIX_TS_KEY:-$APISIX_CONSUMER_KEY}
 mcp_key=${APISIX_MCP_KEY:-$APISIX_CONSUMER_KEY}
 sandbox_key=${APISIX_SANDBOX_KEY:-$APISIX_CONSUMER_KEY}
-task_key=${APISIX_TASK_KEY:-$APISIX_CONSUMER_KEY}
 
 sed \
   -e "s|__APISIX_CONSUMER_KEY__|$(escape_sed "$APISIX_CONSUMER_KEY")|g" \
-  -e "s|__APISIX_TS_KEY__|$(escape_sed "$ts_key")|g" \
   -e "s|__APISIX_MCP_KEY__|$(escape_sed "$mcp_key")|g" \
   -e "s|__APISIX_SANDBOX_KEY__|$(escape_sed "$sandbox_key")|g" \
-  -e "s|__APISIX_TASK_KEY__|$(escape_sed "$task_key")|g" \
   -e "s|__PAY_INTERNAL_KEY__|$(escape_sed "$pay_internal")|g" \
   -e "s|__PAY_READONLY_KEY__|$(escape_sed "$pay_readonly")|g" \
   -e "s|__PAY_OPS_KEY__|$(escape_sed "$pay_ops")|g" \
   "$tpl" > "$out"
+
+# Normalize CRLF -> LF: Windows checkouts may hand us a CRLF template, and the
+# awk/sed block markers below are end-anchored ($), which would fail to match a
+# trailing \r (leaving __APISIX_TLS_*__ placeholders and aborting the render).
+# The generated file is a Linux-side APISIX config, so LF is always correct.
+tr -d '\r' < "$out" > "$out.lf" && mv "$out.lf" "$out"
 
 # ---- Internal TLS termination certificate (9443 listener) ----
 # The APISIX yaml provider needs the SSL resource declared with PEM bodies
@@ -101,7 +101,7 @@ if grep -q '__APISIX_TLS_CERT_PEM__' "$out"; then
   fi
 fi
 
-if grep -q '__APISIX_CONSUMER_KEY__\|__APISIX_TS_KEY__\|__APISIX_MCP_KEY__\|__APISIX_SANDBOX_KEY__\|__APISIX_TASK_KEY__\|__PAY_READONLY_KEY__\|__PAY_OPS_KEY__\|__PAY_INTERNAL_KEY__\|__APISIX_TLS_' "$out"; then
+if grep -q '__APISIX_CONSUMER_KEY__\|__APISIX_MCP_KEY__\|__APISIX_SANDBOX_KEY__\|__PAY_READONLY_KEY__\|__PAY_OPS_KEY__\|__PAY_INTERNAL_KEY__\|__APISIX_TLS_' "$out"; then
   echo "[apisix-config] placeholder left after render; check template" >&2
   exit 1
 fi

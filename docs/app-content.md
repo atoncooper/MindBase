@@ -1,17 +1,17 @@
 # app-content — 内容域服务（笔记 + 测验 + 思维导图/白板）
 
-> 由原 **app-note** + **app-quiz** + **app-board** 三个 Go 服务合并（2026-11-07）。单 Go module / 单镜像 / 单容器 / **单进程、单端口、HTTPS-only**（`app-go/app-content`，镜像 `atoncooper/mind-base-app-content`）：三个域挂在同一个 Gin 引擎上，只有一个 HTTPS listener（**8004**），路径 `/board/*`、`/notes/*`、`/quiz/*`、`/tasks/*`、`/internal/*` 全部共用该端口；对外路径、wire 契约、DB schema、MCP 协议不变。
+> 由原 **app-note** + **app-quiz** + **app-board** 三个 Go 服务合并（2026-11-07）。单 Go module / 单镜像 / 单容器 / **单进程、单端口、HTTPS-only**（`app-go/app-content`，镜像 `atoncooper/mind-base-app-content`）：三个域挂在同一个 Gin 引擎上，只有一个 HTTPS listener（**8004**），路径 `/board/*`、`/notes/*`、`/quiz/*`、`/internal/*` 全部共用该端口；对外路径、wire 契约、DB schema、MCP 协议不变。
 > MCP server 侧：2026-11-08（plan/1.0.20）原 `app-note-mcp` / `app-quiz-mcp` / `app-board-mcp` 三个 MCP server 已合并为**一个** `app-go/app-content-mcp`（单 module / 镜像 / 容器 / 端口 8019 / `/mcp` 端点，12 工具），上游仍经 APISIX 三条 internal 路由指向本服务；见 [app-content-mcp.md](app-content-mcp.md)。
 
 ## 一、定位
 
 | 维度 | 说明 |
 |------|------|
-| 角色 | 内容域三面：**note**=笔记权威（CRUD / 锚点 / 修订 / 分享 / markdown 消毒）；**quiz**=quiz 存储权威（历史 / 错题本 / 导出 / 详情 / 分享 / 定时出题 detail+answer）；**board**=板存储（CRUD / 乐观锁 / 置顶，HTTPS-only）。不做 AI 编排（出题/批改/笔记 agent 在 app-ts） |
+| 角色 | 内容域三面：**note**=笔记权威（CRUD / 锚点 / 修订 / 分享 / markdown 消毒）；**quiz**=quiz 存储权威（历史 / 错题本 / 导出 / 详情 / 分享）；**board**=板存储（CRUD / 乐观锁 / 置顶，HTTPS-only）。不做 AI 编排（出题/批改/笔记 agent 在 app-ts） |
 | 技术栈 | Go 1.25 + Gin v1.12 + GORM（MySQL）+ mongo-driver v2 + go-redis v9（board 缓存 / quiz quota） |
 | 端口 | **单端口 8004（HTTPS-only）**：board/note/quiz 三面共用同一 listener（TLS rotator 保留；仅经 APISIX 可达）；一个 `/health` 汇总三域 MySQL 探活 |
 | 鉴权 | 用户路由信任 APISIX forward-auth 注入的 `X-Uid`；`/notes/shared/{token}`、`/quiz/shared/{token}` 免登录；board 同语义（非空正整数 uid 放行），不自验 session_token |
-| 存储 | 进程级**一个** MySQL 池 + **一个** Mongo client + **一个** Redis client（三域共享 handle，不再各自连库）。MySQL `mind_base`：note 3 表 + quiz 6 表 + `board` 表（三面统一 CREATE-ONLY 迁移，禁用 AutoMigrate/ALTER）；Mongo：共享库 `mind_base` 存 note `note_documents`/`note_revisions`、quiz `quiz_questions`/`task_quiz_questions`，board 历史库 `MindBase` 存 `board_documents`（可用 `database.mongo.board_database` 显式配置，迁移后置空即统一） |
+| 存储 | 进程级**一个** MySQL 池 + **一个** Mongo client + **一个** Redis client（三域共享 handle，不再各自连库）。MySQL `mind_base`：note 3 表 + quiz 6 表 + `board` 表（三面统一 CREATE-ONLY 迁移，禁用 AutoMigrate/ALTER）；Mongo：共享库 `mind_base` 存 note `note_documents`/`note_revisions`、quiz `quiz_questions`，board 历史库 `MindBase` 存 `board_documents`（可用 `database.mongo.board_database` 显式配置，迁移后置空即统一） |
 | 配置 | 唯一 `app-go/app-content/default.yaml`（进程级 app/server/security/log/observability + **唯一** database 段 + quiz 域参数，embed）；env 用 `CONTENT__` 前缀（`CONTENT__DATABASE__*` 等）；旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 数据源变量兼容但必须一致；`CONTENT__INTERNAL_API_KEY`（/internal/* 二次校验，fail-closed） |
 | 日志 | 单 logger（`internal/logger`）：stdout + `/app/logs`（lumberjack 轮转；日志卷 `app_content_logs`） |
 
@@ -42,7 +42,7 @@ docker compose up -d app-content         # 容器形态
 
 > compose（server）：`profiles: ["", "content", "note", "quiz", "board", "full"]`；`depends_on` = cert-gen + mysql + mongo + redis；日志卷 `app_content_logs`；board TLS 证书挂载 `./secrets/certs/app-content:/app/certs`（`CONTENT__SERVER__TLS__CERT_DIR=/app/certs`、`CERT=/app/certs/server.crt`、`KEY=/app/certs/server.key`）。client compose 核心服务无 profiles，宿主调试口统一 `APP_CONTENT_PORT`（默认 8004）。
 
-> 说明：`router` 只做路由注册 + DTO 绑定/映射；校验规则在 `dto/*` 的 binding tags，安全链在 `internal/middleware`（由组合根**统一 Apply 一次**，各域不再各自建 engine）。`internal/bootstrap` 是**唯一的组合根**——`Run(ctx, cfg)` 创建唯一 `gin.New()` engine，初始化三域后让它们在同一 engine 上注册路由（`/board/*`、`/notes/*`、`/quiz/*`、`/tasks/*`、`/internal/*`），再由同一个 `*http.Server` 在单一端口提供；per-domain body limit 由 middleware 按路径前缀选取。全模块只有一个 `main`；`tests/architecture_test.go` 守护“唯一 http.Server / 唯一 ListenAndServe / 唯一 gin.New() / 无 ServeMux”。三域之间目前没有任何直接调用；未来若需跨域能力，只能经对方 **service 接口**注入，不得跨域取 repo/router，也不得在进程内用 HTTP 回环调用自己。所有 Go 测试必须在 `tests/` 包（`internal/**` 下不允许 `_test.go`）。
+> 说明：`router` 只做路由注册 + DTO 绑定/映射；校验规则在 `dto/*` 的 binding tags，安全链在 `internal/middleware`（由组合根**统一 Apply 一次**，各域不再各自建 engine）。`internal/bootstrap` 是**唯一的组合根**——`Run(ctx, cfg)` 创建唯一 `gin.New()` engine，初始化三域后让它们在同一 engine 上注册路由（`/board/*`、`/notes/*`、`/quiz/*`、`/internal/*`），再由同一个 `*http.Server` 在单一端口提供；per-domain body limit 由 middleware 按路径前缀选取。全模块只有一个 `main`；`tests/architecture_test.go` 守护“唯一 http.Server / 唯一 ListenAndServe / 唯一 gin.New() / 无 ServeMux”。三域之间目前没有任何直接调用；未来若需跨域能力，只能经对方 **service 接口**注入，不得跨域取 repo/router，也不得在进程内用 HTTP 回环调用自己。所有 Go 测试必须在 `tests/` 包（`internal/**` 下不允许 `_test.go`）。
 
 ## 三、note 面（单端口 8004，路径 `/notes/*`）
 
@@ -57,12 +57,11 @@ docker compose up -d app-content         # 容器形态
 
 AI 操作笔记一律经 MCP server `app-content-mcp`（8019 单端点，note 工具面；服务模式 apikey + X-Uid），不直连 note 面或存储。
 
-## 四、quiz 面（单端口 8004，路径 `/quiz/*`、`/tasks/*`）
+## 四、quiz 面（单端口 8004，路径 `/quiz/*`）
 
-基础路径 `/quiz`、`/tasks`（APISIX `quiz_user` priority 50；`tasks_detail`/`tasks_answer` priority 100）：
+基础路径 `/quiz`（APISIX `quiz_user` priority 50；生成/批改由 app-ts 的 quiz_ai* 路由承接）：
 
 - history（含 generating 超时 / done-but-empty stale 刷新）、错题本、三格式导出（jsonl/csv/sft）、详情（include_answers + data-lost→410）、两阶段删除、分享生命周期 + 公开分享页（免登录，Redis L2 60s 缓存 `mind-base:quiz_share:{token}`）；
-- 定时出题业务面：`GET /tasks/{id}/detail`、`POST /tasks/{id}/answer`（确定性判题，无 LLM）；
 - M2M：`/internal/quiz/*`（富 schema 生命周期）与 `/internal/quiz/quota/{peek,consume}`（共享 Redis 每日配额，Redis 不可用 fail-open）；
 - wire 契约逐条复刻：`{"detail": ...}` 错误体；datetime 双格式；导出 CSV 行结尾 CRLF；分享响应体不含 correct_answer/explanation/keywords。
 
@@ -173,7 +172,7 @@ env 覆盖统一用 `CONTENT__SECTION__KEY`（如 `CONTENT__SECURITY__RATE_LIMIT
 | 面 | 路径（共用 8004） | APISIX 路由 | upstream id |
 |----|------------------|-------------|-------------|
 | note | `/notes/*`、`/internal/note/*` | `notes_user`、`note_internal` | `upstream-app-content-note` |
-| quiz | `/quiz/*`、`/tasks/*`、`/internal/quiz/*` | `quiz_user`、`quiz_ai*`（AI 编排在 app-ts）、`tasks_detail`/`tasks_answer`、`quiz_internal` | `upstream-app-content-quiz` |
+| quiz | `/quiz/*`、`/internal/quiz/*` | `quiz_user`、`quiz_ai*`（AI 编排在 app-ts）、`quiz_internal` | `upstream-app-content-quiz` |
 | board | `/board/*`、`/internal/board/*` | `board_user`、`board_internal`（key-auth 注入 `X-Internal-Key`，不再 rewrite 路径） | `upstream-app-content-board` |
 
 > 三个 upstream 的节点都是 `app-content:8004`（scheme https, `tls.verify: false`，健康检查 https 且不验证书）——upstream id 保留只是为了路由/回滚粒度。

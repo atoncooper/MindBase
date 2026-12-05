@@ -14,7 +14,7 @@ import (
 
 // Init opens the single shared MySQL connection for the whole user domain.
 // dsn may be SQLAlchemy-style (mysql+aiomysql://...). loc=UTC mirrors the
-// Python-era naive-UTC storage contract shared by auth/settings/bili.
+// naive-UTC storage contract shared by the auth/settings domains.
 func Init(dsn string, maxOpen, maxIdle, maxLife, maxIdleTime int, debug bool) (*gorm.DB, error) {
 	d, err := gorm.Open(mysql.Open(toGormDSN(dsn)), &gorm.Config{Logger: logger.NewGORMLogger(debug)})
 	if err != nil {

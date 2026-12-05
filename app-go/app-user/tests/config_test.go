@@ -12,7 +12,6 @@ import (
 func TestLegacyEnvPrefixes(t *testing.T) {
 	t.Setenv("APPAUTH__SERVER__PORT", "18006")
 	t.Setenv("APPAUTH__RDBMS__URL", "mysql+aiomysql://u:p@h:3306/db_auth")
-	t.Setenv("APPBILI__SERVER__PORT", "18010")
 	t.Setenv("APPSETTINGS__SERVER__PORT", "18015")
 	t.Setenv("APPSETTINGS__RDBMS__URL", "mysql+aiomysql://u:p@h:3306/db_settings")
 
@@ -25,9 +24,6 @@ func TestLegacyEnvPrefixes(t *testing.T) {
 	}
 	if cfg.Auth.RDBMS.URL != "mysql+aiomysql://u:p@h:3306/db_auth" {
 		t.Errorf("auth rdbms = %q", cfg.Auth.RDBMS.URL)
-	}
-	if cfg.Bili.Server.Port != 18010 {
-		t.Errorf("bili port = %d, want 18010", cfg.Bili.Server.Port)
 	}
 	if cfg.Settings.Server.Port != 18015 {
 		t.Errorf("settings port = %d, want 18015", cfg.Settings.Server.Port)

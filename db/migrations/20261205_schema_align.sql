@@ -19,10 +19,11 @@
 --   video.kg_status           varchar(20)  NULL  AFTER vector_asr_version
 --   video.kg_version          int          NULL  AFTER kg_status
 --
--- Runtime authority: app-go/app-user/internal/infra/db/bili/db.go defines the
--- video table columns; the columns are written by app-kg
--- (app-go/app-kg/internal/repo/mysql/page.go: kg_status / kg_version) and read
--- by the AI side for ASR/vector/KG bookkeeping.
+-- Historical note: these columns belonged to the Bilibili video/KG domain,
+-- which was removed on 2026-12-05 (plan/1.0.23-DropBilibili). The statements
+-- below are guarded by a table-existence probe, so on the post-removal schema
+-- (no video table) this file is a safe no-op; it is kept only because an older
+-- database may still have the table when migrations run in filename order.
 --
 -- MySQL 8 has no ALTER TABLE ... ADD COLUMN IF NOT EXISTS (that is a MariaDB
 -- extension), so each column is probed via information_schema and only then

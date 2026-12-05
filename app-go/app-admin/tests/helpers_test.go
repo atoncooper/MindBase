@@ -1,7 +1,7 @@
 // Package tests is the black-box test suite for the unified admin console,
 // focused on the new authoritative SKU catalog CRUD (pay_product) added to the
 // payment-operations plane. It is deliberately its own package (project
-// convention: app-cloud / app-kg keep a tests/ package) and talks to the
+// convention: app-cloud keeps a tests/ package) and talks to the
 // service only through its public HTTP surface.
 //
 // Harness mirrors internal/router/pay_test.go: TWO in-memory SQLite databases

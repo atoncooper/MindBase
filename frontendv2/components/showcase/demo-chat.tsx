@@ -8,8 +8,8 @@ const QUESTION = "费曼技巧到底是什么？怎么用在复习上？";
 const ANSWER =
   "费曼技巧的核心是「用最简单的话讲给外行听」：先假装把概念讲给一个完全不懂的人，卡壳的地方就是你没真正学会的地方，回到材料重新理解，再简化重讲。复习时可以每学完一章，用自己的话写三句话摘要，讲不出来就回去补。";
 const SOURCES = [
-  { title: "【学习方法】费曼技巧的真正用法", meta: "bilibili.com · 12:30" },
-  { title: "顶尖学生的学习系统全解析", meta: "bilibili.com · 03:15" },
+  { title: "深度学习讲义 · 第 3 章", meta: "我的云盘 · PDF" },
+  { title: "费曼学习法读书笔记", meta: "笔记 · 1.2k 字" },
 ];
 
 const EASE_APPLE = [0.28, 0.11, 0.32, 1] as const;
@@ -140,7 +140,7 @@ export function DemoChat() {
               className="flex items-center gap-1.5 text-[11px] text-success"
             >
               <Check className="h-3 w-3" aria-hidden="true" />
-              已引用 2 个收藏视频
+              已引用 2 份资料
             </motion.div>
           </div>
         )}

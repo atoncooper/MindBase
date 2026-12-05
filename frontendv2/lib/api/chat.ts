@@ -4,14 +4,6 @@
 import { request, getAuthHeaders, API_BASE_URL } from "./client";
 import type { ChatArtifact } from "@/lib/chat-stream";
 
-// 工作区页面（用户选中的已向量化分P）
-export interface WorkspacePage {
-    bvid: string;
-    cid: number;
-    page_index: number;
-    page_title?: string;
-}
-
 // Chat session（app-ts mind_base_ts 会话；唯一身份是 chat_session_id 字符串）
 export interface ChatSession {
     chat_session_id: string;
@@ -33,8 +25,6 @@ export interface ChatMessage {
     content: string;
     status: "pending" | "completed" | "failed";
     sources?: Array<{
-        /** 云盘文件引用没有 bvid；两种引用形状共用这个来源结构 */
-        bvid?: string;
         title: string;
         url?: string;
         /** 云盘文件引用（app-cloud upload_uuid；历史字段可能是 snake_case） */
@@ -118,9 +108,6 @@ export interface ChatRequestPayload {
     question: string;
     session_id?: string;
     chat_session_id?: string;  // 新增：聊天会话 ID
-    folder_ids?: number[];
-    workspace_pages?: WorkspacePage[];
-    workspace_id?: number;  // Plan 0023: cloud drive workspace
     skill_ids?: string[];  // 强制注入本次对话的已安装技能（全文进 system prompt）
     images?: string[];  // 多模态：随消息附带的图片（data URL；需当前模型 vision=true）
     board_uuid?: string;  // 板聊：请求限定在某块板子上（后端直路由 board agent）

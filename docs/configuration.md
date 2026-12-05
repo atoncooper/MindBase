@@ -5,10 +5,9 @@
 ## 总原则
 
 1. **.env 只放密钥/敏感信息**（API key、含密码的连接串），见 [.env.example](../.env.example)；普通配置（开关/模型名/超时/并发/CORS 等）一律进各服务自己的 YAML。
-2. **命名规则**：环境变量用双下划线嵌套到 YAML 字段（`MINIO__ACCESS_KEY` → `minio.access_key`），各服务有自己的前缀（app-user 沿用 `APPAUTH__`/`APPBILI__`/`APPSETTINGS__` 三套；app-content 用 `CONTENT__`，旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 仅数据源兼容；其余 `APPCLOUD__`/…）。
+2. **命名规则**：环境变量用双下划线嵌套到 YAML 字段（`MINIO__ACCESS_KEY` → `minio.access_key`），各服务有自己的前缀（app-user 沿用 `APPAUTH__`/`APPSETTINGS__` 两套；app-content 用 `CONTENT__`，旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 仅数据源兼容；其余 `APPCLOUD__`/…）。
 3. **优先级**（多数服务一致，以各自 config loader 为准）：YAML 默认值 < `.env`（godotenv）< 真实环境变量（compose `env_file` / `environment:` 注入）。
    **app-ts 例外**：本地运行时由 `src/bootstrap/env.ts` 默认加载 **`app-ts/.env`**（不是项目根 `.env`；容器仍由 compose `env_file` 注入根 `.env`）。`APP_TS_ENV_FILE` 可指定其他路径，`APP_TS_ENV_DISABLED=1` 关闭；文件不覆盖已有真实环境变量，测试环境不自动加载。
-4. **共享 env**：一个 `.env` 驱动全部服务——各服务按需读取同名共享变量（`RDBMS__URL`/`MONGO__URI`/`REDIS__URL`/`MINIO__*`/`AI_GATEWAY__*`/`NEO4J_PASSWORD`），避免同一密钥抄多份。**例外——主加密密钥不进 .env**：独立密钥文件 `secrets/api_key_encryption_key`（gitignored，一行 base64），服务经 `SECURITY__API_KEY_ENCRYPTION_KEY_FILE` 约定读取（FILE > env，直读 env 仅应急回退；compose 挂载到 `/run/secrets/`）。
 
 ## 2026-11-22：`.env` 收敛为"仅密钥"
 
@@ -20,14 +19,13 @@
 | 宿主端口 | compose `ports:` 字面量（旧 env 名不再读取） | `APP_TS_PORT` / `MYSQL_PORT` / `*_UI_PORT` / `OPEN_SANDBOX_PORT` |
 | 资源上限 | compose `cpus/mem_limit` 字面量 | `APPSANDBOX_CPUS` / `OPEN_SANDBOX_MEMORY` / `APP_TS_MEM_LIMIT` |
 | 镜像/构建选择 | compose `image:` / `dockerfile:` 字面量 | `OPEN_SANDBOX_IMAGE` / `OPEN_SANDBOX_SANDBOX_IMAGE` / `APP_PAY_DOCKERFILE` |
-| 服务行为（开关/阈值/endpoint/路径） | compose `environment:` 字面量（服务仍按 env 读取；需要长期默认值时再进该服务 YAML） | `EMAIL__ENABLED` / `WECHAT__ENABLED` / `SANDBOX_ENABLED` / `CLOUD_ORPHAN_*` / `CLOUD_SWEEP_*` / `KG__URI` / `MINIO__ENDPOINT` / `APPADMIN__*` |
+| 服务行为（开关/阈值/endpoint/路径） | compose `environment:` 字面量（服务仍按 env 读取；需要长期默认值时再进该服务 YAML） | `EMAIL__ENABLED` / `GOOGLE__ENABLED` / `SANDBOX_ENABLED` / `CLOUD_ORPHAN_*` / `CLOUD_SWEEP_*` / `MINIO__ENDPOINT` / `APPADMIN__*` |
 | 部署域名/分享域名 | compose 字面量（前端 build args 也在此） | `SHARE_DOMAIN` / `SHARE_PUBLIC_IP` / `NEXT_PUBLIC_API_URL` |
-| DB/中间件用户名（非密钥，与密码同组管理） | compose 字面量 | `MYSQL_USER` / `APPTASK_MYSQL_USER` / `PAY_MYSQL_USER` / `MONGO_USER` |
 | 服务直接读取 env 的开关（代码内 `os.Getenv`，无 YAML 键） | compose 字面量 | `MYSQL_TLS_MODE` / `LANGCHAIN_TRACING_V2` / `LANGSMITH_*`（非密钥部分） / `ALIPAY_ENABLED` / `ALIPAY_GATEWAY_URL` / `ALIPAY_NOTIFY_URL` / `EMAIL__FROM_EMAIL` |
 
 **仍然必须留在 `.env` 的**：密码、API key、token、加密密钥、带凭据的 DSN
 （`RDBMS__URL` / `MONGO__URI` / `REDIS__URL` / `MILVUS__URI` / `PAY_ADMIN_RDBMS_URL`）、
-APISIX consumer/admin key、支付/短信/微信/支付宝密钥、沙箱与 MCP 令牌等，见
+APISIX consumer/admin key、支付/支付宝密钥、沙箱与 MCP 令牌等，见
 [`.env.example`](../.env.example)。
 
 升级已有部署：
@@ -59,8 +57,7 @@ APISIX consumer/admin key、支付/短信/微信/支付宝密钥、沙箱与 MCP
 - 文件里**不出现密码/密钥**：口令仍走 `.env`（compose env / K8s Secret）
   或命令行参数（如 `redis-server ... --requirepass $REDIS_PASSWORD`）；
 - 每栈差异用带后缀的变体（`.client` / `.plain` / `.k8s`）：根 compose 用 TLS 版，
-  client/Lite 用轻量版，拆分/swarm/china 用 plain 版，K8s 用 plain/k8s 版；
-- Neo4j / MinIO 保留 env 或镜像默认机制（官方镜像 entrypoint 会写 `neo4j.conf`；
+  client/Lite 用轻量版，拆分部署（deploy/docker）用 plain 版，K8s 用 plain/k8s 版；
   MinIO 无配置文件），详见 `deploy/config/README.md` 的"例外"。
 
 ## endpoint / 连接组件与密钥边界
@@ -75,17 +72,15 @@ APISIX consumer/admin key、支付/短信/微信/支付宝密钥、沙箱与 MCP
 | 服务 | 配置入口 | env 前缀 | 敏感值占位符 |
 |------|---------|---------|------|
 | app-ts | `app-ts/src/config/`（`default.yaml` + loader） | 无前缀（如 `MILVUS__*`、`REDIS__URL`、`MONGO__URI`） | `AI_GATEWAY__*`（**唯一模型凭证**；OCR/embedding/rerank 复用） |
-| app-user | `app-go/app-user/default.yaml`（服务根目录，embed 进二进制；单文件含 auth/bili/settings 三段） | `APPAUTH__`（auth）/ `APPBILI__`（bili）/ `APPSETTINGS__`（settings） | auth：`EMAIL__*`/`SMS__*`/`WECHAT__*`/`REDIS__URL`；bili：`AI_GATEWAY__*`/`MONGO__URI`/`REDIS__URL`；settings：`RDBMS__URL`/`MINIO__*`；主密钥走 `_FILE` |
+| app-user | `app-go/app-user/default.yaml`（服务根目录，embed 进二进制；单文件含 auth/settings 两段） | `APPAUTH__`（auth）/ `APPSETTINGS__`（settings） | auth：`EMAIL__*`/`REDIS__URL`；settings：`RDBMS__URL`/`MINIO__*`/`AI_GATEWAY__*`；主密钥走 `_FILE` |
 | app-cloud | `app-go/app-cloud/internal/config/default.yaml` | `APPCLOUD__` | `MINIO__*`/`AI_GATEWAY__*`/`MILVUS__*`/`MONGO__URI`/`REDIS__URL`；提取码加密密钥走 `_FILE`（同 app-user 主密钥） |
 | app-content | `app-go/app-content/default.yaml`（服务根目录，embed；进程级 + 唯一 database 段 + quiz 参数） | `CONTENT__`（数据源 `CONTENT__DATABASE__*`；旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 兼容但须一致） | `RDBMS__URL`/`MONGO__URI`/`REDIS__URL` 仍可作为共享来源；TLS 走 `CONTENT__SERVER__TLS__*` |
-| app-kg | `app-go/app-kg/default.yaml`（embed 进二进制） | `APPKG__` | `KG__URI`/`KG__PASSWORD`(=`NEO4J_PASSWORD`)/`RDBMS__URL` |
 | app-content-mcp（内容域 MCP：board/note/quiz 12 工具） | 代码内默认值（少量 env，无 embed YAML） | `CONTENTMCP__`（三域共用一份） | `APISIX_CONSUMER_KEY`（经 compose 注入 `CONTENTMCP__UPSTREAM__API_KEY` / `...__SERVICE_API_KEY`） |
-| app-task | 独立仓库 default.yaml（embed；本仓只放密钥） | `APPTASK__` | `APPTASK__RDBMS__URL`/`APPTASK__EMAIL__API_KEY` |
 | app-pay | `application.yaml` + docker/test profile 变体（Flyway 管 schema） | 经 `${VAR:默认}` 占位符 | `PAY_MYSQL_*`/`ALIPAY_*`/`PAY_TLS_*` |
 | app-admin | `app-go/app-admin/default.yaml`（embed）+ `-config` 覆盖层 | `APPADMIN__` | `APPADMIN__RDBMS__URL`；`APPADMIN__SEED__USERNAME`/`APPADMIN__SEED__PASSWORD`（种子账户）；`APPADMIN__SESSION__TTL_MINUTES`；支付运营 `APPADMIN__PAY_RDBMS__URL`/`APPADMIN__PAY__OPS__KEY`/`APPADMIN__PAY__AUDIT_FILE` |
 | frontend | 构建期 `NEXT_PUBLIC_API_URL`/`NEXT_PUBLIC_APISIX_HOST`（compose 插值）；运行时 `SHARE_DOMAIN`/`SHARE_PUBLIC_IP`（分享域名链，见 [sharing.md](sharing.md)） | — | — |
 
-app-user 单进程监听三个口：8006（auth 路由）/ 8010（bili 路由）/ 8015（settings 路由），语义与原三服务一致；服务内端口可用 `APPAUTH__SERVER__PORT` / `APPBILI__SERVER__PORT` / `APPSETTINGS__SERVER__PORT` 覆盖（默认即 8006），compose 宿主回环映射用 `APP_USER_AUTH_PORT` / `APP_USER_BILI_PORT` / `APP_USER_SETTINGS_PORT` 覆盖。
+app-user 单进程监听 8006（auth）与 8015（settings）；服务内端口可用 `APPAUTH__SERVER__PORT` / `APPSETTINGS__SERVER__PORT` 覆盖，compose 宿主回环映射用 `APP_USER_AUTH_PORT` / `APP_USER_SETTINGS_PORT` 覆盖。B 站域已移除，原 8010 listener 不再使用。
 
 app-content 为**单进程 / 单端口**：唯一 HTTPS listener 由根 `server`（default.yaml）配置，env 用 `CONTENT__SERVER__*`（旧 `APPBOARD__SERVER__*` 仍兼容）；compose 宿主回环映射统一 `APP_CONTENT_PORT`（默认 8004）。
 
@@ -170,7 +165,7 @@ tls:
   client_auth: "none"
 ```
 
-- `max_body_bytes` 按域配置：auth/bili 1MB、settings 4MB；
+- `max_body_bytes` 按域配置：auth 1MB、settings 4MB；
 - 连接/并发/每 IP 并发由 `internal/infra/httpserver` 在 engine 前统一执行；
 - gzip/br 根据 `Accept-Encoding` 协商；
 - keep-alive 请求数上限通过 `Connection: close` 生效；
@@ -204,7 +199,7 @@ mongo:
   server_selection_timeout_seconds: 5
 ```
 
-auth 与 settings 共用一个 MySQL pool（`auth.rdbms`）；bili 使用独立 pool（`bili.rdbms`），避免采集/ASR 查询打满 forward-auth 热路径。auth/bili 共用同一个 Redis client 池；Mongo 池归 bili 域。
+auth 与 settings 共用一个 MySQL pool（`auth.rdbms`）与一个 Redis client 池；Mongo 池归 settings/云盘域。
 
 ### 联网搜索（app-ts：DeepSeek / Tavily / SearXNG）
 
@@ -223,46 +218,9 @@ web:
 - 未配置 DeepSeek 时依次回退 Tavily → SearXNG → 百度/Bing 抓取；
 - 只配 key 即可，不要把 key 写进 YAML；`.env.example` 已给出占位说明。
 
-### 短信验证码（app-user，阿里云双产品）
-
-**非敏感配置全部在 `app-go/app-user/default.yaml` 的 `sms` 段（YAML 是唯一事实来源），`.env` 只放 AccessKey 密钥对。** 不再支持用 `SMS__PROVIDER` 等 env 覆盖这些字段。
-
-```yaml
-sms:
-  enabled: true
-  provider: dypnsapi        # dysmsapi | dypnsapi
-  sign_name: "赠送签名"
-  template_code: "100001"
-  template_codes:           # 按业务 purpose 选模板；未匹配回退 template_code
-    login: "100001"
-    bind_phone: "100004"
-    twofa_sms: "100005"
-  scheme_name: ""           # dypnsapi 方案名；发送/核验必须一致，空=默认方案
-  country_code: "86"        # dypnsapi 当前仅支持中国大陆
-  code_source: aliyun       # local=本服务生成+本地核验；aliyun=阿里云生成+核验
-  interval_seconds: 60
-  duplicate_policy: 1
-  auto_retry: 1
-  template_params: {}       # 仅模板额外变量（如 {min: "5"}），不是模板列表
-```
-
-| provider | 产品 | 适用 | 验证码归属 |
-|---|---|---|---|
-| `dysmsapi`（默认） | 短信服务 | 自定义签名+模板 | 本服务生成，存 `verification_codes`，本地常量时间比对 |
-| `dypnsapi` | 号码认证服务-短信认证 | 个人开发者可用控制台**赠送签名/模板** | `code_source: local` 同左；`aliyun` 时由阿里云生成并通过 `CheckSmsVerifyCode` 核验（核验免费，明文码不落库） |
-
-- `.env` 仅需：`SMS__ACCESS_KEY_ID` / `SMS__ACCESS_KEY_SECRET`（RAM 最小权限：`dysms:SendSms` 或 `dypns:SendSmsVerifyCode` / `dypns:CheckSmsVerifyCode`）。
-- dypnsapi **只支持控制台赠送的签名/模板**（该产品不支持自定义签名）：`sign_name` 从「赠送签名配置」页选，`template_code`/`template_codes` 从「赠送模板配置」页选且必须与签名配套。
-- 模板必须含 `${code}`；`code_source: aliyun` 会发送 `TemplateParam={"code":"##code##"}`，其余场景发送真实 code。
-- 发送入口 `POST /auth/phone/send-code`，前端按 `/auth/features` 的 `sms_enabled` 显隐；日志只记脱敏手机号，不记验证码。
-- SMS 配置齐全时，绑定手机必须走 `POST /auth/phone/verify`（验证码）；`PUT /auth/phone`（未验证直接绑定）会被服务端 403 拒绝，避免绕过验证。
-- 解绑手机号（`DELETE /auth/phone`）也必须验证：要么带 `code`（先 `POST /auth/phone/send-code`，`purpose=unbind`，验证码只发到当前已绑定手机），要么带 `current_password`（已设密码的账号）；两者都没有返回 403。
-
-- Coding Plan（VIP/SVIP 第三方编程套餐）：app-user 的 `app_pay.base_url`（默认 `http://apisix:9080`）与 `app_pay.key`（默认回落 `APISIX_CONSUMER_KEY`）用于会员档位校验；app-ts `quota.limits.coding_plan` 控制每日轮次上限（自带套餐不占平台 token 额度；AI 用量额度见下节）。详见 [coding-plan.md](coding-plan.md)。
-
 ### AI 用量额度（app-ts `quota`）
 
-2026-11-22 起，AI 额度从「每日次数」改为 **标准 token + 三层窗口**（滚动 5 小时 / 自然日 / 自然月），所有 AI 能力共享一个池；聊天按真实 usage，出题/批改/KG/向量化/OCR/Board/科研按一次操作的估算 token 扣。普通配置在 `app-ts/config/default.yaml` 的 `quota:` 段，密钥仍只在 `.env`：
+2026-11-22 起，AI 额度从「每日次数」改为 **标准 token + 三层窗口**（滚动 5 小时 / 自然日 / 自然月），所有 AI 能力共享一个池；聊天按真实 usage，出题/批改/云盘向量化/OCR/Board/科研按一次操作的估算 token 扣。普通配置在 `app-ts/config/default.yaml` 的 `quota:` 段，密钥仍只在 `.env`：
 
 ```yaml
 quota:
@@ -283,12 +241,10 @@ quota:
     grade: 3000
   limits:                     # 仅两类非用量按次口径
     coding_plan: { free: 0, vip: 100, svip: 300 }
-    task_quiz_active: { free: 2, vip: 10, svip: 30 }
 ```
 
 - **模型抵扣**：默认权重 = 模型单价 / `referencePricePerMTok`；贵模型扣得更快，便宜模型更耐跑。`prices` 必须按网关实际结算价校准。
 - **10× 权益**：`planBonus=10` 时 ¥48 VIP = ¥480 等值 = 4800 万标准 token；SVIP ¥148 = ¥1,480、ProMax ¥248 = ¥2,480。这里的数字是人民币等值，不是 token 万数。
-- **只保留两个按次例外**：Coding Plan（用户自带第三方套餐，不占平台 token）与 `task_quiz_active`（活跃定时任务存量）。
 - **失败方向**：Redis 不可用 fail-open 放行；app-pay 不可用 fail-closed 回落 free；失败/重试轮次不扣。
 - 完整设计、API 契约、键空间、调参顺序与迁移见 [ai-quota.md](ai-quota.md)。
 
@@ -297,16 +253,14 @@ quota:
 | 基础设施 | 消费方 | 连接来源 |
 |------|------|------|
 | MySQL `mind_base` | app-go 五服务 | `RDBMS__URL`（或 `APP<域>__RDBMS__URL`） |
-| MySQL `app_task` / `app_pay` | app-task / app-pay；app-admin 经第二连接只读 `app_pay`（+ 补偿开通） | 各自专属连接串（app-admin：`APPADMIN__PAY_RDBMS__URL`） |
-| Mongo `mind_base`（Go 共享）+ `mind_base_ts`（app-ts 自有） | Go 服务 / app-ts | `MONGO__URI`（app-ts 以库区分，跨库只读 `mind_base.asr_documents`） |
+| Mongo `mind_base`（Go 共享）+ `mind_base_ts`（app-ts 自有） | Go 服务 / app-ts | `MONGO__URI`（app-ts 以库区分） |
 | Redis | app-user（auth 限流/验证码）、app-content（quiz quota/分享缓存；board 缓存 db 2）、app-ts（事件桥） | `REDIS__URL` |
-| Milvus | app-ts（`mind_base_ts`：bilibili_videos/cloud_drive/kg_entities） | app-ts config（`MILVUS__*`） |
-| Neo4j | app-kg 唯一写者 | `KG__URI` + `KG__PASSWORD` |
+| Milvus | app-ts（`mind_base_ts`：cloud_drive，云盘文档向量） | app-ts config（`MILVUS__*`） |
 | MinIO | app-cloud（drive-videos）、app-ts（技能 zip/壁纸） | `MINIO__*`（app-cloud 内网直连；对外预签名 URL 经 nginx `/minio-proxy/`） |
 
 ## AI 网关（Higress，`--profile ai`）
 
-平台代发起的全部 AI 流量（LLM/embedding/rerank/ASR/OCR）统一经 Higress 出网，**供应商 key 只存在于网关**（控制台 `http://127.0.0.1:18081` 配置，持久化在 `./data/higress`，不进 `.env`/git）：
+平台代发起的全部 AI 流量（LLM/embedding/rerank/OCR）统一经 Higress 出网，**供应商 key 只存在于网关**（控制台 `http://127.0.0.1:18081` 配置，持久化在 `./data/higress`，不进 `.env`/git）：
 
 - 业务服务侧只持有 consumer key `AI_GATEWAY__API_KEY`（Higress consumer `mindbase-backend` 的 key-auth 凭证）。
 - 用户不配置任何 API Key（BYOK 已于 2026-10-07 退役，app-user（settings 路由）的 `/credentials` 与 `/settings/*-configs` 端点已删除）；会员档位决定模型额度。
@@ -314,5 +268,3 @@ quota:
 - 网关侧计量：usage-logger Wasm 上报 + Console Dashboard（详见 AGENTS.md §2.10）。
 
 ## 部署期密钥清单（.env 必填项）
-
-起栈最小集：密钥文件 `secrets/api_key_encryption_key`（含主密钥，一行 base64）、`AI_GATEWAY__API_KEY`、`APISIX_CONSUMER_KEY`（服务间 key-auth）、`RDBMS__URL`/`MONGO__URI`/`REDIS__URL`/`MINIO__ACCESS_KEY`/`MINIO__SECRET_KEY`；按启用的功能补：邮件（`APPTASK_EMAIL_API_KEY`）、短信/微信（app-user auth 路由）、支付宝（app-pay）、LangSmith（可选 tracing）。逐项说明见 [.env.example](../.env.example)。

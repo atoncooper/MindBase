@@ -15,7 +15,7 @@
 | 端口 | 容器 **8019**；宿主 `127.0.0.1:${APP_CONTENT_MCP_PORT:-8019}:8019`（`/health` 免认证） |
 | 身份 | 双模式：①外部宿主 = Bearer token + 固定 uid；②服务模式 = app-ts 以 `apikey` + 每请求 `X-Uid` 访问。**uid 永不出现在 LLM 可写参数里** |
 | 上游 | app-content（Go + Gin，内容域三面：`/internal/board/*`、`/internal/note/*`、`/internal/quiz/*`，单端口 8004 HTTPS，仅 compose 网络内可达） |
-| 工具面 | board 6：`list_boards` / `get_board` / `create_board` / `update_board` / `delete_board` / `pin_board`；note 4：`save_note` / `list_notes` / `get_note` / `update_note`；quiz 2：`save_quiz` / `save_grading` |
+| `save_note` | `title`、`target_type`（`cloud_file`）、`target_id`、`content_md` | 保存一篇 Markdown 笔记；target_type 仅 cloud_file（云盘文档 id），内容 ≤256KB，服务端二次消毒 |
 
 **合并动机**：三个 MCP server 是同一域（app-content）的三个薄适配层，同构实现了 identity/logger/serve/TLS/限流/鉴权，
 只是工具面不同——拆成三个 module/镜像/容器/端口/日志卷的运维成本与网络面都高于收益。合并后**工具契约、鉴权语义、网关路由、
@@ -58,7 +58,6 @@
 | 服务模式（apikey） | `apikey: <APISIX_CONSUMER_KEY>`（= `CONTENTMCP__SERVER__SERVICE_API_KEY`） | 每请求 `X-Uid: <uid>`（来自 app-ts 已认证会话） | app-ts 后端（note/quiz/board agent） |
 
 **uid 红线**：两种模式的身份都来自请求头或配置，**工具参数里永远没有 uid**——Agent 无论被怎样提示，都只能操作服务端认定的那个用户的数据。
-这与 app-task「uid 放请求体、调用方可信」的 M2M 惯例一致，key-auth 持有者即受信内部服务。
 
 **Bearer 工具白名单（合并后的最小权限）**：3→1 合并后一个外部 token 原本能触达全部 12 个工具，可用
 `CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS`（逗号分隔）把它钉在子集上；空 = 不限制（兼容旧行为）。
@@ -97,7 +96,7 @@ board 的 search 在工具层最多放大 10 次上游调用，两层相乘有�
 
 | 工具 | 参数 | 说明 |
 |------|------|------|
-| `save_note` | `title`、`target_type`（video \| cloud_file）、`target_id`、`content_md` | 保存一篇 Markdown 笔记；`video` 用 `bvid:cid`，`cloud_file` 用文档 id；内容 ≤256KB，服务端二次消毒 |
+| save_note | title、target_type（cloud_file）、target_id、content_md | 保存一篇 Markdown 笔记；target_type 仅 cloud_file（云盘文档 id），内容 ≤256KB，服务端二次消毒 |
 | `list_notes` | `target_type?` | 仅元数据（标题/uuid/目标/更新时间），不含正文 |
 | `get_note` | `note_uuid` | 返回完整 Markdown 正文 + 元数据 |
 | `update_note` | `note_uuid`、`content_md`、`title?` | `content_md` 是**完整替换**而非追加 |
@@ -278,7 +277,6 @@ docker compose build --build-arg HTTP_PROXY=http://host.docker.internal:10808 \
 cd app-go/app-content-mcp && go run . --transport http --http-addr :8019
 ```
 
-> **端口语义**：容器与宿主统一 8019（原三服务占用的 8005/8009/8012 全部释放）；宿主 8014 归 app-kg health，保持不变。
 > compose 内 app-ts 直连 `http://app-content-mcp:8019/mcp`，不经宿主端口。
 
 ## 十、MCP 宿主注册

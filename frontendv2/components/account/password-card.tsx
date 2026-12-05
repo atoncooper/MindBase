@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Check, Eye, EyeOff, KeyRound, Pencil } from "lucide-react";
-import { userApi, authApi, type CaptchaValue, type ProfileData, type SecurityOverview } from "@/lib/api";
+import { userApi, type CaptchaValue, type ProfileData, type SecurityOverview } from "@/lib/api";
 import { CaptchaField } from "@/components/captcha-field";
 import {
     FormCard,
@@ -38,16 +38,10 @@ export function PasswordCard({ profile, security, onReload, onToast }: Props) {
 
     // 二次验证（与后端对齐）：
     //   修改密码 —— 有已验证邮箱时要求邮箱验证码；
-    //   首次设置 —— 没有旧密码这一知识因子，同样强制验证码：
-    //               优先邮箱，仅有已验证手机时用短信；都没有则先绑定。
-    const isChange = security.has_password;
+    //   首次设置 —— 没有旧密码这一知识因子，同样强制邮箱验证码；未验证则先绑定。
     const hasVerifiedEmail = !!profile.email_verified && !!profile.email;
-    const hasVerifiedPhone = !!profile.phone_verified && !!profile.phone;
-    const needsEmailCode = hasVerifiedEmail;
-    // 修改密码同样支持短信二次验证：仅有已验证手机时不能再退化成只验旧密码。
-    const needsSmsCode = !hasVerifiedEmail && hasVerifiedPhone;
-    const needsCode = needsEmailCode || needsSmsCode;
-    const noVerifiedContact = !isChange && !hasVerifiedEmail && !hasVerifiedPhone;
+    const needsCode = hasVerifiedEmail;
+    const noVerifiedContact = !security.has_password && !hasVerifiedEmail;
 
     useEffect(() => {
         if (cooldown <= 0) return;
@@ -77,28 +71,16 @@ export function PasswordCard({ profile, security, onReload, onToast }: Props) {
     }
 
     async function sendCode() {
-        if (cooldown > 0) return;
-        if (needsEmailCode && !profile.email) return;
-        if (needsSmsCode && !profile.phone) return;
+        if (cooldown > 0 || !profile.email) return;
         setSending(true);
         try {
-            if (needsEmailCode) {
-                await userApi.sendEmailCode({
-                    email: profile.email!,
-                    purpose: "twofa",
-                    captcha_id: captcha.captcha_id,
-                    captcha_code: captcha.captcha_code,
-                });
-                onToast("验证码已发送至邮箱", "success");
-            } else {
-                await authApi.phoneSendCode({
-                    phone: profile.phone!,
-                    purpose: "twofa",
-                    captcha_id: captcha.captcha_id,
-                    captcha_code: captcha.captcha_code,
-                });
-                onToast("短信验证码已发送", "success");
-            }
+            await userApi.sendEmailCode({
+                email: profile.email,
+                purpose: "twofa",
+                captcha_id: captcha.captcha_id,
+                captcha_code: captcha.captcha_code,
+            });
+            onToast("验证码已发送至邮箱", "success");
             setCooldown(60);
         } catch (e) {
             onToast(e instanceof Error ? e.message : "发送失败", "error");
@@ -124,16 +106,8 @@ export function PasswordCard({ profile, security, onReload, onToast }: Props) {
             return;
         }
         if (security.has_password) {
-            if (!oldPw || !newPw) {
-                setError("请填写当前密码和新密码");
-                return;
-            }
-            if (needsEmailCode && !code.trim()) {
-                setError("请输入邮箱验证码");
-                return;
-            }
-            if (needsSmsCode && !code.trim()) {
-                setError("请输入短信验证码");
+            if (!oldPw) {
+                setError("请填写当前密码");
                 return;
             }
         } else if (!newPw) {
@@ -141,11 +115,11 @@ export function PasswordCard({ profile, security, onReload, onToast }: Props) {
             return;
         }
         if (noVerifiedContact) {
-            setError("请先绑定并验证邮箱或手机号，再设置密码");
+            setError("请先绑定并验证邮箱，再设置密码");
             return;
         }
-        if (!security.has_password && needsCode && !code.trim()) {
-            setError(needsEmailCode ? "请输入邮箱验证码" : "请输入短信验证码");
+        if (needsCode && !code.trim()) {
+            setError("请输入邮箱验证码");
             return;
         }
         setSaving(true);
@@ -154,8 +128,7 @@ export function PasswordCard({ profile, security, onReload, onToast }: Props) {
                 const res = await userApi.changePassword({
                     old_password: oldPw,
                     new_password: newPw,
-                    email_code: needsEmailCode ? code.trim() : undefined,
-                    sms_code: needsSmsCode ? code.trim() : undefined,
+                    email_code: needsCode ? code.trim() : undefined,
                 });
                 reset();
                 onReload();
@@ -168,8 +141,7 @@ export function PasswordCard({ profile, security, onReload, onToast }: Props) {
             } else {
                 await userApi.setPassword({
                     password: newPw,
-                    email_code: needsEmailCode ? code.trim() : undefined,
-                    sms_code: needsSmsCode ? code.trim() : undefined,
+                    email_code: needsCode ? code.trim() : undefined,
                 });
             }
             reset();
@@ -185,7 +157,7 @@ export function PasswordCard({ profile, security, onReload, onToast }: Props) {
     return (
         <FormCard
             title="密码"
-            description="用于账号登录。修改需验证当前密码，并通过已验证邮箱或短信二次验证。"
+            description="用于账号登录。修改需验证当前密码，并通过已验证邮箱完成二次验证。"
             action={
                 editing ? undefined : (
                     <EditButton
@@ -267,7 +239,7 @@ export function PasswordCard({ profile, security, onReload, onToast }: Props) {
                                         setCode(e.target.value);
                                         setError(null);
                                     }}
-                                    placeholder={needsEmailCode ? "邮箱验证码（二次验证）" : "短信验证码（二次验证）"}
+                                    placeholder="邮箱验证码（二次验证）"
                                     autoComplete="one-time-code"
                                     inputMode="numeric"
                                 />
@@ -282,13 +254,13 @@ export function PasswordCard({ profile, security, onReload, onToast }: Props) {
                             </div>
                             <CaptchaField key={captchaKey} onChange={setCaptcha} />
                             <p className="text-[12px] text-tertiary">
-                                验证码将发送至 {needsEmailCode ? profile.email : profile.phone}
+                                验证码将发送至 {profile.email}
                             </p>
                         </>
                     )}
                     {noVerifiedContact && (
                         <p className="rounded-md border border-border bg-border-subtle px-3 py-2 text-[12px] text-secondary">
-                            账号尚未绑定任何已验证联系方式，无法设置密码——请先在上方绑定并验证邮箱或手机号。
+                            账号尚未绑定已验证邮箱，无法设置密码——请先在上方绑定并验证邮箱。
                         </p>
                     )}
                     {error && (

@@ -11,23 +11,20 @@
 |-------------|------|
 | `frontendv2/` | 用户端 Web（Next.js 16 App Router），用户可见的全部页面 |
 | `frontend-admin/` | 统一管理后台 SPA（Vite + React 18 + antd），分享审核 / 用户 / 沙箱 / 支付运营 / 账户 / 审计 |
-| `app-ts/` | AI 域服务（Node 22 + Fastify + tsx）：chat / agent / RAG / KG AI / 向量化 / quiz AI / task-quiz / skills / 学术 |
-| `app-go/` | 各领域 Go 微服务：user（auth/bili/settings 三域合一）/ content（note/quiz/board 三域合一）/ content-mcp（内容域 MCP server，12 工具）/ cloud / kg / admin / sandbox |
+| `app-ts/` | AI 域服务（Node 22 + Fastify + tsx）：chat / agent / 云盘文档 RAG / quiz AI / skills / 学术 |
+| `app-go/` | 各领域 Go 微服务：user（auth/settings）/ content（note/quiz/board 三域合一）/ content-mcp（内容域 MCP server，12 工具）/ cloud / admin / sandbox |
 | `app-pay/` | 交易 / 会员服务（Java 21 + Spring Boot 3 + MyBatis-Plus，HTTPS-only） |
 | `app-go/app-content-mcp/` | 内容域 MCP server（board / note / quiz 12 工具面），把 app-content 能力暴露给 agent；旧 `mcp/` 三服务已合并至此 |
 | `apisix/` | APISIX 声明式配置（路由 / 上游 / forward-auth / key-auth / 限流） |
 | `nginx/` | 统一入口（TLS、静态页、页面与接口分发、缓存） |
 | `db/` | MySQL 初始化 schema（`system.sql`） |
 | `deploy/` | 部署资产：`china/`（大陆镜像方案）、`docker/`（OpenSandbox 等）、`k8s/`（生产清单） |
-| `proto/` | gRPC 契约（`kg/v1/kg.proto`，app-kg ↔ app-ts） |
 | `scripts/` | 开发与运维脚本（证书、清理、初始化等） |
 | `ops/` | Higress 自研 Wasm 插件与运维归档 |
 | `skills/` | 内置技能包样例 |
 | `api/` | 历史 OpenAPI 规格存档（Python 时代产物，已不代表当前服务；见 [api.md](api.md)） |
 | `docs/` | 文档（索引 [docs/README.md](README.md)） |
 | `docker-compose.yml` | 生产编排入口（仅 `include` + 共享 volumes/network；**需要 Docker Compose ≥ 2.20**） |
-| `compose/data.yml` | 数据组件：mysql（主/任务/支付/测试）、redis、mongo、milvus、neo4j、etcd、minio |
-| `compose/apps.yml` | 业务服务：frontend(+frontend-tls)、app-ts、app-user、app-cloud、app-content、app-content-mcp、app-kg、app-sandbox(+sandbox-tls)、app-task、app-pay、app-pay-test、app-admin-api、app-admin |
 | `compose/gateway.yml` | 入口与 AI 网关：openresty、apisix、higress(+higress-tls) |
 | `compose/certs.yml` | 证书与信任初始化：cert-gen、cert-truststore |
 | `compose/sandbox.yml` | 沙箱运行时：opensandbox-server |
@@ -52,7 +49,6 @@ app-ts/
     ├── agent/                 # 编排：orchestrator / react / lifecycle / manifest + 1 主 5 子 agent
     ├── tools/                 # 工具层（按域分组，registry 注册）
     ├── rag/                   # chunk / embed / rerank / rrf / Milvus 适配
-    ├── kg/                    # KG AI 编排（构建 / 抽取 / 检索）
     ├── repository/            # 契约在根，实现按 memory/ mongo/ grpc/ 归位（含 MikroORM 试点）
     ├── context/ llm/          # agent 上下文 / 网关模型工厂
     ├── transport/http/routes/ # 每域一个 controller 模块
@@ -85,7 +81,6 @@ app-go/app-<域>/
 | app-user | 认证 / 会话 / RBAC + B 站获取 / ASR / 构建编排 + 偏好 / 壁纸（三域合一） | 8006 |
 | app-cloud | 云盘 / workspaces / 配额 / 分享 | 8007 |
 | app-content | 内容域：笔记 / 测验 / 板存储（三域合一，单进程） | 8004（HTTPS，单端口） |
-| app-kg | 知识图谱存储（gRPC + health） | 8013 / 8014 |
 | app-admin | 管理台 API（分享审核 + 沙箱代理） | 8016 |
 | app-sandbox | 沙箱控制平面（租约 / 配额 / 审计 / 产物 / 准入） | 8017 |
 
@@ -95,8 +90,8 @@ app-go/app-<域>/
 
 ```text
 frontendv2/
-├── app/                    # Next.js App Router（chat / research / favorites / notes / mindmap /
-│                           #   cloud-drive / quiz / task-quiz / graph / blindspot / skills / membership …）
+├── app/                    # Next.js App Router（chat / research / notes / mindmap /
+│                           #   cloud-drive / quiz / skills / membership …）
 ├── components/             # 按功能域组织的 UI 组件
 ├── lib/api/                # 唯一 API 调用入口（按域分模块，组件禁止直接 fetch）
 ├── lib/chat-stream.ts      # SSE 流解析
@@ -119,7 +114,6 @@ frontend-admin/             # 独立 SPA，不复用 frontendv2 代码
 |-----------|------|
 | 前端 | 组件 → `lib/api/` → HTTP；不回传 / 不透传 cookie |
 | app-ts | `transport/http/routes` → `services` → `harness` → `agent/tools` → `repository` 契约 |
-| app-ts 数据层 | Mongo / gRPC 客户端只在 `repository/mongo/`、`repository/app-kg/` 等「按后端服务归位」的实现目录与组合根出现，禁止 import 进 services / routes / agent |
 | Go 服务 | `router → service → repo`；router 只做参数解析 + 鉴权 + 调用 |
 | 管理台 | app-admin 只读用户 / 分享元数据 + 写审核列 + 代理沙箱管理；不下载、不导出文件内容 |
 | 网关 | APISIX 无 catch_all：新增端点必须显式加路由（唯一标准模板 `apisix/apisix.yaml.template`；渲染脚本 `apisix/render-config.sh`，产物 gitignore） |

@@ -185,19 +185,14 @@ func (e *Engine) Vectorize(ctx context.Context, f *model.CloudFile, hooks Vector
 	return len(chunks), nil
 }
 
-// extractText extracts (and, for non-video, persists the full text to Mongo).
-// Videos require existing ASR content in Mongo (parity — the drive has no
-// auto-ASR path; without it the file ends failed with a clear message).
+// extractText extracts and persists the full text to Mongo. Video files have
+// no text source after the Bilibili/ASR domain removal and map to a permanent
+// not_supported state upstream.
 func (e *Engine) extractText(ctx context.Context, f *model.CloudFile, data []byte,
 	contentHash, sourceType string) (string, string, []Heading, error) {
 	parsed, err := e.parseDocument(ctx, f, data)
 	if err != nil {
 		return "", "", nil, err
-	}
-	if isVideoMime(f.MimeType) {
-		// Video text comes from asr_documents; there is no parsed-document
-		// row to write for it.
-		return parsed.Text, parsed.Source, nil, nil
 	}
 	if err := e.mongo.UpsertParsedDocument(ctx, f.UploadUUID, f.UID,
 		f.OriginalName, sourceType, parsed.Source, parsed.Text, contentHash,
@@ -211,16 +206,13 @@ func (e *Engine) extractText(ctx context.Context, f *model.CloudFile, data []byt
 	return parsed.Text, parsed.Source, parsed.Headings, nil
 }
 
-// parseDocument selects the text source for one file: video → existing ASR
-// text, image → vision OCR, other documents → the text parsers. Image-only
-// PDFs fall back to OCR of their embedded page images when it is configured.
+// parseDocument selects the text source for one file: image → vision OCR,
+// other documents → the text parsers. Image-only PDFs fall back to OCR of
+// their embedded page images when it is configured. Video files carry no
+// extractable text and are rejected as a permanent skip.
 func (e *Engine) parseDocument(ctx context.Context, f *model.CloudFile, data []byte) (*Parsed, error) {
 	if isVideoMime(f.MimeType) {
-		asr := e.mongo.ASRPreview(ctx, f.UploadUUID, 100<<20)
-		if strings.TrimSpace(asr) == "" {
-			return nil, fmt.Errorf("No ASR content for video %s. Run ASR first.", f.UploadUUID)
-		}
-		return &Parsed{Text: asr, Source: "asr"}, nil
+		return nil, ErrVideoNotExtractable
 	}
 	if IsImageFile(f.MimeType, f.OriginalName) {
 		return e.ocrImage(ctx, f, data)
@@ -353,3 +345,7 @@ func itoa(i int) string {
 // ErrDocTooLarge marks a stored document beyond the vectorization size
 // limit — permanent for this content (mapped to not_supported upstream).
 var ErrDocTooLarge = errors.New("document exceeds the vectorization size limit")
+
+// ErrVideoNotExtractable marks video files: the Bilibili/ASR domain was
+// removed, so there is no transcript source. Permanent for this content.
+var ErrVideoNotExtractable = errors.New("video files have no extractable text (ASR domain removed)")

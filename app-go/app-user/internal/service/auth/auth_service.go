@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"app-user/internal/config"
@@ -20,10 +19,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// NormalizeAvatarURL upgrades legacy http:// avatar links (bilibili face
-// i0.hdslb.com, WeChat headimg CDNs) to https://. Both CDNs serve over TLS;
-// the http form becomes mixed content on the HTTPS site and browsers silently
-// block the request — the "avatar never displays" bug. Site-relative URLs
+// NormalizeAvatarURL upgrades legacy http:// avatar links to https://. The http
+// form becomes mixed content on the HTTPS site and browsers silently block the
+// request — the "avatar never displays" bug. Site-relative URLs
 // (/avatar/file/...) and already-https links pass through unchanged.
 func NormalizeAvatarURL(u *string) *string {
 	if u == nil || *u == "" {
@@ -40,8 +38,6 @@ func NormalizeAvatarURL(u *string) *string {
 var (
 	ErrEmailTaken        = errors.New("该邮箱已注册")
 	ErrEmailBound        = errors.New("该邮箱已被其他账号绑定")
-	ErrPhoneTaken        = errors.New("该手机号已注册")
-	ErrPhoneBound        = errors.New("该手机号已被其他账号绑定")
 	ErrUserNotFound      = errors.New("用户不存在")
 	ErrPasswordExists    = errors.New("密码已设置，请使用修改密码接口")
 	ErrNoPassword        = errors.New("未设置密码，请使用密码设置接口")
@@ -153,33 +149,11 @@ type AuthService struct {
 	// app-cloud; nil disables provisioning.
 	driveFolders DriveFolderEnsurer
 
-	// invalidateCreds drops the auth-owned in-process Bili credential cache
-	// after a bind / SESSDATA refresh (nil in tests/offline).
-	invalidateCreds func(uid int64)
-
-	// bilibili binding status is resolved with a live api.bilibili.com call,
-	// which can take seconds on some networks. The account page must not block
-	// on it: cache per uid for a short TTL and hard-cap the upstream call.
-	biliMu    sync.Mutex
-	biliCache map[int64]biliCacheEntry
 }
-
-type biliCacheEntry struct {
-	status authdto.BilibiliStatus
-	at     time.Time
-}
-
-const (
-	// short enough that a fresh bind shows up quickly, long enough that repeat
-	// account-page opens do not hammer the B站 API
-	biliStatusTTL = 60 * time.Second
-	// the live check is best-effort: beyond this the page gets a fallback status
-	biliStatusTimeout = 2500 * time.Millisecond
-)
 
 func NewAuthService(db *gorm.DB, cfg *config.AuthConfig, cipher *security.Cipher,
 	sf *security.Snowflake, tokens *TokenService, rbac *RBACService,
-	authz *cache.AuthzCache, invalidateCreds func(uid int64)) *AuthService {
+	authz *cache.AuthzCache) *AuthService {
 	return &AuthService{
 		db:              db,
 		cfg:             cfg,
@@ -193,8 +167,6 @@ func NewAuthService(db *gorm.DB, cfg *config.AuthConfig, cipher *security.Cipher
 		passwords:       repo.NewPasswordHistoryRepo(),
 		events:          repo.NewSecurityEventRepo(),
 		authz:           authz,
-		invalidateCreds: invalidateCreds,
-		biliCache:       make(map[int64]biliCacheEntry),
 	}
 }
 
@@ -240,12 +212,6 @@ func (s *AuthService) InsertLoginAttempt(la *model.LoginAttempt) error {
 	return repo.NewLoginAttemptRepo().Insert(s.db, la)
 }
 
-// EncryptField exposes AES-GCM encryption to callers storing secrets
-// (bilibili SESSDATA, wechat tokens).
-func (s *AuthService) EncryptField(plain string) (string, error) {
-	return s.cipher.Encrypt(plain)
-}
-
 // EnsureUserFromOAuth finds or creates a user via OAuth binding and issues a
 // session token. Idempotent per (provider, providerUID).
 func (s *AuthService) EnsureUserFromOAuth(provider, providerUID string, data *ProviderData,
@@ -268,7 +234,6 @@ func (s *AuthService) EnsureUserFromOAuth(provider, providerUID string, data *Pr
 			if err := s.oauth.UpdateTokens(s.db, existing.ID, at, rt); err != nil {
 				return 0, "", err
 			}
-			s.invalidateBiliCreds(uid)
 		}
 		if profile != nil {
 			// 已有账号重新登录时，第三方头像只能作为缺省值：用户自己上传的
@@ -327,7 +292,6 @@ func (s *AuthService) EnsureUserFromOAuth(provider, providerUID string, data *Pr
 		slog.Info("[USER] created user", "uid", uid, "provider", provider)
 	}
 
-	s.invalidateBiliStatus(uid)
 
 	token, err := s.tokens.Issue(context.Background(), uid, deviceID, ip, userAgent)
 	if err != nil {
@@ -342,8 +306,7 @@ func (s *AuthService) BindOAuthToUser(uid int64, provider, providerUID string,
 	data *ProviderData, profile *ProfilePatch) error {
 	if err := s.CheckActive(context.Background(), uid); err != nil {
 		return err
-	}
-	s.invalidateBiliStatus(uid) // a bind/refresh must not serve a stale cached status
+	} // a bind/refresh must not serve a stale cached status
 	user, err := s.users.GetByUID(s.db, uid)
 	if err != nil {
 		return err
@@ -369,7 +332,6 @@ func (s *AuthService) BindOAuthToUser(uid int64, provider, providerUID string,
 		if err := s.oauth.UpdateTokens(s.db, existing.ID, at, rt); err != nil {
 			return err
 		}
-		s.invalidateBiliCreds(uid)
 		return nil
 	}
 	current, err := s.oauth.GetByUIDProvider(s.db, uid, provider)
@@ -404,7 +366,6 @@ func (s *AuthService) BindOAuthToUser(uid int64, provider, providerUID string,
 	if err := s.oauth.Create(s.db, row); err != nil {
 		return err
 	}
-	s.invalidateBiliCreds(uid)
 	if profile != nil {
 		if err := s.applyOAuthProfilePatch(uid, profile); err != nil {
 			return err
@@ -460,53 +421,11 @@ func (s *AuthService) RegisterWithEmail(email, password string, deviceID, ip, us
 	return uid, token, nil
 }
 
-// LoginOrRegisterByPhone — SMS-code login; registers on first use.
-func (s *AuthService) LoginOrRegisterByPhone(phone string, deviceID, ip, userAgent *string) (int64, string, bool, error) {
-	user, err := s.users.GetByPhone(s.db, phone)
-	if err != nil {
-		return 0, "", false, err
-	}
-	if user != nil {
-		if !isActiveStatus(user.Status) {
-			return 0, "", false, ErrAccountDisabled
-		}
-		token, err := s.tokens.Issue(context.Background(), user.UID, deviceID, ip, userAgent)
-		slog.Info("[USER] phone login", "uid", user.UID)
-		return user.UID, token, false, err
-	}
-	uid := s.sf.Next()
-	status := "active"
-	verified := true
-	u := &model.User{UID: uid, Status: &status, Phone: &phone, PhoneVerified: &verified}
-	if err := s.users.Create(s.db, u, &model.UserProfile{UID: uid}); err != nil {
-		if strings.Contains(err.Error(), "Duplicate entry") {
-			return 0, "", false, ErrPhoneTaken
-		}
-		return 0, "", false, err
-	}
-	if err := s.grantDefaultRole(uid); err != nil {
-		return 0, "", false, err
-	}
-	s.EnsureDefaultDriveFolder(uid)
-	token, err := s.tokens.Issue(context.Background(), uid, deviceID, ip, userAgent)
-	if err != nil {
-		return 0, "", false, err
-	}
-	slog.Info("[USER] registered via phone", "uid", uid)
-	return uid, token, true, nil
-}
-
-// LoginWithPassword — email OR phone + password.
-func (s *AuthService) LoginWithPassword(identifier, password string, deviceID, ip, userAgent *string) (int64, string, error) {
-	user, err := s.users.GetByEmail(s.db, identifier)
+// LoginWithPassword — email + password.
+func (s *AuthService) LoginWithPassword(email, password string, deviceID, ip, userAgent *string) (int64, string, error) {
+	user, err := s.users.GetByEmail(s.db, email)
 	if err != nil {
 		return 0, "", err
-	}
-	if user == nil {
-		user, err = s.users.GetByPhone(s.db, identifier)
-		if err != nil {
-			return 0, "", err
-		}
 	}
 	if user == nil || user.PasswordHash == nil {
 		// Burn one bcrypt comparison so a missing account is not measurably
@@ -526,12 +445,6 @@ func (s *AuthService) LoginWithPassword(identifier, password string, deviceID, i
 	}
 	slog.Info("[USER] password login", "uid", user.UID)
 	return user.UID, token, nil
-}
-
-func (s *AuthService) invalidateBiliCreds(uid int64) {
-	if s.invalidateCreds != nil {
-		s.invalidateCreds(uid)
-	}
 }
 
 // grantDefaultRole grants the free role and invalidates the role cache.
@@ -649,7 +562,7 @@ func (s *AuthService) RequireStepUp(uid int64, currentPassword string) error {
 		}
 		return nil
 	}
-	if (user.EmailVerified != nil && *user.EmailVerified) || (user.PhoneVerified != nil && *user.PhoneVerified) {
+	if user.EmailVerified != nil && *user.EmailVerified {
 		return ErrSetPasswordFirst
 	}
 	return nil
@@ -911,30 +824,6 @@ func (s *AuthService) ApplyVerifiedEmail(uid int64, email string) error {
 	return nil
 }
 
-func (s *AuthService) BindPhone(uid int64, phone string) error {
-	if err := s.users.SetUserFields(s.db, uid, map[string]any{"phone": phone, "phone_verified": false}); err != nil {
-		if strings.Contains(err.Error(), "Duplicate entry") {
-			return ErrPhoneBound
-		}
-		return err
-	}
-	s.recordSecurityEvent(uid, "phone_bound", maskPhone(phone))
-	slog.Info("[USER] phone bound", "uid", uid)
-	return nil
-}
-
-func (s *AuthService) ApplyVerifiedPhone(uid int64, phone string) error {
-	if err := s.users.SetUserFields(s.db, uid, map[string]any{"phone": phone, "phone_verified": true}); err != nil {
-		if strings.Contains(err.Error(), "Duplicate entry") {
-			return ErrPhoneBound
-		}
-		return err
-	}
-	s.recordSecurityEvent(uid, "phone_verified", maskPhone(phone))
-	slog.Info("[USER] phone verified", "uid", uid)
-	return nil
-}
-
 func (s *AuthService) UnbindEmail(uid int64) error {
 	user, err := s.users.GetByUID(s.db, uid)
 	if err != nil {
@@ -957,31 +846,6 @@ func (s *AuthService) UnbindEmail(uid int64) error {
 		return err
 	}
 	s.recordSecurityEvent(uid, "email_unbound", detail)
-	return nil
-}
-
-func (s *AuthService) UnbindPhone(uid int64) error {
-	user, err := s.users.GetByUID(s.db, uid)
-	if err != nil {
-		return err
-	}
-	if user == nil {
-		return ErrUserNotFound
-	}
-	if user.Phone == nil {
-		return nil
-	}
-	if err := s.checkCanUnbind(user); err != nil {
-		return err
-	}
-	detail := ""
-	if user.Phone != nil {
-		detail = maskPhone(*user.Phone)
-	}
-	if err := s.users.SetUserFields(s.db, uid, map[string]any{"phone": nil, "phone_verified": false}); err != nil {
-		return err
-	}
-	s.recordSecurityEvent(uid, "phone_unbound", detail)
 	return nil
 }
 
@@ -1031,7 +895,7 @@ func (s *AuthService) ListDevices(uid int64) ([]model.UserDevice, error) {
 
 // ── Security overview ────────────────────────────────────────────────
 
-func (s *AuthService) GetSecurityInfo(uid int64, passport *BilibiliPassport) (*authdto.Security, error) {
+func (s *AuthService) GetSecurityInfo(uid int64) (*authdto.Security, error) {
 	user, err := s.users.GetByUID(s.db, uid)
 	if err != nil {
 		return nil, err
@@ -1050,9 +914,6 @@ func (s *AuthService) GetSecurityInfo(uid int64, passport *BilibiliPassport) (*a
 		PhoneVerified: user.PhoneVerified != nil && *user.PhoneVerified,
 		HasPassword:   user.PasswordHash != nil,
 		OAuthBindings: []map[string]any{},
-		Bilibili: authdto.BilibiliStatus{
-			Message: "未绑定B站账号",
-		},
 	}
 	for _, b := range bindings {
 		primary := b.IsPrimary != nil && *b.IsPrimary
@@ -1061,82 +922,8 @@ func (s *AuthService) GetSecurityInfo(uid int64, passport *BilibiliPassport) (*a
 			"email":      b.Email,
 			"is_primary": primary,
 		})
-		if b.Provider == "bilibili" {
-			out.Bilibili = s.bilibiliStatusCached(uid, &b, passport)
-		}
 	}
 	return out, nil
-}
-
-// bilibiliStatusCached wraps the live B站 check with a per-uid TTL cache and a
-// hard deadline. GET /auth/security is on the account page's critical path; the
-// upstream call was observed taking 2–8s (api.bilibili.com reachability), which
-// made the whole page wait on it.
-func (s *AuthService) bilibiliStatusCached(uid int64, b *model.UserOAuth, passport *BilibiliPassport) authdto.BilibiliStatus {
-	s.biliMu.Lock()
-	if entry, ok := s.biliCache[uid]; ok && time.Since(entry.at) < biliStatusTTL {
-		s.biliMu.Unlock()
-		return entry.status
-	}
-	s.biliMu.Unlock()
-
-	ch := make(chan authdto.BilibiliStatus, 1)
-	go func() { ch <- s.bilibiliStatus(b, passport) }()
-
-	select {
-	case st := <-ch:
-		s.biliMu.Lock()
-		if len(s.biliCache) > 5000 {
-			s.biliCache = make(map[int64]biliCacheEntry)
-		}
-		s.biliCache[uid] = biliCacheEntry{status: st, at: time.Now()}
-		s.biliMu.Unlock()
-		return st
-	case <-time.After(biliStatusTimeout):
-		st := authdto.BilibiliStatus{Bound: true, Valid: false, Message: "B站状态检查超时，请稍后重试"}
-		if isDigits(b.ProviderUID) {
-			mid := parseInt64(b.ProviderUID)
-			st.Mid = &mid
-		}
-		// not cached: the next open retries the live check
-		return st
-	}
-}
-
-// invalidateBiliStatus drops the cached binding status (called on bind/unbind).
-func (s *AuthService) invalidateBiliStatus(uid int64) {
-	s.biliMu.Lock()
-	delete(s.biliCache, uid)
-	s.biliMu.Unlock()
-}
-
-func (s *AuthService) bilibiliStatus(b *model.UserOAuth, passport *BilibiliPassport) authdto.BilibiliStatus {
-	status := authdto.BilibiliStatus{Bound: true, Message: "B站登录已失效，请重新扫码"}
-	if isDigits(b.ProviderUID) {
-		mid := parseInt64(b.ProviderUID)
-		status.Mid = &mid
-	}
-	if b.AccessToken == nil {
-		return status
-	}
-	sessdata, err := s.cipher.Decrypt(*b.AccessToken)
-	if err != nil {
-		slog.Warn("[USER] bilibili binding decrypt failed", "uid", b.UID, "err", err)
-		return status
-	}
-	info, err := passport.GetUserInfo(sessdata, "", b.ProviderUID)
-	if err != nil {
-		slog.Warn("[USER] bilibili binding invalid", "uid", b.UID, "err", err)
-		return status
-	}
-	status.Valid = true
-	status.Message = "B站账号已绑定"
-	if info.Mid != 0 {
-		status.Mid = &info.Mid
-	}
-	status.Nickname = &info.Uname
-	status.Avatar = &info.Face
-	return status
 }
 
 // ── helpers ──────────────────────────────────────────────────────────
@@ -1164,9 +951,8 @@ func (s *AuthService) encryptTokens(data *ProviderData) (*string, *string, error
 }
 
 // applyOAuthProfilePatch merges a third-party profile into an existing account.
-// The third-party face is only a default: a user-uploaded avatar (site-relative
-// /avatar/file/...) or any non-Bilibili avatar must not be overwritten on every
-// re-login/bind. New accounts still go through applyProfilePatch directly.
+// The third-party avatar is only a default: any avatar already stored for the
+// account wins, so a re-login never overwrites a user's own picture.
 func (s *AuthService) applyOAuthProfilePatch(uid int64, p *ProfilePatch) error {
 	if p == nil {
 		return nil
@@ -1176,8 +962,7 @@ func (s *AuthService) applyOAuthProfilePatch(uid int64, p *ProfilePatch) error {
 		if err != nil {
 			return err
 		}
-		if info != nil && info.Avatar != nil && *info.Avatar != "" &&
-			!strings.Contains(*info.Avatar, "hdslb.com") {
+		if info != nil && info.Avatar != nil && *info.Avatar != "" {
 			cp := *p
 			cp.Avatar = nil
 			p = &cp
@@ -1217,24 +1002,4 @@ func (s *AuthService) applyProfilePatch(uid int64, p *ProfilePatch) error {
 		}
 	}
 	return nil
-}
-
-func isDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func parseInt64(s string) int64 {
-	var v int64
-	for _, r := range s {
-		v = v*10 + int64(r-'0')
-	}
-	return v
 }

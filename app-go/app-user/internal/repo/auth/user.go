@@ -48,10 +48,6 @@ func (r *UserRepo) GetByEmail(db *gorm.DB, email string) (*model.User, error) {
 	return r.getBy(db, "email", email)
 }
 
-func (r *UserRepo) GetByPhone(db *gorm.DB, phone string) (*model.User, error) {
-	return r.getBy(db, "phone", phone)
-}
-
 func (r *UserRepo) getBy(db *gorm.DB, col, val string) (*model.User, error) {
 	var u model.User
 	err := db.Where(col+" = ? AND deleted_at IS NULL", val).First(&u).Error
@@ -67,10 +63,6 @@ func (r *UserRepo) getBy(db *gorm.DB, col, val string) (*model.User, error) {
 // EmailExistsIncludingDeleted guards the unique index on register.
 func (r *UserRepo) EmailExistsIncludingDeleted(db *gorm.DB, email string) (bool, error) {
 	return r.exists(db, "email", email)
-}
-
-func (r *UserRepo) PhoneExistsIncludingDeleted(db *gorm.DB, phone string) (bool, error) {
-	return r.exists(db, "phone", phone)
 }
 
 func (r *UserRepo) exists(db *gorm.DB, col, val string) (bool, error) {

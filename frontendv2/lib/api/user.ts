@@ -1,5 +1,5 @@
 /**
- * User API - 个人资料 / 安全概览 / 密码 / 邮箱 / 手机 / 找回密码.
+ * User API - 个人资料 / 安全概览 / 密码 / 邮箱 / 找回密码.
  */
 import { request, getAuthHeaders, API_BASE_URL } from "./client";
 import { sanitizeError } from "@/lib/error-utils";
@@ -22,15 +22,6 @@ export interface ProfileData {
     created_at: string | null;
 }
 
-export interface BilibiliBindingStatus {
-    bound: boolean;
-    valid: boolean;
-    mid: number | null;
-    nickname: string | null;
-    avatar: string | null;
-    message: string;
-}
-
 export interface SecurityOverview {
     email: string | null;
     email_verified: boolean;
@@ -42,7 +33,6 @@ export interface SecurityOverview {
         email: string | null;
         is_primary: boolean;
     }>;
-    bilibili: BilibiliBindingStatus;
 }
 
 export interface ProfileUpdateParams {
@@ -60,8 +50,6 @@ export interface PasswordSetParams {
     password: string;
     /** 首次设置密码强制二次验证：已验证邮箱时必填 */
     email_code?: string;
-    /** 仅有已验证手机时必填 */
-    sms_code?: string;
 }
 
 export interface PasswordChangeParams {
@@ -69,8 +57,6 @@ export interface PasswordChangeParams {
     new_password: string;
     /** 二次验证：有已验证邮箱时必填 */
     email_code?: string;
-    /** 二次验证：仅有已验证手机时必填 */
-    sms_code?: string;
 }
 
 export interface EmailBindParams {
@@ -103,19 +89,6 @@ export interface PasswordResetRequestParams {
 export interface PasswordResetConfirmParams {
     reset_token: string;
     new_password: string;
-}
-
-export interface PhoneBindParams {
-    phone: string;
-    /** step-up：账号已设置密码时必填 */
-    current_password?: string;
-}
-
-export interface PhoneVerifyParams {
-    phone: string;
-    code: string;
-    /** step-up：账号已设置密码时必填 */
-    current_password?: string;
 }
 
 export const userApi = {
@@ -204,29 +177,6 @@ export const userApi = {
         request<{ message: string }>("/auth/email", {
             method: "DELETE",
             headers: getAuthHeaders(),
-        }),
-
-    bindPhone: (data: PhoneBindParams) =>
-        request<{ message: string; phone: string }>("/auth/phone", {
-            method: "PUT",
-            headers: getAuthHeaders(),
-            body: JSON.stringify(data),
-        }),
-
-    // 短信验证码验证并绑定手机号（需先 phoneSendCode purpose=bind 发码）
-    verifyPhone: (data: PhoneVerifyParams) =>
-        request<{ message: string; phone: string }>("/auth/phone/verify", {
-            method: "POST",
-            headers: getAuthHeaders(),
-            body: JSON.stringify(data),
-        }),
-
-    // 解绑手机号：需短信验证码（purpose=unbind）或当前密码
-    unbindPhone: (data?: { code?: string; current_password?: string }) =>
-        request<{ message: string }>("/auth/phone", {
-            method: "DELETE",
-            headers: getAuthHeaders(),
-            body: JSON.stringify(data ?? {}),
         }),
 
     getSecurity: () =>

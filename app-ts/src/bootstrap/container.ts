@@ -7,8 +7,6 @@ import { GatewayVisionOcr, DisabledOcr, type OcrClient } from "../doc-parser/ocr
 import { ToolRegistry } from "../tools/registry.js";
 import { AgentRuntime } from "../agent/runtime.js";
 import { createVectorSearchTool } from "../tools/chat/vector-search.js";
-import { createKgSearchTool } from "../tools/chat/kg-search.js";
-import { createListVideosTool, createGetVideoSummariesTool } from "../tools/chat/list-videos.js";
 import { createSaveMemoryTool } from "../tools/memory/index.js";
 import {
   createGetNoteTool,
@@ -148,7 +146,6 @@ import { MongoQuizResumeStore } from "../repository/mongo/quiz-resume.js";
 import { MemoryQuizResumeStore } from "../repository/memory/quiz-resume.js";
 import type { QuizResumeStore } from "../repository/quiz-resume.js";
 import type { ChatSessionRepository, MessageRepository } from "../repository/persistence.js";
-import { MemoryVideoMetaRepository, defaultSeed } from "../repository/memory/video-meta.js";
 import { MemoryMemoryStore } from "../repository/memory/memory-store.js";
 import { MongoMemoryStore } from "../repository/mongo/memory-store.js";
 import type { MemoryRepository } from "../repository/memory-store.js";
@@ -167,31 +164,9 @@ import { createSandboxInfoTool } from "../tools/code/info.js";
 import { createSandboxReadArtifactTool } from "../tools/code/artifacts.js";
 import { createSandboxImportCloudFilesTool } from "../tools/code/import-cloud.js";
 import { MemorySessionDocumentStore } from "../repository/memory/session-docs.js";
-import { GrpcKgGraphRepository } from "../repository/app-kg/kg-graph.js";
-import { MemoryKgGraphRepository } from "../repository/memory/kg-graph.js";
-import { MemoryKgSourceStore } from "../repository/memory/kg-sources.js";
-import { MongoKgSourceStore } from "../repository/mongo/kg-sources.js";
-import { MemoryKgBuildStore } from "../repository/memory/kg-builds.js";
-import { MongoKgBuildStore } from "../repository/mongo/kg-builds.js";
-import { HttpKgCloudSourceStore } from "../repository/app-cloud/kg-cloud-sources.js";
-import { MemoryKgDocStore } from "../repository/memory/kg-docs.js";
-import { MongoKgDocStore } from "../repository/mongo/kg-docs.js";
-import { KgEntityIndex } from "../repository/kg-entity-index.js";
-import { KgService } from "../kg/service.js";
-import { KgExtractor } from "../kg/extractor.js";
-import { KgRetriever } from "../kg/retriever.js";
-import type { KgGraphRepository } from "../repository/kg-graph.js";
 import { MemoryAgentContextStore } from "../repository/memory/agent-context.js";
 import { MongoSessionDocumentStore } from "../repository/mongo/session-docs.js";
 import { MongoAgentContextStore } from "../repository/mongo/agent-context.js";
-import { MemoryVectorTaskStore } from "../repository/memory/vector-tasks.js";
-import { MongoVectorTaskStore } from "../repository/mongo/vector-tasks.js";
-import { AppUserBiliClient } from "../clients/app-user-bili-client.js";
-import { VideoVectorizerService } from "../services/video-vectorizer.js";
-import { VectorRecoveryService } from "../services/vector-recovery.js";
-import { KgRecoveryService } from "../services/kg-recovery.js";
-import { BiliEventBridge } from "../bootstrap/redis-events.js";
-import { AppTaskClient } from "../clients/app-task-client.js";
 import { AppUserAuthClient } from "../clients/app-user-auth-client.js";
 import { AppCloudClient } from "../clients/app-cloud-client.js";
 import { OfficeExportService } from "../services/office/index.js";
@@ -210,10 +185,6 @@ import { createOfficeListTemplatesTool } from "../tools/office/templates.js";
 import { loadTemplateOverrides } from "../services/office/template-overrides.js";
 import type { DocTemplateRegistry } from "../services/office/templates.js";
 import { createOfficeInspectTool, createOfficeVisualCheckTool } from "../tools/office/review.js";
-import { MemoryTaskQuizDocStore } from "../repository/memory/task-quiz-docs.js";
-import { MongoTaskQuizDocStore } from "../repository/mongo/task-quiz-docs.js";
-import { TaskQuizGenerationService } from "../services/task-quiz-generation.js";
-import { BlindspotService } from "../services/blindspot.js";
 import { SkillManager, SkillStoreClient } from "../skills/manager.js";
 import { createSkillZipStore } from "../skills/minio-store.js";
 import { createMinioChatImageStorage } from "../repository/minio/chat-images.js";
@@ -222,7 +193,6 @@ import { MemorySkillMetaStore } from "../repository/memory/skills.js";
 import { MongoSkillMetaStore } from "../repository/mongo/skills.js";
 import { createLoadSkillTool } from "../tools/skills/load-skill.js";
 import type { SessionDocumentRepository } from "../repository/session-docs.js";
-import type { VectorTaskRepository } from "../repository/vector-tasks.js";
 import type { AgentContextRepository } from "../repository/agent-context.js";
 import type { AgentContextBinding } from "../agent/react.js";
 import { installProcessErrorHandlers } from "../bootstrap/process-errors.js";
@@ -258,10 +228,6 @@ export async function bootstrap() {
   // 1. Data ports: chat history prefers MongoDB (MONGO__URI config), falls back to in-memory if unreachable
   let sessions: ChatSessionRepository = new MemoryChatSessionRepository();
   let messages: MessageRepository = new MemoryMessageRepository();
-  // KG graph store handle — also serves chat folder-scope resolution (app-kg reads
-  // collection/favorite_folders); stays undefined until the kg block connects it.
-  let kgRepository: KgGraphRepository | undefined;
-  let kgIndex: KgEntityIndex | undefined;
   if (config.mongo.uri) {
     const mongo = await MongoChatStore.connect();
     if (mongo) {
@@ -274,7 +240,6 @@ export async function bootstrap() {
   } else {
     log.warn("[BOOT] chat persistence: memory fallback (MONGO__URI not set)");
   }
-  const videoMeta = new MemoryVideoMetaRepository(defaultSeed());
 
   // 2. RAG (enters degraded mode when Milvus is unavailable; init wiring lives in rag/bootstrap.ts)
   const rag = await createRAGService();
@@ -310,18 +275,6 @@ export async function bootstrap() {
     log.warn("[BOOT] session summaries: memory fallback (MONGO__URI not set)");
   }
 
-  // 2.7 Video vectorization bookkeeping: per-page vector state + pipeline task
-  // records (Mongo preferred, memory fallback). Serves /vec/page/* and the
-  // /knowledge non-kg surface; the bili:page_ready Redis subscriber feeds it.
-  let vecTasks: VectorTaskRepository = new MemoryVectorTaskStore();
-  let mongoVecTasks: MongoVectorTaskStore | null = null;
-  if (config.mongo.uri) {
-    mongoVecTasks = await MongoVectorTaskStore.connect();
-    if (mongoVecTasks) vecTasks = mongoVecTasks;
-    else log.warn("[BOOT] vector bookkeeping: memory fallback (mongodb unreachable)");
-  } else {
-    log.warn("[BOOT] vector bookkeeping: memory fallback (MONGO__URI not set)");
-  }
   // 2.72 Quota + usage ledger: Redis daily counters (fail-open on
   // store errors at the service layer) + the cost ledger (Mongo preferred).
   let quotaCounter: QuotaCounterStore = new MemoryQuotaCounter();
@@ -352,28 +305,11 @@ export async function bootstrap() {
     log.warn("[BOOT] usage ledger: memory fallback (MONGO__URI not set)");
   }
   const reconJob = new UsageReconciliationJob(usageLedger);
-  const appBili = new AppUserBiliClient();
-  // ASR transcript source (cross-DB read of mind_base.asr_documents) — a
-  // dedicated connection; the kg block owns its own instance.
-  const vecSources = config.mongo.uri ? await MongoKgSourceStore.connect() : null;
-  if (!vecSources) log.warn("[BOOT] vectorizer ASR source unavailable — pages will fail per-page");
-  const vectorizer = new VideoVectorizerService({
-    rag,
-    sources: vecSources ?? new MemoryKgSourceStore(),
-    tasks: vecTasks,
-    countPageVectors: (bvid, pageIndex) => rag.countPageVectors(bvid, pageIndex),
-    quota,
-  });
-
-  // Prompts load before any service that renders them (task-quiz / quiz generation /
-  // agents / kg extractor all read from the registry below).
+  // Prompts load before any service that renders them (quiz generation / agents
+  // read from the registry below).
   const prompts = PromptRegistry.load();
   log.info(`[BOOT] prompts loaded: ${prompts.names().join(", ")}`);
 
-  // 2.8 Scheduled-quiz flow: generation docs in the SHARED Mongo collection
-  // (mind_base.task_quiz_questions, read by app-quiz); task rows go through
-  // app-quiz's internal face; email/completion callbacks via app-task.
-  const appTask = new AppTaskClient();
   // app-user exposes two M2M faces on two listeners: auth (8006, email lookup)
   // and settings (8015, Coding Plan — user configuration, not identity).
   const appAuth = new AppUserAuthClient({
@@ -385,29 +321,10 @@ export async function bootstrap() {
     settingsTimeoutMs: config.appUserSettings.timeoutMs,
   });
   const appQuizClient = new AppQuizClient();
-  let quizDocs: MongoTaskQuizDocStore | MemoryTaskQuizDocStore = new MemoryTaskQuizDocStore();
-  let mongoQuizDocs: MongoTaskQuizDocStore | null = null;
-  if (config.mongo.uri) {
-    mongoQuizDocs = await MongoTaskQuizDocStore.connect();
-    if (mongoQuizDocs) quizDocs = mongoQuizDocs;
-    else log.warn("[BOOT] task-quiz docs: memory fallback (mongodb unreachable)");
-  }
-  const taskQuizGeneration = new TaskQuizGenerationService({
-    docs: quizDocs,
-    appQuiz: appQuizClient,
-    appTask,
-    prompts,
-  });
 
   // 3. Tool registration + Runtime
   const registry = new ToolRegistry();
   registry.register(createVectorSearchTool(rag));
-  // list_videos/get_video_summaries are backed by the VideoMetaRepository stub —
-  // keep them off the agent until real video metadata lands (config gate).
-  if (config.toolsStub?.videoMeta) {
-    registry.register(createListVideosTool(videoMeta));
-    registry.register(createGetVideoSummariesTool(videoMeta));
-  }
   // Long-term memory: Mongo keeps save_memory durable across restarts; memory
   // only when Mongo is unreachable/unconfigured (logs an explicit warning —
   // silently dropping memories on restart is a data-loss bug, not a fallback).
@@ -554,10 +471,7 @@ export async function bootstrap() {
   registry.register(createDocxInspectTool(docxInspect));
   log.info("[BOOT] docx_inspect tool registered (docx detail inspection)");
 
-  // 2.7 KG (knowledge graph): AI (extraction/retrieval/build) here, storage
-  // (Neo4j + video.kg bookkeeping) in the app-kg Go service over gRPC.
-  // kgGrpc disabled OR app-kg unreachable → graceful degradation, no tool/routes.
-  // 2.9 Skills subsystem: zip content in MinIO + metadata in app-ts's own
+  // Skills subsystem: zip content in MinIO + metadata in app-ts's own
   // Mongo (mind_base_ts.skills_meta). Disabled when MINIO__ENDPOINT unset.
   let skillManager: SkillManager | undefined;
   let skillStore: SkillStoreClient | undefined;
@@ -577,55 +491,6 @@ export async function bootstrap() {
     log.info("[BOOT] skills disabled (config)");
   }
 
-  let kgService: KgService | undefined;
-  if (config.kg.enabled && config.kgGrpc.enabled) {
-    let graph: KgGraphRepository;
-    try {
-      graph = await GrpcKgGraphRepository.connect();
-      log.info(`[BOOT] kg graph store: grpc ${config.kgGrpc.target}`);
-    } catch (err) {
-      graph = new MemoryKgGraphRepository();
-      log.warn(`[BOOT] kg graph store unreachable, memory fallback (KG data will not persist): ${err instanceof Error ? err.message : err}`);
-    }
-    kgRepository = graph;
-    const sources = config.mongo.uri ? await MongoKgSourceStore.connect() : null;
-    if (!sources) log.warn("[BOOT] kg ASR sources unavailable — build pages will fail per-page");
-    const builds = config.mongo.uri ? await MongoKgBuildStore.connect() : null;
-    const index = await KgEntityIndex.connect(rag.embeddings);
-    kgIndex = index ?? undefined;
-    log.info(`[BOOT] kg entity index: ${index ? `ready (${config.kg.collectionName})` : "unavailable (semantic linking degraded)"}`);
-    const extractor = new KgExtractor({
-      systemPrompt: prompts.render("kg/extract", {}),
-      extractModel: config.kg.extractModel,
-      maxTextChars: config.kg.maxTextChars,
-    });
-    // Cloud-doc KG source: app-cloud M2M face when configured, else null
-    // (cloud builds answer 503 instead of silently building nothing).
-    const cloudSources = appCloud.configured ? new HttpKgCloudSourceStore(appCloud) : null;
-    if (!cloudSources) {
-      log.warn("[BOOT] app-cloud not configured — cloud-doc KG builds disabled (503)");
-    }
-    // Cloud-doc extraction ledger: idempotency key (uid, upload_uuid) → content hash
-    const docStore =
-      (config.mongo.uri ? await MongoKgDocStore.connect() : null) ?? new MemoryKgDocStore();
-    if (docStore instanceof MemoryKgDocStore) {
-      log.warn("[BOOT] kg doc ledger: memory fallback (cloud-doc idempotency is lost on restart)");
-    }
-    kgService = new KgService({
-      graph,
-      extractor,
-      sources: sources ?? new MemoryKgSourceStore(),
-      cloudSources,
-      docs: docStore,
-      builds: builds ?? new MemoryKgBuildStore(),
-      index,
-      embeddings: rag.embeddings,
-    });
-    registry.register(createKgSearchTool(new KgRetriever({ graph, index, embeddings: rag.embeddings })));
-    log.info("[BOOT] kg_search tool registered");
-  } else {
-    log.info("[BOOT] kg disabled — kg_search tool and /knowledge/kg/* routes not registered");
-  }
   // Content-domain MCP (plan/1.0.20): ONE merged server app-content-mcp exposes
   // board (6) + note (1) + quiz (2) tools on a single /mcp endpoint. A single
   // client (name="content") backs the hand-written note/quiz wrappers, the board
@@ -1265,7 +1130,6 @@ export async function bootstrap() {
     prompts,
     sessionDocs,
     (id) => sessions.getSummary(id),
-    kgService !== undefined,
     skillManager
       ? { indexSection: (uid) => skillManager.indexSection(uid), forcedSection: (uid, ids) => skillManager.forcedSection(uid, ids) }
       : undefined,
@@ -1386,7 +1250,6 @@ export async function bootstrap() {
       chat,
       messages,
       config.aiTasks.timeoutMs,
-      { appTask, appAuth },
       { sessions, messages },
     );
     aiTaskScheduler = new AiTaskScheduler(aiTaskRepository, aiTaskRunner, {
@@ -1434,9 +1297,6 @@ export async function bootstrap() {
     }
   });
   await experimentRunner?.reconcileInterrupted();
-  const resolveFolderScope = kgRepository
-    ? (uid: string, folderIds: number[]) => kgRepository!.resolveScope(uid, folderIds)
-    : undefined;
   const sessionSummary = new SessionSummaryService(sessions, messages, summaries, prompts);
   // Quiz AI orchestration: app-ts generates, app-quiz stores (internal key-auth route).
   // skills + ocr power 个性化出题（技能注入）与错题图片/文件出题（视觉转写）。
@@ -1452,10 +1312,7 @@ export async function bootstrap() {
   // 的单档旧端点——付费会员在出题/批改/错题图片出题上被按 free 档限额，
   // 而 /quota/summary 与权益对照表仍展示 VIP/SVIP 额度（口径不一致）。
   const quizGen = new QuizGenerationService({
-    summaries: sessionSummary,
     appQuiz: appQuizClient,
-    rag,
-    resolveFolderScope,
     prompts,
     skills: skillManager
       ? { forcedSection: (uid, ids) => skillManager!.forcedSection(uid, ids) }
@@ -1468,44 +1325,19 @@ export async function bootstrap() {
     quota,
   });
   const quizGrade = new QuizGradingService({ appQuiz: appQuizClient, quota });
-  // 2.85 Blindspot map (AI attribution): scope from app-user, graph via
-  // app-kg gRPC, quiz signals via app-quiz; probed names from the
-  // app-ts's own chat history.
-  let blindspot: BlindspotService | undefined;
-  if (kgService && kgRepository) {
-    const recentUserTexts = sessions instanceof MongoChatStore
-      ? (uid: string, limit: number) => sessions.recentUserTexts(uid, limit)
-      : async () => [] as string[];
-    blindspot = new BlindspotService({
-      graph: kgRepository,
-      index: kgIndex ?? null,
-      embeddings: rag.embeddings,
-      appBili,
-      appQuiz: appQuizClient,
-      quizGen,
-      recentUserTexts,
-    });
-    log.info("[BOOT] blindspot service ready");
-  }
-
   const researchMetrics = new ResearchMetrics();
   const app = await buildServer({
-    chat, harness, rag, sessionDocs, capabilities, chatModels, ocr, kg: kgService,
+    chat, harness, rag, sessionDocs, capabilities, chatModels, ocr,
     officeDocuments,
     chatStores: { sessions, messages },
     chatImages,
     quota,
     ledger: usageLedger,
     recon: reconJob,
-    resolveFolderScope,
     boardCompletion,
     summaries: sessionSummary,
     quizGen,
     quizGrade,
-    vectorizer: config.vectorize.enabled ? vectorizer : undefined,
-    appBili,
-    taskQuiz: config.taskQuiz.enabled ? { generation: taskQuizGeneration, appTask, appAuth, quota } : undefined,
-    blindspot,
     skills: skillManager && skillStore ? { manager: skillManager, store: skillStore } : undefined,
     academic: academicService,
     approvals: researchApprovals,
@@ -1547,37 +1379,7 @@ export async function bootstrap() {
     planMetrics: () => planRunner.stats(),
   });
 
-  // 7. Redis event bridge: bili:page_ready → vectorization (no-op without REDIS__URL)
-  const biliEvents = new BiliEventBridge(vectorizer);
-  await biliEvents.start();
-
-  // 7.1 Long-task self-healing (boot sweep + periodic): a restart/crash or a lost
-  // bili:page_ready used to strand vec_tasks (pending/processing) and kg_builds
-  // (processing blocks the per-uid single-active guard) forever. Restores them
-  // against the existing records — no new storage.
-  const vectorRecoveryConfig = config.vectorize.recovery ?? {};
-  const vectorRecovery = config.vectorize.enabled && vectorRecoveryConfig.enabled !== false
-    ? new VectorRecoveryService(vectorizer, {
-        intervalMs: vectorRecoveryConfig.intervalMs ?? 600_000,
-        staleMs: vectorRecoveryConfig.staleMs ?? 1_800_000,
-        ...(vectorRecoveryConfig.limit !== undefined ? { limit: vectorRecoveryConfig.limit } : {}),
-        ...(vectorRecoveryConfig.maxAttempts !== undefined ? { maxAttempts: vectorRecoveryConfig.maxAttempts } : {}),
-      })
-    : undefined;
-  await vectorRecovery?.start();
-
-  const kgRecoveryConfig = config.kg.recovery ?? {};
-  const kgRecovery = kgService && kgRecoveryConfig.enabled !== false
-    ? new KgRecoveryService(kgService, {
-        intervalMs: kgRecoveryConfig.intervalMs ?? 600_000,
-        staleMs: kgRecoveryConfig.staleMs ?? 1_800_000,
-        ...(kgRecoveryConfig.limit !== undefined ? { limit: kgRecoveryConfig.limit } : {}),
-        ...(kgRecoveryConfig.maxAttempts !== undefined ? { maxAttempts: kgRecoveryConfig.maxAttempts } : {}),
-      })
-    : undefined;
-  await kgRecovery?.start();
-
-  // 8. 双账本对账 job（周期性，snapshot 进 /agent/runtime）
+  // 7. 双账本对账 job（周期性，snapshot 进 /agent/runtime）
   reconJob.start();
 
   await app.listen({ host: config.server.host, port: config.server.port });
@@ -1596,17 +1398,13 @@ export async function bootstrap() {
     // Whole-program cleanup of scratch files (any turn still unwinding loses its
     // directory deliberately: the process is stopping).
     await tempWorkspaces.close();
-    await rag.store.close();
+    await rag.cloudStore.close();
     if (sessions instanceof MongoChatStore) {
       await sessions.close();
     }
     await mongoSessionDocs?.close();
     await mongoSummaries?.close();
     await mongoAgentContexts?.close();
-    await kgRepository?.close();
-    await mongoVecTasks?.close();
-    await vecSources?.close();
-    await mongoQuizDocs?.close();
     await (mongoSkillMeta instanceof MongoSkillMetaStore ? mongoSkillMeta.close() : Promise.resolve());
     await redisQuotaCounter?.close();
     await mongoUsageLedger?.close();
@@ -1617,14 +1415,11 @@ export async function bootstrap() {
     await mongoAcademicEvidence?.close();
     await mongoNotifications?.close();
     await mongoRevisions?.close();
-    vectorRecovery?.stop();
-    kgRecovery?.stop();
     aiTaskScheduler?.stop();
     if (autopilotTimer) clearInterval(autopilotTimer);
     await mongoAutopilot?.close();
     await mongoAiTasks?.close();
     reconJob.stop();
-    await biliEvents.stop();
     await shutdownTracing();
     await closeLogger();
     process.exit(0);

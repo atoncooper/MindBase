@@ -16,35 +16,21 @@ import { isMathIntent, isThreeDIntent } from "./math-intent.js";
 
 /** Scope description for the prompt's "current state" section. */
 function buildScopeLine(scope: SearchScope): string {
-  const parts: string[] = [];
-  if (scope.bvids && scope.bvids.length > 0) {
-    parts.push(`限定视频范围：${scope.bvids.length} 个（已自动应用，无需重复检索）`);
-  }
   if (scope.uploadUuids && scope.uploadUuids.length > 0) {
     // Include the UUIDs (bounded) so file-scoped chats can call cloud_doc_summary
     // directly instead of asking the user for an opaque identifier.
     const shown = scope.uploadUuids.slice(0, 5).join("、");
     const suffix = scope.uploadUuids.length > 5 ? " 等" : "";
-    parts.push(
-      `限定云盘文档范围：${scope.uploadUuids.length} 个（upload_uuid：${shown}${suffix}；涉及具体文件时可调用 cloud_doc_summary）`,
-    );
+    return `限定云盘文档范围：${scope.uploadUuids.length} 个（upload_uuid：${shown}${suffix}；涉及具体文件时可调用 cloud_doc_summary）`;
   }
-  if (scope.mediaIds && scope.mediaIds.length > 0) {
-    parts.push(`限定视频分P范围：${scope.mediaIds.length} 个`);
-  }
-  // No scope is a fail-closed state, not "search everything": the vector collection is
-  // shared across users, so vector_search refuses instead of widening to the whole corpus.
-  return (
-    parts.length > 0
-      ? parts.join("；")
-      : "检索范围：未指定（本轮无视频检索作用域，vector_search 会被拒绝；如问题依赖视频内容，请先让用户选择收藏夹/视频范围，或改用其他工具）"
-  );
+  return "检索范围：用户云盘文档（vector_search 按用户隔离；如涉及具体文件，可先让用户选择/打开文件以缩小范围）";
 }
 
 /**
- * Main agent: knowledge-base Q&A (the only orchestrator route target).
- * The loop is handled by the generic ReactAgent factory; tools = RAG retrieval + video browsing + save_memory.
- * System prompt lives in prompts/main.md (loaded into memory at startup);
+ * Main agent: cloud-drive knowledge Q&A (the only orchestrator route target).
+ * The loop is handled by the generic ReactAgent factory; tools = cloud RAG retrieval +
+ * save_memory + cloud/notes/office/academic tools.
+ * System prompt lives in prompts/agents/main.md (loaded into memory at startup);
  * memory recall and session-document recall are context-layer injection, not agents.
  */
 export function createMainAgent(
@@ -54,7 +40,6 @@ export function createMainAgent(
   prompts: PromptRegistry,
   sessionDocs?: SessionDocumentRepository,
   getSummary?: (sessionId: string) => Promise<ConversationSummary | undefined>,
-  includeKgTool = false,
   /** skills facade (index/forced injection); absent = no SKILLS_SECTION */
   skills?: { indexSection: (uid: string) => Promise<string>; forcedSection: (uid: string, ids: string[]) => Promise<string> },
   /** Externally configured MCP tools (already prefixed) available to the main agent. */
@@ -68,8 +53,6 @@ export function createMainAgent(
     runtime,
     toolNames: [
       "vector_search",
-      "list_videos",
-      "get_video_summaries",
       "save_memory",
       "delegate_to_agent",
       "sandbox_bash",
@@ -84,7 +67,6 @@ export function createMainAgent(
         : []),
       ...(config.agent.plan.enabled ? ["plan_and_run"] : []),
       "ask_user",
-      "plan",
       "render_plot",
       "render_three",
       "render_diagram",
@@ -105,7 +87,6 @@ export function createMainAgent(
       "office_list_templates",
       "office_inspect",
       "office_visual_check",
-      ...(includeKgTool ? ["kg_search"] : []),
       ...extraToolNames,
     ],
     purpose: "chat",
@@ -128,12 +109,11 @@ export function createMainAgent(
       }
       const base = prompts.render("agents/main", {
         TODAY: today(), // local date in the configured timezone (UTC would be wrong 00:00–08:00 CST)
-        KNOWLEDGE_STATUS: hasData ? "可用" : "暂无数据（如用户问知识库内容，请如实说明）",
+        KNOWLEDGE_STATUS: hasData ? "可用" : "暂无数据（如用户问云盘内容，请如实说明）",
         SCOPE_LINE: buildScopeLine(input.scope),
         CONVERSATION_SECTION: conversationSection,
         SESSION_DOCS_SECTION: sessionDocsSection,
         MEMORY_SECTION: memorySection,
-        KG_SEARCH_SECTION: includeKgTool ? KG_SEARCH_SECTION : "",
         SKILLS_SECTION: skillsSection,
       });
       // Dedicated playbooks are injected only when the turn needs them: the math
@@ -153,8 +133,3 @@ export function createMainAgent(
     },
   });
 }
-
-/** Prompt section teaching the kg_search tool usage — injected only when the
- * KG capability is wired (mirrors the Python prompt's conditional branch). */
-export const KG_SEARCH_SECTION =
-  '- **kg_search**：涉及实体关系、知识点关联的问题（"A 和 B 有什么关系/对比""X 这个概念在哪些视频里被讲到过"）优先调用；返回实体卡片（描述/关系/原文出处），可与 vector_search 互补使用。';

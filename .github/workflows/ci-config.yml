@@ -46,13 +46,10 @@ jobs:
           # T1 起以下变量为 ${VAR:?} 必填；CI 仅喂占位值，避免把真实密钥带进 CI。
           add MYSQL_ROOT_PASSWORD ci-dummy-mysql-root
           add MYSQL_PASSWORD ci-dummy-mysql
-          add APPTASK_MYSQL_ROOT_PASSWORD ci-dummy-apptask-root
-          add APPTASK_MYSQL_PASSWORD ci-dummy-apptask
           add PAY_MYSQL_ROOT_PASSWORD ci-dummy-pay-root
           add PAY_MYSQL_PASSWORD ci-dummy-pay
           add MONGO_PASSWORD ci-dummy-mongo
           add REDIS_PASSWORD ci-dummy-redis
-          add NEO4J_PASSWORD ci-dummy-neo4j
           add MINIO_ACCESS_KEY ci-dummy-minio
           add MINIO_SECRET_KEY ci-dummy-minio-secret
           add RDBMS__URL "mysql+aiomysql://mind_base:ci-dummy@mysql:3306/mind_base"

@@ -235,17 +235,6 @@ export class AppQuizClient extends InternalServiceClient {
     await this.post(`/tasks/${encodeURIComponent(taskId)}/generated`, uid, { deadline_seconds: deadlineSeconds });
   }
 
-  /** Blindspot attribution signals: the user's answered questions + related entities. */
-  async getQuizSignals(uid: string): Promise<{ signals: Array<{
-    question_uuid: string;
-    is_correct: boolean;
-    question_text: string;
-    related_entities: string[];
-  }> }> {
-    const res = await this.request("GET", "/quiz-signals", undefined, uid);
-    return this.json(res, "app-quiz quiz-signals");
-  }
-
   private async post<T>(path: string, uid: string, body: unknown): Promise<T> {
     try {
       const res = await this.request("POST", path, body, uid);

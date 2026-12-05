@@ -15,7 +15,8 @@ const PUBLIC_EXACT = ["/"];
 const PUBLIC_PREFIXES = [
   "/forgot-password",
   "/reset-password",
-  "/oauth/wechat/callback",
+  // Google OAuth 回调在弹窗中打开，登录完成前必然未认证。
+  "/oauth/google",
   "/notes/shared",
   "/cloud/s",
   "/quiz/shared",

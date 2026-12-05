@@ -178,11 +178,10 @@ func TestShippedDefaultYAMLCarriesContractDefaults(t *testing.T) {
 		cfg.Server.TLS.Key != "/app/certs/server.key" {
 		t.Fatalf("server.tls defaults = %+v", cfg.Server.TLS)
 	}
-	// Outbound defaults are HTTPS (APISIX 9443 / app-kg 8014 / Higress 8443).
+	// Outbound defaults are HTTPS (APISIX 9443 / Higress 8443).
 	if cfg.Quota.MembershipBaseURL != "https://apisix:9443/internal/pay" ||
-		cfg.Kg.BaseURL != "https://app-kg:8014" ||
 		cfg.Pipeline.Embedding.BaseURL != "https://higress:8443/v1" {
-		t.Fatalf("outbound https defaults: quota=%q kg=%q embedding=%q",
-			cfg.Quota.MembershipBaseURL, cfg.Kg.BaseURL, cfg.Pipeline.Embedding.BaseURL)
+		t.Fatalf("outbound https defaults: quota=%q embedding=%q",
+			cfg.Quota.MembershipBaseURL, cfg.Pipeline.Embedding.BaseURL)
 	}
 }

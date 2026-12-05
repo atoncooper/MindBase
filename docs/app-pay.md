@@ -20,9 +20,7 @@
 ```
 CREATED ──条件更新──► PAID ──交付(会员顺延,同事务)──► DELIVERED
    │                                                    │ 交付失败回滚留 PAID
-   │ 超时关单：app-task 精确定时委托(trigger_time=expires_at)      ▼ DeliveryRetryJob 补偿
    │   /internal/pay/timeout/execute（payload 带 version，    DeliveryRetryJob 重试
-   │   不匹配=已支付，委托作废；队列满 503 → app-task 退避重试）
    │ 兜底：OrderTimeoutJob(抖动+空跑退避, 超 30min 关单)
    └──► CLOSED            已支付后关单 → 无条件重开交付（ORDER_REOPENED 审计）
 ```
@@ -62,14 +60,12 @@ CREATED ──条件更新──► PAID ──交付(会员顺延,同事务)─
 > 2026-11 起：APISIX 在 key-auth/consumer-restriction 之后用 `proxy-rewrite` 注入 `X-Internal-Key`；
 > app-pay 的 `InternalAuthFilter` 做常量时间比较（未配置 fail-closed 503，缺失/错误 401）。
 > 这样即使同网络容器绕过网关直连 `app-pay:8002`，也无法调用开通/退款接口。
-> 例外：`/internal/pay/timeout/execute` 由 app-task 直接 POST（不经 APISIX），只校验 executor token；
 > docker profile 启动自检强制 `PAY_EXECUTOR_TOKEN` 非空。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/internal/pay/membership/{uid}` | 主 app 查会员态（非会员 `active:false`，不报错）；M3 接入后主 app 侧短 TTL 缓存，**主 app/前端禁止直读 `pay_*` 表** |
 | POST | `/internal/pay/grant` | 运营补偿开通 `{uid, durationDays, reason(必填), tier?, requestId?}` → `ADMIN_GRANT` 审计事件；`requestId` 幂等（同一值只生效一次） |
-| POST | `/internal/pay/timeout/execute` | app-task 超时委托执行器：入队（容量 10000、8 worker），满则 503 `EXECUTOR_BUSY` 由 app-task 退避重试 |
 
 ### 测试入口 `/test/pay/*`
 
@@ -91,11 +87,8 @@ ALIPAY_GATEWAY_URL / ALIPAY_NOTIFY_URL
 PAY_TLS_ENABLED=true              # 应急逃生 false 仅限本机排查
 PAY_TLS_CERT / PAY_TLS_KEY        # 缺省 certs/pay.crt|key
 PAY_TEST_TOKEN=...                # 测试入口令牌
-APISIX_CONSUMER_KEY=...           # 服务间 key-auth 密钥（与 app-task/主 app 一致）
 APP_PAY_PORT=8002 / APP_PAY_TEST_PORT=18002 / APP_PAY_IMAGE=...
 ```
-
-**TLS 证书**：`app-pay/scripts/gen-dev-cert.sh|.ps1` 生成 mini-CA + 叶子证书到 `app-pay/certs/`（gitignored；SAN 覆盖 localhost/127.0.0.1/::1/app-pay/app-pay-test）。APISIX 的 `upstream-app-pay` 走 https（自签阶段 `verify: false` 只加密不验身份）；app-task 侧委托回调经 `PAY_EXECUTOR_CA_FILE`（→ `APPTASK__HTTP_EXECUTOR__CA_FILE`）严格校验。
 
 **环境自检**：`EnvSummaryRunner` 启动打印 tls/cert/test-mock 状态，拒绝「测试入口 × 真实渠道」同开、拒绝证书缺失。
 
@@ -128,7 +121,6 @@ mvn spring-boot:run
 - 访问：`https://127.0.0.1:18002`（MySQL `127.0.0.1:13307`，库 `app_pay_test`）；证书复用
   `app-pay/certs`（缺失先跑 `scripts/gen-dev-cert.ps1|sh`）。
 - 配置：`config-test.yaml` 通过 `--spring.config.additional-location=file:/app/config-test.yaml`
-  叠加在 `application.yaml` 上：独立库、MOCK 渠道、`/test/pay/*` 开启、关闭 app-task 注册与压测风控。
 - 令牌（仅测试）：`X-Test-Token: pay-test-token`、`X-Internal-Key: pay-test-internal-key`
   （直接写在 `config-test.yaml`，compose 不再注入环境变量）。
 - 测试目录结构：
@@ -348,7 +340,6 @@ cd app-pay && mvn test    # 38 个测试类 / 245 个用例（244 执行 + 性�
 - **约束**：同一会员同时仅允许一张待支付升级单（`UPGRADE_ORDER_PENDING`）；赠送/人工开通的会员无基准单，走人工流程（`UPGRADE_BASE_INVALID`）。
 - **档位墙豁免**：升级单支付确认时豁免第二道墙，权益事件标记 `UPGRADE`。
 - **接口**：`GET /pay/upgrade-quotes`（报价，前端商品卡展示差价）；建单复用 `POST /pay/orders`（服务端按同一公式计价，前端零信任）。
-
 
 ## Let's Encrypt 证书存储路径（常见坑，2026-10）
 

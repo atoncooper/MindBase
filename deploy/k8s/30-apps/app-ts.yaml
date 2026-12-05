@@ -1,4 +1,4 @@
-# app-ts — AI domain service (chat/agent/RAG/KG AI/vectorizer/quiz AI/task-quiz/blindspot/skills) (port 8000).
+# app-ts — AI domain service (chat/agent/cloud RAG/quiz AI/research/skills) (port 8000).
 # Env parity with docker-compose.yml service 'app-ts'; secrets come from the
 # mindbase-env Secret (created once via kubectl create secret from .env).
 apiVersion: v1
@@ -33,7 +33,7 @@ spec:
       initContainers:
         - name: wait-deps
           image: busybox:1.36
-          command: ["sh", "-c", "until nc -z mongo 27017 && nc -z redis 6379 && nc -z minio 9000 && nc -z app-user 8006 && nc -z app-user 8010 && nc -z app-kg 8013; do echo waiting for mongo/redis/minio/app-user/app-kg; sleep 3; done"]
+          command: ["sh", "-c", "until nc -z mongo 27017 && nc -z redis 6379 && nc -z minio 9000 && nc -z app-user 8006; do echo waiting for mongo/redis/minio/app-user; sleep 3; done"]
       containers:
         - name: app-ts
           image: atoncooper/mind-base-app-ts:latest
@@ -46,16 +46,10 @@ spec:
           env:
             - name: SERVER__HOST
               value: "0.0.0.0"
-            - name: APP_BILI_BASE_URL
-              value: "http://app-user:8010"
             - name: APP_CLOUD_BASE_URL
               value: "http://app-cloud:8007"
-            - name: APP_TASK_BASE_URL
-              value: "http://apisix:9080"
             - name: APP_AUTH_BASE_URL
               value: "http://app-user:8006"
-            - name: QUIZ_EXECUTOR_URL
-              value: "http://apisix:9080/internal/quiz/generate-llm"
             # .env 覆盖 AI_GATEWAY__BASE_URL 需 patch 此处（显式 env 优先于 envFrom）
             - name: AI_GATEWAY__BASE_URL
               value: "http://higress:8080/v1"
@@ -68,12 +62,6 @@ spec:
               value: "http://apisix:9080/internal/pay"
             - name: APP_QUIZ_BASE_URL
               value: "http://apisix:9080/internal/quiz"
-            # env 名必须是 KG_GRPC__（KGGRPC__ 会被 loader 静默忽略 → gRPC 回落
-            # 127.0.0.1 → KG 图存储 memory 降级、数据不持久化）
-            - name: KG_GRPC__TARGET
-              value: "app-kg:8013"
-            - name: KG_GRPC__PROTO_PATH
-              value: "/app/proto/kg/v1/kg.proto"
             # stdout-only：镜像 /app/logs 属主未修复前文件日志 EACCES 会崩进程
             - name: LOG__FILEENABLED
               value: "false"

@@ -112,7 +112,7 @@ export function DemoCloud() {
             transition={{ duration: 0.5, delay: reduced ? 0 : FILES.length * ROW + 0.4 }}
             className="mt-4 border-t border-border-subtle pt-3 text-[11px] text-secondary"
           >
-            3 份文档已完成解析，可与收藏视频一起检索
+            3 份文档已完成解析，可在对话中一起检索
           </motion.div>
         </motion.div>
       </AnimatePresence>

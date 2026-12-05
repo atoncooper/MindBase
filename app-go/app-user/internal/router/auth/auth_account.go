@@ -2,7 +2,6 @@ package router
 
 import (
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -166,14 +165,11 @@ func setPassword(d Deps) gin.HandlerFunc {
 			apiErr(c, http.StatusUnprocessableEntity, "请求参数不合法")
 			return
 		}
-		emailCode, smsCode := "", ""
+		emailCode := ""
 		if req.EmailCode != nil {
 			emailCode = *req.EmailCode
 		}
-		if req.SMSCode != nil {
-			smsCode = *req.SMSCode
-		}
-		if err := d.Verification.VerifyAndSetPassword(uid, req.Password, emailCode, smsCode); err != nil {
+		if err := d.Verification.VerifyAndSetPassword(uid, req.Password, emailCode); err != nil {
 			if errors.Is(err, service.ErrUserNotFound) {
 				apiErr(c, http.StatusNotFound, err.Error())
 				return
@@ -200,14 +196,11 @@ func changePassword(d Deps) gin.HandlerFunc {
 			apiErr(c, http.StatusUnprocessableEntity, "请求参数不合法")
 			return
 		}
-		emailCode, smsCode := "", ""
+		emailCode := ""
 		if req.EmailCode != nil {
 			emailCode = *req.EmailCode
 		}
-		if req.SMSCode != nil {
-			smsCode = *req.SMSCode
-		}
-		if err := d.Verification.VerifyAndChangePassword(uid, req.OldPassword, req.NewPassword, emailCode, smsCode); err != nil {
+		if err := d.Verification.VerifyAndChangePassword(uid, req.OldPassword, req.NewPassword, emailCode); err != nil {
 			if errors.Is(err, service.ErrUserNotFound) {
 				apiErr(c, http.StatusNotFound, err.Error())
 				return
@@ -315,70 +308,6 @@ func emailVerify(d Deps) gin.HandlerFunc {
 	}
 }
 
-// bindPhone — PUT /auth/phone (direct bind, unverified). Allowed only when
-// SMS is not configured; otherwise callers must use /auth/phone/verify.
-func bindPhone(d Deps) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		uid := currentUID(c)
-		// When SMS is configured, binding MUST be verified by code; the direct
-		// path would otherwise let a caller store an unverified number.
-		if d.Cfg.SMS.Configured() {
-			apiErr(c, http.StatusForbidden, service.ErrSMSBindingRequiresCode.Error())
-			return
-		}
-		var req authdto.BindPhoneRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			apiErr(c, http.StatusUnprocessableEntity, "请求参数不合法")
-			return
-		}
-		phone, err := d.Verification.BindPhoneDirect(uid, req.Phone, req.CurrentPassword)
-		if err != nil {
-			apiFlowErr(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, authdto.BindPhone{Message: "手机号绑定成功", Phone: phone})
-	}
-}
-
-// unbindPhone — DELETE /auth/phone. Security-sensitive: requires either a
-// valid SMS code sent to the currently bound phone (purpose=unbind) or the
-// account password (step-up). A bare DELETE with nothing is rejected.
-func unbindPhone(d Deps) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		uid := currentUID(c)
-		var req authdto.UnbindPhoneRequest
-		if c.Request.Body != nil {
-			if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
-				apiErr(c, http.StatusUnprocessableEntity, "请求参数不合法")
-				return
-			}
-		}
-		if err := d.Verification.UnbindPhoneAccount(uid, req.Code, req.CurrentPassword); err != nil {
-			apiFlowErr(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, authdto.Message{Message: "手机号已解绑"})
-	}
-}
-
-// phoneVerify — POST /auth/phone/verify (verify SMS code and bind).
-func phoneVerify(d Deps) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		uid := currentUID(c)
-		var req authdto.PhoneVerifyRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			apiErr(c, http.StatusUnprocessableEntity, "请求参数不合法")
-			return
-		}
-		phone, err := d.Verification.BindPhoneVerified(uid, req.Phone, req.Code, req.CurrentPassword)
-		if err != nil {
-			apiFlowErr(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, authdto.BindPhone{Message: "手机号验证成功", Phone: phone})
-	}
-}
-
 // listDevices — GET /auth/devices.
 func listDevices(d Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -412,7 +341,7 @@ func listDevices(d Deps) gin.HandlerFunc {
 func getSecurity(d Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		uid := currentUID(c)
-		info, err := d.Auth.GetSecurityInfo(uid, d.Passport)
+		info, err := d.Auth.GetSecurityInfo(uid)
 		if err != nil {
 			if errors.Is(err, service.ErrUserNotFound) {
 				apiErr(c, http.StatusNotFound, err.Error())

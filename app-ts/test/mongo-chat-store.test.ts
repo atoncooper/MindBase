@@ -54,14 +54,14 @@ describe("MongoChatStore", () => {
     await store.appendChunk(assistantMsg.id, "函数与其");
     await store.appendChunk(assistantMsg.id, "词法环境的组合。");
     await store.finalizeTurn(assistantMsg.id, {
-      sources: [{ chunkId: "c1", bvid: "BV1" }],
+      sources: [{ chunkId: "c1", uploadUuid: "u1" }],
       status: "done",
     });
 
     const final = await store.getMessage(assistantMsg.id);
     expect(final?.content).toBe("闭包是函数与其词法环境的组合。");
     expect(final?.status).toBe("done");
-    expect(final?.sources).toEqual([{ chunkId: "c1", bvid: "BV1" }]);
+    expect(final?.sources).toEqual([{ chunkId: "c1", uploadUuid: "u1" }]);
     expect(final?.chunks).toBeUndefined(); // Chunks already cleared
   });
 

@@ -41,14 +41,6 @@ type VectorEngine interface {
 	DeleteChunks(ctx context.Context, uploadUUID string) error
 }
 
-// CloudGraphWriter — the port for L1 routing-graph writes (implemented by
-// KgClient; nil = graph writes disabled).
-type CloudGraphWriter interface {
-	Enabled() bool
-	UpsertCloudDocGraph(ctx context.Context, uid int64, uploadUUID, title, contentHash string, topics, entities []string) error
-	DeleteCloudDocGraph(ctx context.Context, uid int64, uploadUUID string) error
-}
-
 // Admission-control rejections (capacity layer) — the router maps both to
 // HTTP 429. Chinese text here is USER-FACING wire detail, not a comment.
 var ErrTooManyUserTasks = errors.New("该账号排队中的向量化任务已达上限，请等待完成后再试")
@@ -101,7 +93,6 @@ type Pipeline struct {
 	engine  VectorEngine  // nil = pipeline disabled
 	quota   *QuotaService // tier resolution for claim priority (nil → FIFO)
 	summary *Summarizer   // L1 summary generator (nil-safe via Enabled)
-	kg      *KgClient     // L1 routing-graph writer (nil-safe via Enabled)
 
 	// claim priority + elastic worker pool state
 	workersMu  sync.Mutex
@@ -125,14 +116,13 @@ type Pipeline struct {
 }
 
 func NewPipeline(db *gorm.DB, mongo *mongostore.MongoStore, rdb RedisPublisher, channel string,
-	quota *QuotaService, summary *Summarizer, kg *KgClient, admissionMaxPerUID, admissionMaxQueue int64) *Pipeline {
+	quota *QuotaService, summary *Summarizer, admissionMaxPerUID, admissionMaxQueue int64) *Pipeline {
 	hostname, _ := os.Hostname()
 	return &Pipeline{
 		db: db, files: repo.NewFileRepo(), tasks: repo.NewVectorTaskRepo(),
 		mongo: mongo, rdb: rdb, channel: channel,
 		quota:              quota,
 		summary:            summary,
-		kg:                 kg,
 		admissionMaxPerUID: admissionMaxPerUID,
 		admissionMaxQueue:  admissionMaxQueue,
 		wake:               make(chan struct{}, 1),
@@ -305,16 +295,6 @@ func (p *Pipeline) RunSync(ctx context.Context, f *model.CloudFile) (int, error)
 				return
 			}
 			metrics.SummaryTotal.WithLabelValues("ok").Inc()
-			if p.kg.Enabled() {
-				if gerr := p.kg.UpsertCloudDocGraph(ctx, f.UID, f.UploadUUID, utils.DisplayTitle(f), contentHash, sum.Topics, sum.Entities); gerr != nil {
-					slog.Warn("[PIPELINE] kg graph write failed — skipping (non-fatal)", "upload_uuid", f.UploadUUID, "err", gerr)
-					metrics.KgWriteTotal.WithLabelValues("error").Inc()
-					return
-				}
-				metrics.KgWriteTotal.WithLabelValues("ok").Inc()
-			} else {
-				metrics.KgWriteTotal.WithLabelValues("skipped").Inc()
-			}
 		}
 	} else {
 		metrics.SummaryTotal.WithLabelValues("skipped").Inc()
@@ -328,6 +308,7 @@ func (p *Pipeline) RunSync(ctx context.Context, f *model.CloudFile) (int, error)
 		// hits can never succeed on a retry.
 		if errors.Is(err, pipeline.ErrEncryptedPDF) || errors.Is(err, pipeline.ErrEmptyPDFText) ||
 			errors.Is(err, pipeline.ErrNoParser) || errors.Is(err, pipeline.ErrDocTooLarge) ||
+			errors.Is(err, pipeline.ErrVideoNotExtractable) ||
 			errors.Is(err, pipeline.ErrZipEntryTooLarge) || pipeline.IsPermanentOCRError(err) {
 			_ = p.files.UpdateMeta(p.db, uploadUUID, uid, map[string]any{
 				"vectorizable": false, "vector_status": "not_supported",

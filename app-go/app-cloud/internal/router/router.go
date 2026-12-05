@@ -47,11 +47,6 @@ type Deps struct {
 	Search  *service.SearchService
 }
 
-// ASRPreview proxies the Mongo store (nil-safe).
-func (d Deps) ASRPreview(ctx context.Context, uploadUUID string) string {
-	return d.Mongo.ASRPreview(ctx, uploadUUID, 20000)
-}
-
 // DocumentPreview proxies the Mongo store (nil-safe).
 func (d Deps) DocumentPreview(ctx context.Context, uid int64, uploadUUID string, offset, limit int) (string, int, map[string]any) {
 	return d.Mongo.DocumentPreview(ctx, uid, uploadUUID, offset, limit)

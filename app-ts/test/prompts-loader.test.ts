@@ -58,7 +58,7 @@ describe("PromptRegistry", () => {
     const r = PromptRegistry.load();
     for (const name of [
       "agents/main", "agents/note", "agents/code", "agents/quiz", "agents/board", "agents/router",
-      "agents/summary", "agents/title", "chat/compress", "kg/extract", "quiz/task-generation",
+      "agents/summary", "agents/title", "chat/compress",
       "quiz/batch-system", "quiz/styles/gaokao",
       // math / 3D rendering playbooks appended to the main agent prompt
       "render/math", "render/threejs",
@@ -78,11 +78,10 @@ describe("PromptRegistry", () => {
     const rendered = r.render("agents/main", {
       TODAY: "2026-10-03",
       KNOWLEDGE_STATUS: "可用",
-      SCOPE_LINE: "检索范围：全部知识库",
+      SCOPE_LINE: "检索范围：用户云盘文档",
       CONVERSATION_SECTION: "",
       SESSION_DOCS_SECTION: "",
       MEMORY_SECTION: "",
-      KG_SEARCH_SECTION: "", // injected only when the KG capability is wired
       SKILLS_SECTION: "", // injected only when the skills subsystem is wired
     });
     expect(rendered).not.toMatch(/\{\{\w+\}\}/);

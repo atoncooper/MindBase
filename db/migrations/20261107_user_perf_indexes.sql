@@ -1,13 +1,11 @@
 -- =============================================================================
--- 20261107_user_perf_indexes — 用户域查询索引补齐（app-user: bili + auth）
+-- 20261107_user_perf_indexes — 用户域查询索引补齐（app-user: auth）
 -- =============================================================================
 --
--- 背景：app-user 的 bili 域与 auth 域（共享 bilirag 库）在以下热点查询上缺少
+-- 背景：app-user 的 auth 域（共享 mind_base 库）在以下热点查询上缺少
 -- 可用的复合索引，列表/轮询/校验路径会退化为大范围扫描或 filesort：
---   * async_tasks：按 (task_type, status) 找最新 task（live/进行中判定），
---                  按 (uid, task_type, status) 找用户当前 build。
---   * collection  ：收藏夹分页列表 WHERE media_id = ? ORDER BY created_at DESC, id DESC；
---                  bvid 引用计数（删除前判断是否还有引用）。
+--   （async_tasks / collection 两组索引已随 2026-12-05 Bilibili 域删除移除；
+--     新库不再创建这两张表，旧库请先跑 20261205_drop_bilibili.sql。）
 --   * verification_codes：(purpose, code) 校验、(target, purpose) 取最新验证码。
 --   * user_tokens ：按 expires_at 清理过期会话 / 扫描有效 token。
 --   * rbac_user_role：唯一授予行 (uid, role_id)。
@@ -15,7 +13,7 @@
 -- ⚠️ 执行注意：
 --   1. 这是【共享库】（app-user / app-ts / 旧 Python 栈同库读写），索引变更属于
 --      DDL，会持有元数据锁；请务必在【低峰期】执行，并逐条观察，不要并发跑
---      其他重查询 / 大批量写入（尤其 collection 的同步写入）。
+--      其他重查询 / 大批量写入。
 --   2. system.sql 已把同样的索引写进对应 create table 定义（全新库无需执行本
 --      文件）；本文件只用于【已存在的线上库】补齐索引。
 --   3. MySQL 8 没有 CREATE INDEX IF NOT EXISTS / DROP INDEX IF EXISTS，重复执行
@@ -23,29 +21,8 @@
 --   4. rbac_user_role 的唯一索引 (uid, role_id) 必须先按 (uid, role_id) 去重，
 --      否则 ALTER 会以 "Duplicate entry" 失败（第 5 组注释里的探查/去重 SQL）。
 --
--- 建议执行顺序：按本文件从上到下；每组独立提交，失败不阻塞其他组（bili 组优先）。
+-- 建议执行顺序：按本文件从上到下；每组独立提交，失败不阻塞其他组。
 -- =============================================================================
-
--- ── 1. async_tasks ──────────────────────────────────────────────────────────
--- bili/asr：findLiveTaskForPage 的 WHERE task_type='asr' AND status IN
--- ('pending','processing') ORDER BY id DESC LIMIT 50 完全走第 1 个索引；
--- build：WHERE uid=? AND task_type='build' AND status IN (...) ORDER BY id DESC
--- 走第 2 个索引。
-ALTER TABLE async_tasks
-    ADD INDEX ix_async_tasks_type_status_id (task_type, status, id),
-    ADD INDEX ix_async_tasks_uid_type_status_id (uid, task_type, status, id),
-    ADD INDEX ix_async_tasks_completed_at (completed_at);
-
--- ── 2. collection ───────────────────────────────────────────────────────────
--- 收藏夹分页：WHERE media_id=? ORDER BY created_at DESC, id DESC
--- （排序键进索引，去掉 filesort；id 作为稳定次序的 tie-breaker）。
-ALTER TABLE collection
-    ADD INDEX ix_collection_media_created (media_id, created_at, id),
-    ADD INDEX ix_collection_bvid (bvid);
-
--- 旧单列索引 ix_collection_media_id 已被 (media_id, created_at, id) 的最左前缀
--- 覆盖；同步写入量大（收藏夹全量替换），保留只是额外的写放大，确认后可在低峰删除：
--- ALTER TABLE collection DROP INDEX ix_collection_media_id;
 
 -- ── 3. verification_codes ───────────────────────────────────────────────────
 -- 校验码核验：WHERE purpose=? AND code=?；取最新码：

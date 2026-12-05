@@ -10,23 +10,23 @@ interface EmptyStateProps {
 const suggestions = [
   {
     icon: Search,
-    title: "总结收藏内容",
-    prompt: "帮我总结一下收藏夹里最有价值的视频内容",
+    title: "总结云盘资料",
+    prompt: "帮我总结一下云盘里关于深度学习的文档要点",
   },
   {
     icon: BookOpen,
     title: "知识检索",
-    prompt: "帮我查找与机器学习相关的视频并列出关键知识点",
+    prompt: "帮我找出与机器学习相关的资料并列出关键知识点",
   },
   {
     icon: GitCompare,
-    title: "视频对比",
-    prompt: "对比分析几个讲解同一个主题的视频，看看哪个讲得更好",
+    title: "资料对比",
+    prompt: "对比分析几份讲同一主题的文档，看看各自的重点",
   },
   {
     icon: Route,
     title: "学习路径",
-    prompt: "根据我的收藏视频，帮我规划一个系统的学习路径",
+    prompt: "根据我的笔记和云盘资料，帮我规划一个系统的学习路径",
   },
 ];
 
@@ -47,7 +47,7 @@ export function ChatEmpty({ onSuggestionClick }: EmptyStateProps) {
         transition={{ duration: 0.5, delay: 0.1, ease: [0.28, 0.11, 0.32, 1] }}
         className="mt-3 text-[13px] leading-relaxed text-[#8f8f8f] sm:text-[14px]"
       >
-        把 B 站收藏夹变成可提问的知识库 · 检索、总结、对比、规划
+        让云盘、笔记与科研资料变成可提问的知识库 · 检索、总结、对比、规划
       </motion.p>
 
       <div className="mt-6 grid w-full grid-cols-1 gap-2.5 sm:mt-8 sm:grid-cols-2">

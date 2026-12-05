@@ -171,7 +171,7 @@ export function SummaryModal({ open, onClose, chatSessionId }: SummaryModalProps
                   {status === "streaming"
                     ? "正在总结当前会话…"
                     : status === "done"
-                      ? "已生成并保存，未来可作为出题素材"
+                      ? "已生成并保存，可复制整理为笔记"
                       : "总结生成失败"}
                 </p>
               </div>

@@ -1,27 +1,19 @@
 /**
- * ToolRunContext: the explicit version of Python's implicit `runtime_dispatch` kwargs (_uid/_bvids/...).
- * Injected via closure when building the AI SDK tools on each call; uid/session context never appears in the LLM's inputSchema.
+ * ToolRunContext: explicit per-turn context injected via closure when building the AI
+ * SDK tools; uid/session/scope never appears in the LLM's inputSchema.
  */
 export interface SearchScope {
-  /** bvid scope resolved from favorites; empty = unrestricted */
-  bvids?: string[];
-  /** Cloud-drive file scope */
+  /** Cloud-drive file scope (narrowing the caller's own drive) */
   uploadUuids?: string[];
-  /** Video page (P) metadata id scope (used by the list_videos tool) */
-  mediaIds?: number[];
 }
 
 export interface Source {
-  bvid?: string;
   uploadUuid?: string;
   title?: string;
-  pageTitle?: string;
   url?: string;
   chunkId?: string;
   score?: number;
   rerankScore?: number;
-  /** kg_search sources: which page of the video the evidence came from */
-  pageIndex?: number;
 }
 
 export interface Artifact {
@@ -123,9 +115,9 @@ export class ResultCollector {
 
   pushSources(sources: Source[] | undefined): void {
     if (!sources) return;
-    const seen = new Set(this.sources.map((s) => s.chunkId ?? s.bvid ?? s.uploadUuid ?? ""));
+    const seen = new Set(this.sources.map((s) => s.chunkId ?? s.uploadUuid ?? ""));
     for (const s of sources) {
-      const key = s.chunkId ?? s.bvid ?? s.uploadUuid ?? "";
+      const key = s.chunkId ?? s.uploadUuid ?? "";
       if (!seen.has(key)) {
         seen.add(key);
         this.sources.push(s);

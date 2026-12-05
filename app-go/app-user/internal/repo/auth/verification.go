@@ -8,7 +8,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// VerificationRepo — verification_codes access (email/sms one-time codes,
+// VerificationRepo — verification_codes access (email one-time codes,
 // MySQL-backed with per-code attempts counters).
 //
 // "used" is a nullable column with no DB default; rows written before the

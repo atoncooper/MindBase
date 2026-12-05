@@ -23,7 +23,6 @@ type Deps struct {
 func Register(e *gin.Engine, d Deps) {
 	registerQuiz(e, d.Quiz)
 	registerInternalQuiz(e, d.Quiz, d.InternalAPIKey)
-	registerTaskQuiz(e, d.Quiz)
 }
 
 func apiErr(c *gin.Context, status int, detail string) {

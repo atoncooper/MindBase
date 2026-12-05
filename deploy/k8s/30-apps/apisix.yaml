@@ -101,9 +101,9 @@ spec:
             - name: https_proxy
               value: ""
             - name: NO_PROXY
-              value: etcd,app-ts,app-task,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,localhost,127.0.0.1
+              value: etcd,app-ts,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,localhost,127.0.0.1
             - name: no_proxy
-              value: etcd,app-ts,app-task,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,localhost,127.0.0.1
+              value: etcd,app-ts,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,localhost,127.0.0.1
           ports:
             - name: http
               containerPort: 9080

@@ -1,7 +1,6 @@
 # 服务 API Key 体系：app-user（auth 路由）签发 + APISIX 校验（防串用）
 
 > 状态：设计稿（完整目标尚未实施）。**2026-12-05 Wave2 已先落地第一刀**：新增
-> `internal_ts` / `internal_mcp` / `internal_sandbox` / `internal_task` 4 个
 > consumer + 按调用方收窄白名单，`internal` 保留过渡，迁移见 §16。
 > 目标：把内部服务间调用从"一把共享 key"升级为
 > "按服务签发、按路由授权、可审计、可吊销"的密钥体系。
@@ -29,11 +28,6 @@ APISIX `consumers` 只有 1 个共享身份 `internal`，9 条 key-auth 路由�
 
 | APISIX 路由 id | 上游 | 实际调用方 |
 |---|---|---|
-| internal_quiz_generate / internal_quiz_status | backend | app-task |
-| scripts_upload | app-task | backend |
-| tasks_register | app-task | backend |
-| internal_task_complete | app-task | app-task（自报完成） |
-| internal_email_send | app-task | app-task |
 | pay_internal | app-pay | backend、app-cloud |
 | board_internal / note_internal / quiz_internal | app-content（8004，board/note/quiz 面） | app-content-mcp（合并后的内容域 MCP server） |
 | /internal/ai-usage | ~~backend~~ ⚠️ 2026-10-06 backend 退役后无承接者（app-ts 未实现，usage-logger fire-and-forget 上报失败不影响主链路；插件配置在 Higress 控制台） | higress usage-logger |
@@ -52,7 +46,6 @@ APISIX `consumers` 只有 1 个共享身份 `internal`，9 条 key-auth 路由�
 └──────────────┬───────────────────────────────────────────────┘
                │ 运维把明文 key 分发到对应服务的 .env（一次性）
 ┌──────────────▼──────────── 数据面（APISIX，校验与授权）────────┐
-│ consumers：backend / app-task / app-cloud /                   │
 │            app-content-mcp / higress-usage                    │
 │ 每条 /internal/* 路由：                                        │
 │   key-auth（验 key 归属哪个 consumer = 服务身份）               │
@@ -76,7 +69,7 @@ APISIX standalone 不支持 env 插值，key 值由 `apisix/render-config.sh` �
 | 可辨识 | 额外存 `key_last4`（明文尾 4 字符）供控制台比对，形如 `…9f3a` |
 | 前缀语义 | 前缀仅是**人工排障标签**，不是校验依据——校验只认 hash。防伪造靠熵，防串用靠 §6 的路由白名单 |
 
-## 5. 数据模型（app-user auth 域所有，同库 bilirag）
+## 5. 数据模型（app-user auth 域所有，同库 mind_base）
 
 ```sql
 create table if not exists service_api_keys (
@@ -111,12 +104,6 @@ create table if not exists service_api_keys (
 ```go
 // internal/service/service_key_service.go
 var KnownScopes = map[string]string{ // scope → 人工可读说明（控制台展示）
-    "internal_quiz_generate":  "app-task → 主 app 出题",
-    "internal_quiz_status":    "app-task → 主 app 查状态",
-    "scripts_upload":          "backend → app-task 脚本上传",
-    "tasks_register":          "backend → app-task 注册任务",
-    "internal_task_complete":  "app-task → 任务完成回执",
-    "internal_email_send":     "app-task → 邮件投递",
     "pay_internal":            "会员态查询/补偿开通",
     "board_internal":          "内容域 MCP（board 面）上游",
     "note_internal":           "内容域 MCP（note 面）上游",
@@ -177,7 +164,6 @@ SeedDefaults，闭环完整。
 consumers:
   - username: backend
     plugins: { key-auth: { key: "<APISIX_KEY_BACKEND>" } }
-  - username: app-task
     plugins: { key-auth: { key: "<APISIX_KEY_APP_TASK>" } }
   - username: app-cloud
     plugins: { key-auth: { key: "<APISIX_KEY_APP_CLOUD>" } }
@@ -207,9 +193,6 @@ consumers:
 
 | 路由 id | whitelist |
 |---|---|
-| internal_quiz_generate / internal_quiz_status | [app-task] |
-| scripts_upload / tasks_register | [backend] |
-| internal_task_complete / internal_email_send | [app-task] |
 | pay_internal | [backend, app-cloud] |
 | board_internal / note_internal / quiz_internal | [app-content-mcp] |
 | /internal/ai-usage | [higress-usage] |
@@ -231,10 +214,8 @@ consumers:
    （⚠️ 由 app-user（auth 域）签发，勿手工造值；`APISIX_CONSUMER_KEY` 标记 deprecated 保留一个周期）。
 3. 各服务 compose env 替换：
    - backend：`APISIX_CONSUMER_KEY` → `APISIX_KEY_BACKEND`（消费点：app-content-mcp
-     service key、app-pay membership、app-task consumer）；
    - app-content-mcp：`CONTENTMCP__UPSTREAM__API_KEY` / `CONTENTMCP__SERVER__SERVICE_API_KEY`
      ← `APISIX_KEY_CONTENT_MCP`（一个 key 覆盖 board/note/quiz 三条 internal 路由 scope）；
-   - app-task / app-cloud 各自替换。
 4. 上线顺序：签发 → 渲染 APISIX 并 reload（此时新旧 key 并存：旧 consumer
    `internal` 保留）→ 逐服务滚动替换 env 并重启 → 全部完成后删 `internal`
    consumer 再 reload。回滚 = 恢复旧 apisix.yaml + 旧 env（key 未变过，无缝）。
@@ -312,10 +293,8 @@ consumers:
 | username | key 模板占位符 | 渲染时取值 | 调用方 | 用于路由 |
 |---|---|---|---|---|
 | `internal`（保留） | `__APISIX_CONSUMER_KEY__` | `APISIX_CONSUMER_KEY` | 全部过渡调用方 | 全部 key-auth 路由（过渡） |
-| `internal_ts` | `__APISIX_TS_KEY__` | `APISIX_TS_KEY` → 回落共享 key | app-ts | `tasks_register` / `internal_task_complete` / `internal_email_send` |
 | `internal_mcp` | `__APISIX_MCP_KEY__` | `APISIX_MCP_KEY` → 回落 | app-content-mcp | `note_internal` / `board_internal` / `quiz_internal` |
 | `internal_sandbox` | `__APISIX_SANDBOX_KEY__` | `APISIX_SANDBOX_KEY` → 回落 | app-ts | `sandbox_internal` |
-| `internal_task` | `__APISIX_TASK_KEY__` | `APISIX_TASK_KEY` → 回落 | app-task executor | `internal_quiz_generate` / `internal_quiz_status` / `pay_internal`（timeout/execute） |
 
 `apisix/render-config.sh` 对四个 `APISIX_*_KEY` 做
 `${VAR:-$APISIX_CONSUMER_KEY}` 展开，因此**未配置时四个 consumer 与 internal
@@ -327,11 +306,7 @@ consumers:
 |---|---|
 | `board_internal` / `note_internal` / `quiz_internal` | `internal`, `internal_mcp` |
 | `sandbox_internal` | `internal`, `internal_sandbox` |
-| `internal_quiz_generate` / `internal_quiz_status` | `internal`, `internal_task` |
-| `tasks_register` / `internal_task_complete` / `internal_email_send` | `internal`, `internal_ts` |
-| `pay_internal`（timeout/execute 兜底） | `internal`, `internal_task`, `pay_readonly`, `pay_ops` |
 
-> `internal_quiz_generate/status`、`internal_task_*`、`tasks_register` 仍复用
 > `pc_internal_keyauth` / `pc_internal_keyauth_task` 的 key-auth/限流配置，只在
 > 路由级覆盖 `consumer-restriction`（APISIX 中 route plugin 覆盖 plugin_config 同名插件）。
 
@@ -344,7 +319,6 @@ consumers:
 | app-ts | `CONTENT_MCP__API_KEY` | `${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY}}` |
 | app-content-mcp | `CONTENTMCP__UPSTREAM__API_KEY` / `CONTENTMCP__SERVER__SERVICE_API_KEY` | `${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY}}` |
 | app-sandbox | `SANDBOX__AUTH__API_KEY` | `${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY}}` |
-| app-task | `APPTASK__HTTP_EXECUTOR__GATEWAY_API_KEY` / `APPTASK__APP__CONSUMER_KEY` | `${APISIX_TASK_KEY:-${APISIX_CONSUMER_KEY}}` |
 
 app-ts 的其余 M2M 调用（app-user/app-cloud 直连、app-pay/quiz 经网关）继续使用
 共享 `APISIX_CONSUMER_KEY`，不在本刀范围内。
@@ -354,10 +328,8 @@ app-ts 的其余 M2M 调用（app-user/app-cloud 直连、app-pay/quiz 经网关
 1. **零改动上线**：不设任何 `APISIX_*_KEY`，直接 `docker compose up -d`
    （render 后新 consumer 与 internal 同 key；白名单均保留 internal）。
 2. **签发独立 key**：为四个变量各生成随机值写入 `.env`
-   （`APISIX_TS_KEY` / `APISIX_MCP_KEY` / `APISIX_SANDBOX_KEY` / `APISIX_TASK_KEY`，
    不与 `APISIX_CONSUMER_KEY` 相同）。
 3. **先网关后服务**：`docker compose up -d apisix`（render+reload，新旧 key 并存）
-   → 再滚动重启 app-ts / app-content-mcp / app-sandbox / app-task。
 4. **验证**：各服务正常路径 200；交叉调用负测——
    app-content-mcp 的 key 调 `pay_internal` 应 **403**（错误信息含 consumer 名）。
 5. **收尾（后续 PR）**：全部调用方稳定后，从各路由白名单移除 `internal` 并删除
@@ -372,11 +344,9 @@ app-ts 的其余 M2M 调用（app-user/app-cloud 直连、app-pay/quiz 经网关
 # 渲染 + YAML 解析（dummy key 仅本地验证，勿用于部署）
 APISIX_CONSUMER_KEY=test sh apisix/render-config.sh apisix/apisix.yaml.template /tmp/a.yaml
 python -c "import yaml;d=yaml.safe_load(open('/tmp/a.yaml'));print([c['username'] for c in d['consumers']])"
-# 期望包含 internal, internal_ts, internal_mcp, internal_sandbox, internal_task, pay_*
 docker compose config -q
 ```
 
 > ⚠️ 未配置独立 key 时四个新 consumer 与 internal **同 key**，APISIX key-auth
 > 可能按 consumer 加载顺序匹配；因此过渡期白名单同时保留 `internal`，并建议
 > 尽快按 16.4 配置独立 key 以消除同 key 歧义。
-

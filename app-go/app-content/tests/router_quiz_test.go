@@ -36,35 +36,6 @@ func TestQuizRouterProtectedEndpointsRequireXUid(t *testing.T) {
 	}
 }
 
-func TestQuizRouterInternalRejectsUIDMismatch(t *testing.T) {
-	e := newQuizEngine(t)
-	// The body uid disagrees with the gateway identity → 403 before any store
-	// access (works with a nil DB/Mongo, proving the check is in the handler).
-	body := strings.NewReader(`{"uid":2,"task_id":"t1","prompt":"p","question_count":3}`)
-	req := httptest.NewRequest(http.MethodPost, "/internal/quiz/tasks", body)
-	req.Header.Set("X-Uid", "1")
-	req.Header.Set("X-Internal-Key", "test-internal-key")
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	e.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403 (body %s)", w.Code, w.Body.String())
-	}
-}
-
-func TestQuizRouterRejectsOversizedBody(t *testing.T) {
-	e := newQuizEngine(t)
-	body := strings.NewReader(`{"uid":1,"questions":["` + strings.Repeat("a", 4<<20+1024) + `"]}`)
-	req := httptest.NewRequest(http.MethodPost, "/internal/quiz/tasks", body)
-	req.Header.Set("X-Uid", "1")
-	req.Header.Set("X-Internal-Key", "test-internal-key")
-	w := httptest.NewRecorder()
-	e.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest && w.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized body status = %d (want 400/413)", w.Code)
-	}
-}
-
 func TestQuizRouterUnknownRouteIsJSON(t *testing.T) {
 	e := newQuizEngine(t)
 	w := httptest.NewRecorder()

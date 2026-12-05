@@ -26,7 +26,7 @@
 | etcd | 无自动容量（quota 是磁盘上限不是内存）：生产 8GB quota、periodic 1h 压缩、metrics 2381 | — |
 | Milvus | 完整镜像默认配置副本 + MinIO TLS/etcd mTLS 覆盖（保留 Milvus 自身调参） | — |
 
-> 容器内存/CPU 上限示例（compose）：MySQL 4g/2.0、app-pay MySQL 2g/1.0、app-task MySQL 768m/1.0、
+> 容器内存/CPU 上限示例（compose）：MySQL 4g/2.0、app-pay MySQL 2g/1.0、
 > Redis 1g/1.0、MongoDB 1g/1.0、etcd 1g/1.0；K8s 用 `resources.limits`（mysql 1Gi 等）。
 > 调整上限后只需重启组件，脚本自动重新推导，**无需改配置文件**。
 
@@ -118,9 +118,7 @@ Pod 的 cgroup 上限来自 StatefulSet `resources.limits`，entrypoint 在启�
 
 ## 例外（保留 env / 镜像默认）
 
-- **Neo4j**：官方镜像 entrypoint 按 `NEO4J_*` env 生成/追加 `neo4j.conf`，挂只读配置与其
-  初始化逻辑冲突；Bolt TLS 是官方推荐 env 方式。
 - **MinIO**：无配置文件（见 `minio/README.md`）。
 - **deploy/archive/china 的 bitnami etcd**（已归档）：镜像只认 `ETCD_*` env。
 - **Higress**：配置持久化在 `data/higress` 数据目录（控制台管理）。
-- **deploy/docker、china、swarm、K8s 的 MongoDB/Milvus 数据层 TLS** 尚未同步（见 docs/tls.md §6）。
+- **deploy/docker、K8s 的 MongoDB/Milvus 数据层 TLS** 尚未同步（见 docs/tls.md §6）。

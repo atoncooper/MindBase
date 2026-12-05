@@ -20,9 +20,7 @@ import {
     Mail,
     MapPin,
     ShieldCheck,
-    Smartphone,
     Terminal,
-    Tv,
     UserRound,
     Zap,
 } from "lucide-react";
@@ -193,11 +191,9 @@ function SecurityCard({
     onRetry: () => void;
 }) {
     const emailOk = Boolean(profile.email && profile.email_verified);
-    const phoneOk = Boolean(profile.phone && profile.phone_verified);
     const passwordOk = Boolean(security?.has_password);
-    const bilibiliOk = Boolean(security?.bilibili.valid);
-    const done = [emailOk, phoneOk, passwordOk, bilibiliOk].filter(Boolean).length;
-    const percent = (done / 4) * 100;
+    const done = [emailOk, passwordOk].filter(Boolean).length;
+    const percent = (done / 2) * 100;
     const tone = percent >= 100 ? "success" : percent >= 50 ? "info" : "warning";
 
     return (
@@ -221,7 +217,7 @@ function SecurityCard({
                 <div className="flex items-center justify-between text-[12px]">
                     <span className="text-secondary">安全设置完成度</span>
                     <span className="font-medium text-foreground">
-                        {done}/4
+                        {done}/2
                     </span>
                 </div>
                 <ProgressBar value={percent} tone={tone} className="mt-2" />
@@ -267,30 +263,6 @@ function SecurityCard({
                     onClick={() => onNavigate("email")}
                 />
                 <SecurityRow
-                    icon={<Smartphone className="h-4 w-4" />}
-                    tint="bg-success/10 text-success"
-                    label="手机号"
-                    value={profile.phone || "未绑定"}
-                    chip={
-                        <StatusChip
-                            tone={
-                                profile.phone_verified
-                                    ? "success"
-                                    : profile.phone
-                                      ? "warning"
-                                      : "neutral"
-                            }
-                        >
-                            {profile.phone
-                                ? profile.phone_verified
-                                    ? "已验证"
-                                    : "未验证"
-                                : "未绑定"}
-                        </StatusChip>
-                    }
-                    onClick={() => onNavigate("phone")}
-                />
-                <SecurityRow
                     icon={<KeyRound className="h-4 w-4" />}
                     tint="bg-warning/10 text-warning"
                     label="密码"
@@ -302,38 +274,11 @@ function SecurityCard({
                     }
                     onClick={() => onNavigate("password")}
                 />
-                <SecurityRow
-                    icon={<Tv className="h-4 w-4" />}
-                    tint="bg-[#fce8e6] text-[#d93025]"
-                    label="B 站账号"
-                    value={security?.bilibili.nickname || "未绑定"}
-                    chip={
-                        <StatusChip
-                            tone={
-                                security?.bilibili.valid
-                                    ? "success"
-                                    : security?.bilibili.bound
-                                      ? "warning"
-                                      : "neutral"
-                            }
-                        >
-                            {security
-                                ? security.bilibili.valid
-                                    ? "可用"
-                                    : security.bilibili.bound
-                                      ? "已失效"
-                                      : "未绑定"
-                                : "同步中"}
-                        </StatusChip>
-                    }
-                    onClick={() => onNavigate("bilibili")}
-                />
             </div>
 
             <div className="mt-auto px-4 pb-4 pt-4">
                 <div className="rounded-lg bg-[#f8f9fa] px-3 py-2.5 text-[11px] leading-relaxed text-secondary">
-                    提示：绑定并验证邮箱或手机号后，修改密码会触发二次验证；B
-                    站授权失效时收藏夹同步会暂停。
+                    提示：绑定并验证邮箱后，修改密码会触发邮箱二次验证。
                 </div>
             </div>
         </AccountCard>
@@ -662,12 +607,6 @@ function QuickActions({ onNavigate }: { onNavigate: (key: SectionKey) => void })
                     title="修改密码"
                     description="账号登录与安全"
                     onClick={() => onNavigate("password")}
-                />
-                <QuickAction
-                    icon={<Tv className="h-4 w-4" />}
-                    title="B 站授权"
-                    description="同步收藏夹内容"
-                    onClick={() => onNavigate("bilibili")}
                 />
                 <QuickAction
                     icon={<Terminal className="h-4 w-4" />}

@@ -3,7 +3,7 @@
 /**
  * SettingsView - 设置页.
  *
- * 用户无需（也不再支持）自行配置 API Key：对话 / 向量化 / 语音识别等全部
+ * 用户无需（也不再支持）自行配置 API Key：对话 / 检索 / 出题等全部
  * AI 能力由平台经 AI 网关统一提供，权益随会员档位。本页只做能力说明与
  * 会员引导（开通 / 管理入口在 /membership）。
  */
@@ -63,7 +63,7 @@ export function SettingsView() {
                     </h2>
                 </div>
                 <p className="mt-2 text-[13px] leading-relaxed text-secondary">
-                    智能问答、知识库向量化、语音识别、出题与批改等模型调用全部由平台统一调度，
+                    智能问答、云盘与笔记检索、出题与批改等模型调用全部由平台统一调度，
                     无需配置任何密钥。对话与检索所用的模型额度随会员档位提升。
                 </p>
             </section>

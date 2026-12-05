@@ -13,20 +13,19 @@
 # __PAY_OPS_KEY__ / TLS PEM placeholders are substituted at render time; the
 # generated seed stays inside the container and is gitignored.
 #
-# Upstreams use compose service names (app-ts:8000 / app-task:8001 ...) on
+# Upstreams use compose service names (app-ts:8000 / app-user:8006 ...) on
 # mind-base-net. All deployment stacks mount this same seed + config.yaml.
 #
 # Auth model:
-#   - User endpoints (/task-quiz/chat, /task-quiz/register, /tasks, /tasks/*,
-#     /v1/*): forward-auth -> app-user /internal/auth/verify (validates
-#     session_token, injects X-Uid). Downstream services/app-task read uid from
+#   - User endpoints (/auth/*, /chat/*, /notes/*, /quiz/*, /cloud/*, /pay/*,
+#     /academic/*, /skills/* ...): forward-auth -> app-user /internal/auth/verify
+#     (validates session_token, injects X-Uid). Downstream services read uid from
 #     the X-Uid header and never re-validate the session.
-#   - User pay endpoints (/pay/*): forward-auth -> X-Uid -> app-pay (same model).
 #   - app-pay service-to-service (/internal/pay/*): key-auth. M2 channel callbacks
 #     (/pay/callback/*) carry gateway-channel signature instead of user auth.
-#   - Service-to-service (/internal/quiz/generate-llm, /tasks/register):
-#       key-auth (consumer "internal"). app-ts calls /tasks/register with apikey;
-#       uid passed in request body (the AI side already knows it).
+#   - Service-to-service (/internal/{note,board,quiz}/**, /internal/settings/*,
+#     /internal/sandbox/*): key-auth consumers (internal / internal_mcp /
+#     internal_sandbox); uid is passed explicitly by the authenticated AI side.
 #
 # Secrets are injected at render time by render-config.sh (__APISIX_* placeholders);
 # runtime config lives in etcd and is managed through the Admin API / Dashboard.
@@ -41,8 +40,7 @@
 #     is marked unhealthy so APISIX returns 503 fast instead of hanging.
 #
 # Route matching: higher priority wins; ties broken by path length (longer first).
-#   - /tasks/register (100) beats /tasks/* (10) so app-ts->app-task uses key-auth.
-#   - /tasks/*/detail and /tasks/*/answer (100) beat /tasks/* (10) -> app-content.
+#   - /quiz/* AI 端点（quiz_ai*: 100/110）压过 quiz_user(50)，出题/批改走 app-ts。
 #   - no catch-all: every API prefix must be listed explicitly (unknown URI = 404).
 
 # ============================================================
@@ -88,7 +86,7 @@ global_rules:
 # ============================================================
 upstreams:
   # app-user（auth 监听口 8006）—— 身份认证服务（Go + Gin；接管 users /
-  # user_tokens / user_oauth 等 auth 表的 schema 所有权，共享主 bilirag MySQL；
+  # user_tokens / user_oauth 等 auth 表的 schema 所有权，共享主 MySQL（mind_base）；
   # APISIX forward-auth 指向 /internal/auth/verify，/auth/* 用户端点也由它提供）
   - id: upstream-app-user-auth
     name: app-user
@@ -358,101 +356,6 @@ upstreams:
           http_failures: 3
           http_statuses: [404, 500, 502, 503, 504]
 
-  # app-user（统一 8006 监听口；bili 路由）—— B 站数据获取面（Go；收藏夹/ASR/知识库
-  # build 编排；bili 域表 schema 归 app-user）
-  - id: upstream-app-user-bili
-    name: app-user
-    type: roundrobin
-    scheme: https
-    pass_host: pass
-    retries: 2
-    timeout:
-      connect: 5
-      send: 5
-      read: 30
-    keepalive_pool:
-      size: 10
-      idle_timeout: 60
-      requests: 100
-    nodes:
-      "app-user:8006": 1
-    checks:
-      active:
-        type: https
-        http_path: /health
-        https_verify_certificate: false
-        timeout: 1
-        interval: 5
-        healthy:
-          interval: 5
-          successes: 2
-          http_statuses: [200]
-        unhealthy:
-          interval: 5
-          http_failures: 3
-          http_statuses: [404, 500, 502, 503, 504]
-      passive:
-        type: https
-        healthy:
-          http_statuses: [200]
-          successes: 2
-        unhealthy:
-          http_statuses: [500, 502, 503, 504]
-          http_failures: 3
-
-  # app-task Go executor - /tasks/* user endpoints + /tasks/register
-  # 服务端 HTTPS-only（app-task 自动生成自签证书，见其 [TLS] 启动日志）——
-  # scheme 必须 https，否则任务列表/注册全量 400（Client sent an HTTP request
-  # to an HTTPS server）。自签名 → 不校验上游证书（同 app-pay 姿态）。
-  - id: upstream-app-task
-    name: app-task
-    type: roundrobin
-    scheme: https
-    pass_host: pass
-    retries: 2
-    timeout:
-      connect: 5
-      send: 5
-      read: 30
-    keepalive_pool:
-      size: 10
-      idle_timeout: 60
-      requests: 100
-    nodes:
-      "app-task:8001": 1
-    checks:
-      active:
-        type: https
-        http_path: /health
-        https_verify_certificate: false
-        timeout: 1
-        interval: 5
-        healthy:
-          interval: 5
-          successes: 2
-          http_statuses: [200]
-        unhealthy:
-          interval: 5
-          http_failures: 3
-          http_statuses: [404, 500, 502, 503, 504]
-      passive:
-        type: https
-        healthy:
-          http_statuses: [200]
-          successes: 2
-        unhealthy:
-          http_statuses: [500, 502, 503, 504]
-          http_failures: 3
-
-  # app-pay Spring Boot payment/membership service - /pay/* + /internal/pay/*
-  # 服务端 HTTPS-only（自签名开发证书，app-pay/scripts/gen-dev-cert.* 生成）。
-  # APISIX 3.19+ 已支持普通 https upstream 的 tls.verify + tls.ca_certs；
-  # 当前没有给 APISIX 挂内部 CA，因此保持"只加密、不校验身份"（行为与 3.11 一致）。
-   # TODO(security): 挂载内部 CA 后：
-   #   - 给 https upstream 加 tls: {verify: true, ca_certs: [...]}（或走全局
-   #     ssl_trusted_certificate），再逐条验证健康检查；
-   #   - 同步收紧健康检查 https_verify_certificate: true。
-  # 健康检查同步走 https（https_verify_certificate=false 对应自签名）。
   - id: upstream-app-pay
     name: app-pay
     type: roundrobin
@@ -627,180 +530,10 @@ plugin_configs:
         key_type: var
         key: remote_addr
 
-  # Same as pc_internal_keyauth, plus proxy-rewrite: app-task (independent repo)
-  # re-validates the shared key on its service surface via X-API-Key/apikey, so
-  # the gateway re-injects it as X-API-Key after key-auth consumed the client's.
-  - id: pc_internal_keyauth_task
-    plugins:
-      request-id:
-        include_in_response: true
-        header_name: X-Request-Id
-      key-auth:
-        hide_credentials: true
-      proxy-rewrite:
-        headers:
-          set:
-            X-API-Key: "__APISIX_CONSUMER_KEY__"
-      consumer-restriction:
-        type: consumer_name
-        whitelist:
-          - internal
-      limit-req:
-        rate: 20
-        burst: 10
-        rejected_code: 429
-        key_type: var
-        key: remote_addr
-      limit-conn:
-        conn: 20
-        burst: 10
-        default_conn_delay: 0.1
-        rejected_code: 503
-        key_type: var
-        key: remote_addr
-
 # ============================================================
 # Routes
 # ============================================================
 routes:
-  # User <-> main app task-quiz agent chat (SSE; forward-auth verifies session_token)
-  - id: task_quiz_chat
-    uri: /task-quiz/chat
-    methods: [POST]
-    priority: 50
-    labels:
-      domain: user
-    upstream_id: upstream-app-ts
-    timeout:
-      connect: 5
-      send: 30
-      read: 3600
-    plugins:
-      proxy-rewrite:
-        headers:
-          remove: [X-Uid, X-Roles]
-      forward-auth:
-        uri: "https://app-user:8006/internal/auth/verify"
-        request_headers: [Authorization]
-        upstream_headers: [X-Uid, X-Roles]
-        timeout: 5000
-        status_code: 401
-      limit-conn:
-        conn: 100
-        burst: 50
-        default_conn_delay: 0.1
-        rejected_code: 503
-        key_type: var
-        key: remote_addr
-
-  # User -> main app task-quiz register form (forward-auth verifies session_token)
-  - id: task_quiz_register
-    uri: /task-quiz/register
-    methods: [POST]
-    priority: 50
-    labels:
-      domain: user
-    upstream_id: upstream-app-ts
-    plugins:
-      proxy-rewrite:
-        headers:
-          remove: [X-Uid, X-Roles]
-      forward-auth:
-        uri: "https://app-user:8006/internal/auth/verify"
-        request_headers: [Authorization]
-        upstream_headers: [X-Uid, X-Roles]
-        timeout: 5000
-        status_code: 401
-
-  # app-task -> main app generate quiz (async, service-to-service, key-auth).
-  # priority 110 > quiz_internal (/internal/quiz/* → app-content quiz 面, 100) so the
-  # more specific generate-llm URI is not shadowed by the app-content wildcard.
-  - id: internal_quiz_generate
-    uri: /internal/quiz/generate-llm
-    methods: [POST]
-    priority: 110
-    labels:
-      domain: internal
-    upstream_id: upstream-app-ts
-    plugin_config_id: pc_internal_keyauth
-    plugins:
-      consumer-restriction:
-        type: consumer_name
-        whitelist:
-          - internal
-          - internal_task
-
-  # app-task -> main app poll quiz generation status (async A+B).
-  # priority 110 > quiz_internal (100) — same shadow guard as generate-llm.
-  - id: internal_quiz_status
-    uri: /internal/quiz/status/*
-    methods: [GET]
-    priority: 110
-    labels:
-      domain: internal
-    upstream_id: upstream-app-ts
-    plugin_config_id: pc_internal_keyauth
-    plugins:
-      consumer-restriction:
-        type: consumer_name
-        whitelist:
-          - internal
-          - internal_task
-
-  # app-ts -> app-task register (service-to-service, key-auth; uid in body)
-  # priority 100 so /tasks/register is NOT shadowed by /tasks/* (forward-auth)
-  # Lua scripts: upload/list/logs (service-to-service, key-auth). Script
-  # uploads change executable code, so this MUST stay key-protected.
-  - id: scripts_upload
-    uri: /scripts*
-    methods: [POST, GET]
-    priority: 60
-    labels:
-      domain: user
-    upstream_id: upstream-app-task
-    timeout:
-      connect: 5
-      send: 60
-      read: 120
-    plugin_config_id: pc_internal_keyauth_task
-
-  # main app -> app-task async callback + mail delivery (service-to-service,
-  # key-auth): executors report task completion and request email delivery.
-  - id: internal_task_complete
-    uri: /internal/task/*/complete
-    methods: [POST]
-    priority: 50
-    labels:
-      domain: internal
-    upstream_id: upstream-app-task
-    plugin_config_id: pc_internal_keyauth_task
-    plugins:
-      consumer-restriction:
-        type: consumer_name
-        whitelist:
-          - internal
-          - internal_ts
-
-  - id: internal_email_send
-    uri: /internal/email/send
-    methods: [POST]
-    priority: 50
-    labels:
-      domain: internal
-    upstream_id: upstream-app-task
-    plugin_config_id: pc_internal_keyauth_task
-    plugins:
-      consumer-restriction:
-        type: consumer_name
-        whitelist:
-          - internal
-          - internal_ts
-
-  # app-ts -> app-sandbox 控制层（M2M，key-auth；仅放行 /v1 执行面，管理面不经网关）。
-  # 只允许服务端调用；app-ts 侧仅在 sandbox.enabled=true 时使用。
-  # 沙箱控制面（app-sandbox）自己校验 X-API-Key；调用方 app-ts 同时带
-  # apikey（给 APISIX）与 X-API-Key（给 app-sandbox），因此这里可以安全开启
-  # hide_credentials（只吞 apikey，不影响 X-API-Key）。
   - id: sandbox_internal
     uri: /internal/sandbox/v1/*
     methods: [GET, POST, DELETE]
@@ -835,107 +568,6 @@ routes:
         key_type: var
         key: remote_addr
 
-  # User -> app-content（quiz 面）scheduled-quiz business detail (forward-auth, X-Uid injected).
-  # 业务行 quiz_task/quiz_task_answer + Mongo task_quiz_questions 归 app-content（quiz 面）；
-  # app-task 只提供调度视图（/tasks、/tasks/{id}）。
-  - id: tasks_detail
-    uri: /tasks/*/detail
-    methods: [GET]
-    priority: 100
-    labels:
-      domain: user
-    upstream_id: upstream-app-content-quiz
-    plugins:
-      proxy-rewrite:
-        headers:
-          remove: [X-Uid, X-Roles]
-      forward-auth:
-        uri: "https://app-user:8006/internal/auth/verify"
-        request_headers: [Authorization]
-        upstream_headers: [X-Uid, X-Roles]
-        timeout: 5000
-        status_code: 401
-
-  - id: tasks_register
-    uri: /tasks/register
-    methods: [POST]
-    priority: 100
-    labels:
-      domain: user
-    upstream_id: upstream-app-task
-    plugin_config_id: pc_internal_keyauth_task
-    plugins:
-      consumer-restriction:
-        type: consumer_name
-        whitelist:
-          - internal
-          - internal_ts
-
-  # User -> app-task task list (forward-auth, X-Uid injected)
-  - id: tasks_list
-    uri: /tasks
-    methods: [GET]
-    priority: 90
-    labels:
-      domain: user
-    upstream_id: upstream-app-task
-    plugins:
-      proxy-rewrite:
-        headers:
-          remove: [X-Uid, X-Roles]
-          set:
-            X-API-Key: "__APISIX_CONSUMER_KEY__"
-      forward-auth:
-        uri: "https://app-user:8006/internal/auth/verify"
-        request_headers: [Authorization]
-        upstream_headers: [X-Uid, X-Roles]
-        timeout: 5000
-        status_code: 401
-
-  # User -> app-task task detail / delete (forward-auth, X-Uid injected)
-  - id: tasks_wildcard
-    uri: /tasks/*
-    methods: [GET, POST, DELETE]
-    priority: 10
-    labels:
-      domain: user
-    upstream_id: upstream-app-task
-    plugins:
-      proxy-rewrite:
-        headers:
-          remove: [X-Uid, X-Roles]
-          set:
-            X-API-Key: "__APISIX_CONSUMER_KEY__"
-      forward-auth:
-        uri: "https://app-user:8006/internal/auth/verify"
-        request_headers: [Authorization]
-        upstream_headers: [X-Uid, X-Roles]
-        timeout: 5000
-        status_code: 401
-
-  # User -> app-content（quiz 面）submit answer (forward-auth, X-Uid injected).
-  # 判题/入库/状态流转是 quiz 域业务逻辑，归 app-content（quiz 面）（app-task 只做调度+通知）。
-  # priority 100 so /tasks/{id}/answer is NOT shadowed by /tasks/* (app-task).
-  - id: tasks_answer
-    uri: /tasks/*/answer
-    methods: [POST]
-    priority: 100
-    labels:
-      domain: user
-    upstream_id: upstream-app-content-quiz
-    plugins:
-      proxy-rewrite:
-        headers:
-          remove: [X-Uid, X-Roles]
-      forward-auth:
-        uri: "https://app-user:8006/internal/auth/verify"
-        request_headers: [Authorization]
-        upstream_headers: [X-Uid, X-Roles]
-        timeout: 5000
-        status_code: 401
-
-  # User -> app-pay products/orders/membership (forward-auth, X-Uid injected).
-  # /pay/callback/* is served by pay_callback below (priority 60, no forward-auth).
   - id: pay_user
     uris: [/pay, /pay/*]
     methods: [GET, POST]
@@ -1087,7 +719,6 @@ routes:
         type: consumer_name
         whitelist:
           - internal
-          - internal_task
           - pay_readonly
           - pay_ops
 
@@ -1133,7 +764,7 @@ routes:
   # and future internal services) call /internal/board/* with the shared apikey
   # plus the acting user's X-Uid; proxy-rewrite strips the /internal prefix so
   # app-content serves its normal /board/* handlers. Caller-supplied X-Uid is trusted for
-  # key-auth holders by design (same trust model as app-task's uid-in-body).
+  # key-auth holders by design (the authenticated caller supplies the acting uid).
   # priority 100 so /internal/board/* never falls into board_user.
   # limit-req: per-caller (remote_addr) 20 rps + burst 10 — the gateway-side
   # backstop so no key-auth holder can stampede app-content (standalone mode
@@ -1282,7 +913,7 @@ routes:
 
   # /chat AI 面（显式枚举；priority 60）：
   # ask/stream（SSE）+ sessions/history REST + board AI 补全 → app-ts。
-  # /chat/search 另落 vec_knowledge_ts；未列举的 /chat/* URI 一律 404。
+  # /chat/search 另落 chat_search_ts；未列举的 /chat/* URI 一律 404。
   # 公共健康检查（edge -> APISIX -> app-ts）。仅 GET /health，无 forward-auth：
   # 外部 LB/监控探活用；返回内容只有 status/版本，不含用户数据。
   - id: system_ts
@@ -1373,33 +1004,6 @@ routes:
         key_type: var
         key: remote_addr
 
-  # /knowledge/kg/* -> app-ts（KG AI 编排：抽取/实体链接/子图；存储在 app-go/app-kg
-  # 经 gRPC；前端 kgApi 契约不变）。
-  - id: kg_ts
-    uris: [/knowledge/kg, /knowledge/kg/*]
-    priority: 50
-    labels:
-      domain: user
-    upstream_id: upstream-app-ts
-    plugins:
-      request-id:
-        include_in_response: true
-        header_name: X-Request-Id
-      proxy-rewrite:
-        headers:
-          remove: [X-Uid, X-Roles]
-      forward-auth:
-        uri: "https://app-user:8006/internal/auth/verify"
-        request_headers: [Authorization]
-        upstream_headers: [X-Uid, X-Roles]
-        timeout: 5000
-        status_code: 401
-
-
-  # /quiz/* -> app-content（quiz 存储面；quiz 表与题目文档归它所有）。
-  # 宽验证 forward-auth：无凭证放行，公开分享页 /quiz/shared/{token} 免登录
-  # 可达，受保护端点对缺失 X-Uid 自行 401。AI 出题/批改端点由 app-ts 更高
-  # priority 的 quiz_ai* 路由承接。
   - id: quiz_user
     uris: [/quiz, /quiz/*]
     priority: 50
@@ -1444,33 +1048,10 @@ routes:
         timeout: 5000
         status_code: 401
 
-  # /quiz/generate-from-summary -> app-ts（AI 编排；summary → 分块 → LLM 出题 →
-  # app-content（quiz 面）internal 落库）。priority 110 > quiz_ai (100)。
-  - id: quiz_ai_summary
-    uri: /quiz/generate-from-summary
-    methods: [POST]
-    priority: 110
-    labels:
-      domain: user
-    upstream_id: upstream-app-ts
-    plugins:
-      request-id:
-        include_in_response: true
-        header_name: X-Request-Id
-      proxy-rewrite:
-        headers:
-          remove: [X-Uid, X-Roles]
-      forward-auth:
-        uri: "https://app-user:8006/internal/auth/verify"
-        request_headers: [Authorization]
-        upstream_headers: [X-Uid, X-Roles]
-        timeout: 5000
-        status_code: 401
-
-  # /quiz/generate -> app-ts（folder/pages 来源的 AI 出题；priority 110）。
-  # /quiz/resume -> app-ts（partial 卷断点续跑）。
+  # /quiz/generate-ai（图片/AI 出题，priority 110）与 /quiz/resume（partial 卷断点续跑）
+  # -> app-ts。收藏夹/摘要出题（/quiz/generate、/quiz/generate-from-summary）已随 B 站域移除。
   - id: quiz_ai_generate
-    uris: [/quiz/generate, /quiz/generate-ai, /quiz/resume]
+    uris: [/quiz/generate-ai, /quiz/resume]
     methods: [POST]
     priority: 110
     labels:
@@ -1546,37 +1127,9 @@ routes:
         timeout: 5000
         status_code: 401
 
-  # /favorites/* /asr/* /knowledge(build|folders) -> app-user（bili 面，单监听 8006）。
-  # 宽验证 forward-auth：无凭证放行，受保护端点自行校验 X-Uid。
-  # uri 列表是显式的：/knowledge/stats、/knowledge/video/*、/vec/* 等 AI 域端点
-  # 归 vec_knowledge_ts -> app-ts，与 bili_user 不相交。
-  - id: bili_user
-    uris: [/favorites, /favorites/*, /asr, /asr/*, /knowledge/build, /knowledge/build/*, /knowledge/folders/sync]
-    priority: 50
-    labels:
-      domain: user
-    upstream_id: upstream-app-user-bili
-    plugins:
-      request-id:
-        include_in_response: true
-        header_name: X-Request-Id
-      proxy-rewrite:
-        headers:
-          remove: [X-Uid, X-Roles]
-      forward-auth:
-        uri: "https://app-user:8006/internal/auth/verify"
-        request_headers: [Authorization]
-        upstream_headers: [X-Uid, X-Roles]
-        timeout: 5000
-        status_code: 401
-
-
-  # /vec/page/* + /knowledge(stats|folders/status|pages/vectorized|clear|video/*)
-  # + /chat/search -> app-ts（视频分P向量化管线 + 知识库管理面）。向量真账本 =
-  # app-ts Mongo vec_pages/vec_tasks；收藏夹 scope 经 app-user（bili 面）internal
-  # 只读端点。/knowledge/build* 与 /knowledge/folders/sync 归 app-user，不相交。
-  - id: vec_knowledge_ts
-    uris: [/vec, /vec/*, /knowledge/stats, /knowledge/folders/status, /knowledge/pages/vectorized, /knowledge/clear, /knowledge/video, /knowledge/video/*, /chat/search, /blindspot, /blindspot/*, /skills, /skills/*]
+  # /chat/search -> app-ts（云盘/会话文档检索；视频 scope 已随 B 站域移除）
+  - id: chat_search_ts
+    uri: /chat/search
     priority: 55
     labels:
       domain: user
@@ -1595,8 +1148,27 @@ routes:
         timeout: 5000
         status_code: 401
 
-  # /academic/* -> app-ts（网页端科研工作台 REST，plan/1.0.17 Phase 2；uid 由
-  # forward-auth 注入 X-Uid，数据在 app-ts 自有库 mind_base_ts.academic_*）。
+  # /skills/* -> app-ts（技能库；独立 forward-auth 路由）
+  - id: skills_ts
+    uris: [/skills, /skills/*]
+    priority: 55
+    labels:
+      domain: user
+    upstream_id: upstream-app-ts
+    plugins:
+      request-id:
+        include_in_response: true
+        header_name: X-Request-Id
+      proxy-rewrite:
+        headers:
+          remove: [X-Uid, X-Roles]
+      forward-auth:
+        uri: "https://app-user:8006/internal/auth/verify"
+        request_headers: [Authorization]
+        upstream_headers: [X-Uid, X-Roles]
+        timeout: 5000
+        status_code: 401
+
   - id: academic_ts
     uris: [/academic, /academic/*]
     priority: 55
@@ -1827,17 +1399,6 @@ consumers:
   # Wave2 per-service M2M identities (additive; consumer "internal" stays for
   # backward compatibility). Each key falls back to APISIX_CONSUMER_KEY at render
   # time when its env var is unset, so an existing .env keeps working unchanged.
-  - username: internal_ts
-    # app-ts -> app-task control routes (/tasks/register, /internal/task|email)
-    plugins:
-      key-auth:
-        key: __APISIX_TS_KEY__
-      limit-count:
-        count: 12000
-        time_window: 60
-        rejected_code: 429
-        key_type: var
-        key: consumer_name
   - username: internal_mcp
     # app-content-mcp -> app-content /internal/{note,board,quiz}/*
     plugins:
@@ -1854,17 +1415,6 @@ consumers:
     plugins:
       key-auth:
         key: __APISIX_SANDBOX_KEY__
-      limit-count:
-        count: 12000
-        time_window: 60
-        rejected_code: 429
-        key_type: var
-        key: consumer_name
-  - username: internal_task
-    # app-task executor -> app-ts quiz generation + app-pay timeout callback
-    plugins:
-      key-auth:
-        key: __APISIX_TASK_KEY__
       limit-count:
         count: 12000
         time_window: 60

@@ -24,8 +24,6 @@ var ownedTables = []string{
 	"quiz_submissions",
 	"quiz_answers",
 	"quiz_questions",
-	"quiz_task",
-	"quiz_task_answer",
 }
 
 // Migrate creates the quiz schema if (and only if) it does not exist yet.
@@ -136,41 +134,7 @@ func schemaDDL() []string {
 			constraint uq_quiz_questions_question_uuid unique (question_uuid),
 			index ix_quiz_questions_quiz_uuid (quiz_uuid)
 		)`,
-		// Scheduled-quiz business rows (app/models.py QuizTask / QuizTaskAnswer),
-		// ownership moved from the Python backend. The users(uid) FK declared by
-		// the Python model is intentionally omitted: the users table belongs to
-		// app-user and may not exist yet at app-quiz boot (a fresh-create FK
-		// would abort Migrate). CREATE IF NOT EXISTS is a no-op on live databases.
-		`create table if not exists quiz_task (
-			id                 int auto_increment primary key,
-			task_id            varchar(64)  not null,
-			uid                bigint       not null,
-			prompt             varchar(500) not null,
-			difficulty         varchar(20)  not null default 'medium',
-			question_count     int          not null default 1,
-			user_email         varchar(255) not null,
-			cc_emails          json         null,
-			incomplete_message text         null,
-			deadline           datetime     null,
-			status             varchar(20)  not null default 'generating',
-			overdue_emailed    tinyint(1)   not null default 0,
-			created_at         datetime     null,
-			updated_at         datetime     null,
-			constraint uq_quiz_task_task_id unique (task_id),
-			index ix_quiz_task_uid (uid),
-			index ix_quiz_task_status_deadline (status, deadline)
-		)`,
-		`create table if not exists quiz_task_answer (
-			id             int auto_increment primary key,
-			task_id        varchar(64) not null,
-			uid            bigint      not null,
-			question_index int         not null default 0,
-			answer         text        not null,
-			is_correct     tinyint(1)  not null,
-			submitted_at   datetime    null,
-			index ix_quiz_task_answer_task_id (task_id),
-			index ix_quiz_task_answer_uid (uid)
-		)`,
+		
 	}
 }
 

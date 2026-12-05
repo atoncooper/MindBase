@@ -4,28 +4,6 @@
 import { request, getAuthHeaders, API_BASE_URL } from "./client";
 import { API_PREFIX } from "./prefix";
 
-export interface QuizGenerateParams {
-    folder_ids?: number[];
-    pages?: Array<{ bvid: string; cid: number; page_index: number; page_title?: string }>;
-    question_count?: number;
-    difficulty?: string;
-    title?: string;
-    /** 试卷风格（影响题型用语/设问习惯/评分口径） */
-    style?: string;
-    /** 已安装技能 ID（SKILL.md 全文注入出题提示词） */
-    skill_ids?: string[];
-    /** 用户自定义出题提示词 */
-    instructions?: string;
-}
-
-export interface QuizGenerateResponse {
-    quiz_uuid: string;
-    question_count: number;
-    estimated_cost_tokens: number;
-    /** 语义配卷摘要（auto 模式：题量/结构由 AI 依主题决定） */
-    spec?: { total: number; reason?: string };
-}
-
 export interface QuizQuestion {
     question_uuid: string;
     question_type: string;
@@ -65,7 +43,6 @@ export interface QuizSetData {
     total_score: number;
     passing_score: number;
     source_type?: string;
-    source_pages?: Array<{ bvid: string; cid: number; page_index: number; page_title?: string }>;
     created_at: string;
     /** 生成管线执行步骤（仅 generating 期由后端返回；终态为空） */
     generation_progress?: QuizGenerationProgress | null;
@@ -230,24 +207,7 @@ function normalizeQuizQuestions<T extends { options?: unknown; keywords?: unknow
 }
 
 export const quizApi = {
-    generate: (params: Omit<QuizGenerateParams, "session_id">) => {
-        const sp = new URLSearchParams();
-        if (params.folder_ids?.length) sp.set("folder_ids", params.folder_ids.join(","));
-        if (params.question_count) sp.set("question_count", String(params.question_count));
-        if (params.difficulty) sp.set("difficulty", params.difficulty);
-        if (params.title) sp.set("title", params.title);
-        if (params.style && params.style !== "standard") sp.set("style", params.style);
-        if (params.skill_ids?.length) sp.set("skill_ids", params.skill_ids.join(","));
-        if (params.instructions?.trim()) sp.set("instructions", params.instructions.trim());
-        const body = params.pages?.length ? JSON.stringify(params.pages) : undefined;
-        return request<QuizGenerateResponse>(`/quiz/generate?${sp.toString()}`, {
-            method: "POST",
-            headers: { ...getAuthHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) },
-            ...(body ? { body } : {}),
-        });
-    },
-
-    // AI 出题(不依赖知识库):free = 围绕主题自由出题;wrong_answers = 读取错题
+    // AI 出题:free = 围绕主题自由出题;wrong_answers = 读取错题
     // 本,针对薄弱点出由易到难的变式新题。
     generateAI: (params: {
         mode: "free" | "wrong_answers";
@@ -292,19 +252,6 @@ export const quizApi = {
             questions: normalizeQuizQuestions(q.questions ?? []),
         })),
 
-    // 基于聊天会话总结出题（非定时）：复用持久化总结，无总结时后端自动生成
-    generateFromSummary: (params: {
-        chat_session_id: string;
-        question_count: number;
-        difficulty: string;
-        title?: string;
-    }) =>
-        request<{ quiz_uuid: string; status: string }>("/quiz/generate-from-summary", {
-            method: "POST",
-            headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
-            body: JSON.stringify(params),
-        }),
-
     submit: (params: {
         quiz_uuid: string;
         answers: QuizAnswerItem[];
@@ -334,16 +281,12 @@ export const quizApi = {
             headers: getAuthHeaders(),
         }),
 
-    getWrongAnswers: (folderIds?: number[]) =>
-        request<WrongAnswerResponse>(
-            `/quiz/wrong-answers${folderIds?.length ? `?folder_ids=${folderIds.join(",")}` : ""}`,
-            { headers: getAuthHeaders() }
-        ),
+    getWrongAnswers: () =>
+        request<WrongAnswerResponse>("/quiz/wrong-answers", { headers: getAuthHeaders() }),
 
-    exportData: async (format: "jsonl" | "csv" | "sft" = "jsonl", folderIds?: number[]) => {
+    exportData: async (format: "jsonl" | "csv" | "sft" = "jsonl") => {
         const sp = new URLSearchParams();
         sp.set("format", format);
-        if (folderIds?.length) sp.set("folder_ids", folderIds.join(","));
         const res = await fetch(`${API_BASE_URL}/quiz/export?${sp.toString()}`, {
             headers: getAuthHeaders(),
         });

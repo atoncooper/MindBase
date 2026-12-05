@@ -89,23 +89,6 @@ type SubmissionRequest struct {
 	Answers            []SubmissionAnswer `json:"answers" binding:"dive"`
 }
 
-// CreateTaskRowRequest is the scheduled-quiz task row body.
-type CreateTaskRowRequest struct {
-	UID               FlexInt64 `json:"uid"`
-	TaskID            string    `json:"task_id" binding:"required"`
-	Prompt            string    `json:"prompt"`
-	Difficulty        string    `json:"difficulty"`
-	QuestionCount     int       `json:"question_count" binding:"gte=0"`
-	UserEmail         string    `json:"user_email"`
-	CCEmails          []string  `json:"cc_emails"`
-	IncompleteMessage *string   `json:"incomplete_message"`
-}
-
-// MarkGeneratedRequest arms the answer deadline after generation.
-type MarkGeneratedRequest struct {
-	DeadlineSeconds int `json:"deadline_seconds" binding:"gte=0"`
-}
-
 // AgentQuizSetRequest supersets the simple agent payload and the rich draft.
 type AgentQuizSetRequest struct {
 	UID              FlexInt64        `json:"uid"`

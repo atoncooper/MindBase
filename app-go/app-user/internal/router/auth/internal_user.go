@@ -1,6 +1,6 @@
 // Internal M2M user lookup for the AI stack (app-ts): GET /internal/auth/user/{uid}
-// returns the profile fields the task-quiz flow needs (email for quiz delivery).
-// Guard = shared apikey (APISIX consumer key), mirroring app-user's /internal/bili
+// returns the profile fields AI services need (email for notifications/digests).
+// Guard = shared apikey (APISIX consumer key), matching the other internal faces
 // convention. Never exposed through nginx.
 package router
 
@@ -17,7 +17,7 @@ import (
 func registerInternalUser(e *gin.Engine, d Deps) {
 	g := e.Group("/internal/auth", middleware.APIKey(d.Cfg.Internal.APIKey))
 
-	// GET /internal/auth/user/{uid} — email/status lookup (task-quiz delivery).
+	// GET /internal/auth/user/{uid} — email/status lookup for AI services.
 	g.GET("/user/:uid", func(c *gin.Context) {
 		uid, err := strconv.ParseInt(c.Param("uid"), 10, 64)
 		if err != nil || uid <= 0 {

@@ -1,10 +1,10 @@
 // Package config loads app-user configuration from embedded default.yaml +
 // APPAUTH__-prefixed env overrides + project-root .env.
 //
-// Secret-bearing settings (encryption key, Resend key, SMS/WeChat keys,
+// Secret-bearing settings (encryption key, Resend key,
 // Redis URL) are shared with the Python backend and are therefore read from
 // the SAME env var names the backend uses (SECURITY__API_KEY_ENCRYPTION_KEY,
-// EMAIL__API_KEY, SMS__*, WECHAT__*, REDIS__URL), so one .env serves both
+// EMAIL__API_KEY, REDIS__URL), so one .env serves the process.
 // services. APPAUTH__-prefixed overrides always win.
 package config
 
@@ -27,8 +27,6 @@ type AuthConfig struct {
 	Auth         AuthTokenConfig    `yaml:"auth"`
 	Security     SecurityConfig     `yaml:"security"`
 	Email        EmailConfig        `yaml:"email"`
-	SMS          SMSConfig          `yaml:"sms"`
-	WeChat       WeChatConfig       `yaml:"wechat"`
 	Google       GoogleConfig       `yaml:"google"`
 	WorkerID     int                `yaml:"worker_id"`
 	SecurityCORS SecurityCORSConfig `yaml:"security_cors"`
@@ -140,9 +138,6 @@ func defaultRateLimits() map[string]RateLimitRule {
 		"register_send_ip":  {Max: 5, Window: 3600},
 		"register_send_tgt": {Max: 3, Window: 3600},
 		"register_ip":       {Max: 10, Window: 3600},
-		"phone_send_ip":     {Max: 10, Window: 60},
-		"phone_send_tgt":    {Max: 5, Window: 600},
-		"phone_login_ip":    {Max: 10, Window: 300},
 		"email_send_ip":     {Max: 10, Window: 60},
 		"email_send_uid":    {Max: 5, Window: 600},
 		"email_verify_ip":   {Max: 20, Window: 60},
@@ -177,63 +172,6 @@ type EmailConfig struct {
 	RateLimitUIDMinutes    int    `yaml:"rate_limit_uid_minutes"`
 	RateLimitUIDMax        int    `yaml:"rate_limit_uid_max"`
 	MaxVerifyAttempts      int    `yaml:"max_verify_attempts"`
-}
-
-type SMSConfig struct {
-	Enabled bool `yaml:"enabled"`
-	// Provider selects the Aliyun product: "dysmsapi" (smsservice, default,
-	// custom sign/template) or "dypnsapi" (号码认证服务 短信认证, supports
-	// system-granted sign/template and free code verification via
-	// CheckSmsVerifyCode).
-	Provider        string `yaml:"provider"`
-	AccessKeyID     string `yaml:"access_key_id"`
-	AccessKeySecret string `yaml:"access_key_secret"`
-	SignName        string `yaml:"sign_name"`
-	TemplateCode    string `yaml:"template_code"`
-	// SchemeName is the Dypnsapi verification scheme (optional; default scheme
-	// when empty). Must match between SendSmsVerifyCode and CheckSmsVerifyCode.
-	SchemeName string `yaml:"scheme_name"`
-	// CountryCode is the phone country code (default 86; Dypnsapi currently
-	// only supports mainland China numbers).
-	CountryCode string `yaml:"country_code"`
-	// CodeSource selects who generates the verification code for Dypnsapi:
-	// "local" (default; we generate/store/verify it, sent as an explicit value)
-	// or "aliyun" (TemplateParam "##code##"; Aliyun generates and verifies it via
-	// CheckSmsVerifyCode — the code never reaches our DB).
-	CodeSource string `yaml:"code_source"`
-	// IntervalSeconds is the Dypnsapi per-number send interval (default 60s).
-	IntervalSeconds int `yaml:"interval_seconds"`
-	// DuplicatePolicy: 1=overwrite old code (default), 2=keep both.
-	DuplicatePolicy int `yaml:"duplicate_policy"`
-	// AutoRetry: 1=allow Aliyun to retry/change signature internally (default).
-	AutoRetry int `yaml:"auto_retry"`
-	// TemplateCodes optionally selects a different approved/granted template
-	// per business purpose (login / bind_phone / twofa_sms), e.g.
-	// {login: "100001", bind_phone: "100004", twofa_sms: "100005"}.
-	// Missing purpose falls back to TemplateCode.
-	TemplateCodes map[string]string `yaml:"template_codes"`
-	// TemplateParams are extra template variables (e.g. {"min":"5"}); "code"
-	// is always injected by the service. Required when the approved/granted
-	// template contains variables beyond ${code}. This is NOT a template list.
-	TemplateParams map[string]string `yaml:"template_params"`
-}
-
-// Configured reports whether SMS can actually send: enabled AND the full
-// credential/template set is present. /auth/features uses this so the frontend
-// never shows a phone-login entry that would fail at send time.
-func (c SMSConfig) Configured() bool {
-	return c.Enabled &&
-		c.AccessKeyID != "" &&
-		c.AccessKeySecret != "" &&
-		c.SignName != "" &&
-		c.TemplateCode != ""
-}
-
-type WeChatConfig struct {
-	Enabled     bool   `yaml:"enabled"`
-	AppID       string `yaml:"app_id"`
-	AppSecret   string `yaml:"app_secret"`
-	RedirectURI string `yaml:"redirect_uri"`
 }
 
 // GoogleConfig — Google OAuth 2.0 / OpenID Connect authorization-code flow.
@@ -289,7 +227,7 @@ type LogFileConfig struct {
 
 // Load parses embedded default.yaml and applies env overrides. Best-effort
 // loads project-root .env (docker injects env directly; local runs rely on
-// godotenv, mirroring app-task).
+// godotenv, matching the other Go services).
 func loadAuth(yamlBytes []byte) (*AuthConfig, error) {
 	// app-go/app-user sits two levels below project root; .env lives at root.
 	_ = godotenv.Load("../../.env")
@@ -302,39 +240,11 @@ func loadAuth(yamlBytes []byte) (*AuthConfig, error) {
 	if err := applyAuthEnv(&cfg); err != nil {
 		return nil, err
 	}
-	normalizeSMS(&cfg.SMS)
 	if cfg.Security.RateLimit == nil {
 		cfg.Security.RateLimit = map[string]RateLimitRule{}
 	}
 	mergeRateLimitDefaults(cfg.Security.RateLimit)
 	return &cfg, nil
-}
-
-// normalizeSMS applies safe defaults and clamps explicit values: the provider
-// defaults to the legacy dysmsapi path; dypnsapi-only knobs fall back when not
-// applicable so existing deployments keep working unchanged.
-func normalizeSMS(c *SMSConfig) {
-	c.Provider = strings.ToLower(strings.TrimSpace(c.Provider))
-	if c.Provider != "dypnsapi" {
-		c.Provider = "dysmsapi"
-		c.CodeSource = "local"
-	}
-	c.CodeSource = strings.ToLower(strings.TrimSpace(c.CodeSource))
-	if c.Provider == "dypnsapi" && c.CodeSource != "aliyun" {
-		c.CodeSource = "local"
-	}
-	if c.CountryCode == "" {
-		c.CountryCode = "86"
-	}
-	if c.IntervalSeconds <= 0 {
-		c.IntervalSeconds = 60
-	}
-	if c.DuplicatePolicy != 2 {
-		c.DuplicatePolicy = 1
-	}
-	if c.AutoRetry != 0 {
-		c.AutoRetry = 1
-	}
 }
 
 // mergeRateLimitDefaults fills in the Python-parity defaults for any rule
@@ -392,27 +302,6 @@ func applyAuthEnv(cfg *AuthConfig) error {
 	}
 	if v := get("EMAIL__FRONTEND_URL"); v != "" {
 		cfg.Email.FrontendURL = v
-	}
-	if v := get("SMS__ACCESS_KEY_ID"); v != "" {
-		cfg.SMS.AccessKeyID = v
-	}
-	if v := get("SMS__ACCESS_KEY_SECRET"); v != "" {
-		cfg.SMS.AccessKeySecret = v
-	}
-	// SMS 的非敏感配置（enabled/provider/sign_name/template_code/
-	// template_codes/template_params/...）一律以 default.yaml 的 sms 段为准；
-	// .env 只允许放 AccessKey 密钥对，避免“compose 默认值覆盖 YAML”的坑。
-	if v := get("WECHAT__APP_ID"); v != "" {
-		cfg.WeChat.AppID = v
-	}
-	if v := get("WECHAT__APP_SECRET"); v != "" {
-		cfg.WeChat.AppSecret = v
-	}
-	if v := get("WECHAT__REDIRECT_URI"); v != "" {
-		cfg.WeChat.RedirectURI = v
-	}
-	if b, ok := getBool("WECHAT__ENABLED"); ok {
-		cfg.WeChat.Enabled = b
 	}
 	if v := get("GOOGLE__CLIENT_ID"); v != "" {
 		cfg.Google.ClientID = v

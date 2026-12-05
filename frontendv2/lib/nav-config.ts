@@ -1,18 +1,14 @@
 import {
   MessageCircle,
-  FolderHeart,
   NotebookPen,
   Network,
   Cloud,
   BookOpen,
-  CalendarClock,
   Crown,
   Settings,
   UserCircle,
   FlaskConical,
   Sparkles,
-  Target,
-  Waypoints,
   type LucideIcon,
 } from "lucide-react";
 
@@ -35,19 +31,13 @@ export interface NavItem {
  */
 export const navItems: NavItem[] = [
   { id: "chat", label: "对话", href: "/chat", icon: MessageCircle, placement: "primary" },
-  { id: "favorites", label: "收藏夹", href: "/favorites", icon: FolderHeart, placement: "primary" },
   { id: "notes", label: "笔记", href: "/notes", icon: NotebookPen, placement: "primary" },
   { id: "mindmap", label: "思维导图", href: "/mindmap", icon: Network, placement: "primary" },
   { id: "cloud-drive", label: "云盘", href: "/cloud-drive", icon: Cloud, placement: "primary" },
   { id: "quiz", label: "题目练习", href: "/quiz", icon: BookOpen, placement: "primary" },
-  { id: "task-quiz", label: "定时出题", href: "/task-quiz", icon: CalendarClock, placement: "primary" },
   // Research workspace is a top-level entry (daily workflow for the academic agent).
   { id: "research", label: "科研", href: "/research", icon: FlaskConical, placement: "primary" },
   // Low-frequency modules collapsed under "更多"
-  // Task monitoring (/tasks) and usage billing (/billing) are temporarily
-  // disabled: their route pages and API modules were removed; restore via git.
-  { id: "graph", label: "知识图谱", href: "/graph", icon: Waypoints, placement: "more" },
-  { id: "blindspot", label: "知识盲区", href: "/blindspot", icon: Target, placement: "more" },
   { id: "skills", label: "技能商店", href: "/skills", icon: Sparkles, placement: "more" },
   { id: "membership", label: "会员中心", href: "/membership", icon: Crown, placement: "more" },
   // Right-side account area

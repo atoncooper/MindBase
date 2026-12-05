@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { navItems, primaryNavItems } from "@/lib/nav-config";
 
 // Bottom tab bar: the 4 highest-frequency destinations + a "更多" sheet.
-const TAB_IDS = ["chat", "favorites", "notes", "cloud-drive"] as const;
+const TAB_IDS = ["chat", "notes", "cloud-drive", "quiz"] as const;
 
 const mobileTabs = TAB_IDS.map((id) => primaryNavItems.find((i) => i.id === id)).filter(
   (i) => i !== undefined

@@ -32,17 +32,8 @@ function statusDot(
     switch (key) {
         case "email":
             return profile.email ? (profile.email_verified ? "bg-success" : "bg-warning") : null;
-        case "phone":
-            return profile.phone ? (profile.phone_verified ? "bg-success" : "bg-warning") : null;
         case "password":
             return security?.has_password ? "bg-success" : null;
-        case "bilibili":
-            if (!security) return null;
-            return security.bilibili.valid
-                ? "bg-success"
-                : security.bilibili.bound
-                  ? "bg-warning"
-                  : null;
         default:
             return null;
     }

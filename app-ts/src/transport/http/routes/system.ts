@@ -65,7 +65,7 @@ export function registerSystemRoutes(
         available: stats.available,
         collection: stats.collectionName,
         totalChunks: stats.totalChunks,
-        cloud: { available: stats.cloudAvailable, collection: stats.cloudCollectionName, chunks: stats.cloudChunks },
+        totalDocuments: stats.totalDocuments,
       },
     };
   });

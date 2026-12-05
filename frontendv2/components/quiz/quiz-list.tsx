@@ -197,7 +197,7 @@ export function QuizList({ onNew, onSelect, onShare, onExport, onResume, refresh
                         题目练习
                     </h1>
                     <p className="mt-1 text-[14px] text-[#444746]">
-                        基于收藏夹知识库 / AI 生成的题目，可反复练习并导出打印
+                        基于 AI 出题与错题强化的题目，可反复练习并导出打印
                     </p>
                 </div>
                 <button type="button" onClick={onNew} className="g-btn g-btn-filled">
@@ -559,7 +559,7 @@ function EmptyState({ onNew }: { onNew: () => void }) {
             </div>
             <p className="text-[16px] font-medium text-[#1f1f1f]">还没有练习记录</p>
             <p className="max-w-[320px] text-[13px] leading-relaxed text-[#444746]">
-                选择收藏夹、输入主题或上传错题图片，AI 为你生成一套可练习、可打印的题目
+                输入主题、上传错题图片或考试大纲，AI 为你生成一套可练习、可打印的题目
             </p>
             <button type="button" onClick={onNew} className="g-btn g-btn-tonal mt-2">
                 <Plus className="h-4 w-4" />

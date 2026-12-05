@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	quizdto "app-content/internal/dto/quiz"
 	"app-content/internal/middleware"
@@ -64,58 +63,6 @@ func registerInternalQuiz(e *gin.Engine, svc *service.Store, apiKey string) {
 	ig.POST("/submissions", createSubmissionHandler(svc))
 	ig.GET("/wrong-answers", internalWrongAnswers(svc))
 	ig.POST("/gradings", saveAgentGrading(svc))
-	// scheduled-quiz business rows (written by app-ts's generate-llm flow)
-	ig.GET("/quiz-signals", quizSignalsHandler(svc))
-	ig.POST("/tasks", createTaskQuizRow(svc))
-	ig.POST("/tasks/:task_id/generated", markTaskQuizGenerated(svc))
-}
-
-// createTaskQuizRow inserts the generating quiz_task row. The body uid must
-// agree with the forwarded X-Uid (same trust model as the agent write face).
-func createTaskQuizRow(svc *service.Store) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		uid, ok := currentUID(c)
-		if !ok {
-			return
-		}
-		var req quizdto.CreateTaskRowRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			apiErr(c, http.StatusBadRequest, "请求体格式错误")
-			return
-		}
-		if int64(req.UID) != 0 && int64(req.UID) != uid {
-			apiErr(c, http.StatusForbidden, "uid 与身份不一致")
-			return
-		}
-		if serr := svc.CreateTaskQuizRow(c.Request.Context(), req.TaskID, uid, req.Prompt, req.Difficulty, req.QuestionCount, req.UserEmail, req.CCEmails, req.IncompleteMessage); serr != nil {
-			apiErr(c, serr.Status, serr.Detail)
-			return
-		}
-		c.JSON(http.StatusOK, quizdto.OK{OK: true})
-	}
-}
-
-// markTaskQuizGenerated flips generating → awaiting_answer and arms the
-// deadline (body: deadline_seconds; falls back to the difficulty defaults).
-func markTaskQuizGenerated(svc *service.Store) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if _, ok := currentUID(c); !ok {
-			return
-		}
-		taskID := c.Param("task_id")
-		var req quizdto.MarkGeneratedRequest
-		_ = c.ShouldBindJSON(&req)
-		seconds := req.DeadlineSeconds
-		if seconds <= 0 {
-			seconds = 1200
-		}
-		deadline := time.Now().UTC().Add(time.Duration(seconds) * time.Second)
-		if serr := svc.MarkTaskQuizGenerated(c.Request.Context(), taskID, deadline, 0); serr != nil {
-			apiErr(c, serr.Status, serr.Detail)
-			return
-		}
-		c.JSON(http.StatusOK, quizdto.OK{OK: true})
-	}
 }
 
 // agentQuizSetReq is the superset of the simple agent payload and the rich
@@ -336,22 +283,6 @@ func respondAgentError(c *gin.Context, err error) {
 		return
 	}
 	apiErr(c, http.StatusInternalServerError, "保存失败，请稍后重试")
-}
-
-// quizSignalsHandler serves the blindspot attribution read (X-Uid scoped).
-func quizSignalsHandler(svc *service.Store) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		uid, ok := currentUID(c)
-		if !ok {
-			return
-		}
-		signals, serr := svc.QuizSignals(c.Request.Context(), uid, 200)
-		if serr != nil {
-			apiErr(c, serr.Status, serr.Detail)
-			return
-		}
-		renderTyped[quizdto.SignalsResponse](c, map[string]interface{}{"signals": signals})
-	}
 }
 
 // internalWrongAnswers exposes the user's wrong-answer notebook to app-ts's AI

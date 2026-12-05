@@ -7,11 +7,8 @@ export const QUOTA_KIND_LABELS: Record<string, string> = {
     chat_images: "聊天图片附件",
     generate: "出题（批）",
     grade: "批改",
-    kg_build: "知识图谱构建",
-    vectorize: "视频向量化（分P）",
     ocr: "OCR 识别",
     board: "AI 补全",
-    task_quiz_active: "定时出题任务",
 };
 
 /**

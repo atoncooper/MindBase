@@ -10,11 +10,12 @@
 | 机器 | 文件 | 说明 |
 |---|---|---|
 | **server1**（manager，边缘层） | 00-certs / 10-frontend / 11-etcd / 12-minio / 13-apisix / 14-openresty | TLS 入口、网关、前端、对象存储 |
-| **server2**（worker，数据+后端） | 20-redis / 21-mongo / 22-neo4j / 23-milvus / 24-app-task-mysql / 25-app-pay-mysql / 30-app-user（auth+bili+settings 合一）/ 30-app-content（note+quiz+board 合一）/ 34~35(app-go) / 38(app-content-mcp) / 41-app-task / 42-app-pay / 43-app-ts | 数据层 + 全部业务后端 |
+| **server2**（worker，数据+后端） | 20-redis / 21-mongo / 23-milvus / 25-app-pay-mysql / 30-app-user（auth+settings）/ 30-app-content（note+quiz+board 合一）/ 34(app-cloud) / 38(app-content-mcp) / 42-app-pay / 43-app-ts | 数据层 + 全部业务后端 |
 | 可选 | 90-higress / 96-app-admin | .env 已指向外部 AI 网关就不用起 higress；统一管理后台（分享审核 + 支付运营 + 账户 + 审计）用 SSH 隧道访问 3001 |
 
 > 主库 mind_base 用外部 MySQL（.env 的 RDBMS__URL），两份文件里都不含主 mysql；
-> app-task / app-pay 的两个专用小库（app_task / app_pay，表自动建）默认随 server2 起。
+> app-pay 专用小库（app_pay，表自动建）默认随 server2 起；B 站域（收藏夹/ASR/向量化/KG/定时出题）已整体移除。
+> 图数据库与 KG/定时出题服务不再部署；Milvus 保留（云盘文档向量检索）。
 
 ## 可选：OpenSandbox（沙箱运行时）
 
@@ -79,7 +80,7 @@ scp -r manager:/MindBase/data/higress            <repo>/data/                 # 
 
 .env 必须包含：RDBMS__URL（外部主库）、APISIX_CONSUMER_KEY（server1 的 apisix 容器启动时渲染进模板；只填 .env 一处）、APISIX_ADMIN_KEY（Admin API/UI 登录 key；其余白名单/端口在 apisix/config.yaml + compose 字面量）、
 AI_GATEWAY__API_KEY / AI_GATEWAY__BASE_URL、REDIS_PASSWORD / MONGO_* / MINIO_* /
-NEO4J_PASSWORD（与 server1 同值）、PAY_MYSQL_* / APPTASK_MYSQL_*。
+PAY_MYSQL_*（与 server1 同值）。
 
 ```bash
 cd <repo>/deploy/docker
@@ -90,7 +91,7 @@ bash start-backend.sh
 
 ```bash
 cd <repo>/deploy/docker
-docker compose --env-file ../../.env -f 30-app-user.yml up -d app-user     # 启动（8006 auth / 8010 bili / 8015 settings）
+docker compose --env-file ../../.env -f 30-app-user.yml up -d app-user     # 启动（8006 auth+settings）
 docker compose --env-file ../../.env -f 30-app-user.yml down               # 停止并删除容器
 docker compose --env-file ../../.env -f 30-app-user.yml logs -f app-user   # 日志
 docker compose --env-file ../../.env -f 30-app-content.yml up -d app-content  # 启动（单端口 8004 HTTPS：/board /notes /quiz /tasks）
@@ -176,8 +177,8 @@ docker run --rm --network mind-base-overlay busybox ping -c2 minio
 docker exec mind-base-apisix getent hosts app-user
 # 健康面
 docker exec mind-base-app-ts wget -qO- http://127.0.0.1:8000/health
-# app-user 三监听口健康面（8006 auth / 8010 bili / 8015 settings）
-for p in 8006 8010 8015; do docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -s "http://app-user:$p/health"; echo; done
+# app-user 健康面（8006 auth / 8015 settings）
+for p in 8006 8015; do docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -s "http://app-user:$p/health"; echo; done
 # app-content 单端口健康面（8004 HTTPS）
 docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -sk https://app-content:8004/health; echo
 docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -sk https://app-content:8004/health; echo
@@ -193,5 +194,5 @@ docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -sk https://a
 | apisix 502 | 对应后端容器没起/不健康：getent hosts <服务名> |
 | app-pay 拒启 | ../../app-pay/certs 缺失（未从 server1 拷） |
 | app-content board TLS 握手失败 | server2 的 secrets/certs/app-content（app-content 挂载的证书目录）不是 server1 那套 dev-CA |
-| minio 事件不触发向量化 | redis 密码不一致；docker restart mind-base-minio |
+| minio 事件不触发云盘管线 | redis 密码不一致；docker restart mind-base-minio |
 | 镜像拉取失败 | server2 无本地镜像且 Hub 不可达：docker pull 手动补 |

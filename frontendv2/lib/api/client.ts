@@ -77,7 +77,7 @@ export function requireAuthHeaders(): Record<string, string> {
 }
 
 // Attach the HTTP status to a thrown request error so callers can branch on
-// it (e.g. 409 from /favorites/v2 = bilibili not bound → show bind prompt,
+// it (e.g. 409 from a cloud drive share = conflict → show a prompt,
 // not a logout). Message text alone is not a stable discriminator.
 function withStatus(err: Error, status: number): Error {
     (err as Error & { status?: number }).status = status;

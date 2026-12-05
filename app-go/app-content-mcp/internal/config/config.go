@@ -8,7 +8,7 @@
 //
 // Precedence: process environment overrides root-.env values (godotenv walks
 // up from the working directory), matching the other Go services
-// (app-content CONTENT__*, app-task APPTASK__*). This server has only a
+// (e.g. app-content CONTENT__*). This server has only a
 // handful of knobs, so defaults live in code instead of an embedded YAML.
 //
 // Env keys (double underscore nests):

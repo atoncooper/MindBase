@@ -1,7 +1,6 @@
 // Package config is the single configuration entry point for app-user: one
-// embedded default.yaml (sections auth/bili/settings) plus the three legacy
-// env prefixes (APPAUTH__ / APPBILI__ / APPSETTINGS__), so compose/.env need
-// no rename in this cutover.
+// embedded default.yaml (sections auth/settings) plus the per-domain legacy
+// env prefixes (APPAUTH__ / APPSETTINGS__), so compose/.env needs no rename.
 package config
 
 import (
@@ -30,7 +29,6 @@ type TLSConfig struct {
 // Config is the whole app-user configuration, one section per domain.
 type Config struct {
 	Auth     AuthConfig     `yaml:"auth"`
-	Bili     BiliConfig     `yaml:"bili"`
 	Settings SettingsConfig `yaml:"settings"`
 	TLS      TLSConfig      `yaml:"tls"`
 }
@@ -53,10 +51,6 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	biliBytes, err := section("bili")
-	if err != nil {
-		return nil, err
-	}
 	settingsBytes, err := section("settings")
 	if err != nil {
 		return nil, err
@@ -64,10 +58,6 @@ func Load() (*Config, error) {
 	cfgAuth, err := loadAuth(authBytes)
 	if err != nil {
 		return nil, fmt.Errorf("load auth config: %w", err)
-	}
-	cfgBili, err := loadBili(biliBytes)
-	if err != nil {
-		return nil, fmt.Errorf("load bili config: %w", err)
 	}
 	cfgSettings, err := loadSettings(settingsBytes)
 	if err != nil {
@@ -90,16 +80,13 @@ func Load() (*Config, error) {
 	if (tlsCfg.CertFile == "") != (tlsCfg.KeyFile == "") {
 		return nil, fmt.Errorf("tls: cert_file and key_file must be set together")
 	}
-	return &Config{Auth: *cfgAuth, Bili: *cfgBili, Settings: *cfgSettings, TLS: tlsCfg}, nil
+	return &Config{Auth: *cfgAuth, Settings: *cfgSettings, TLS: tlsCfg}, nil
 }
 
 // Validate applies the three domain validations.
 func Validate(c *Config) error {
 	if err := validateAuth(&c.Auth); err != nil {
 		return fmt.Errorf("auth config: %w", err)
-	}
-	if err := validateBili(&c.Bili); err != nil {
-		return fmt.Errorf("bili config: %w", err)
 	}
 	if err := validateSettings(&c.Settings); err != nil {
 		return fmt.Errorf("settings config: %w", err)

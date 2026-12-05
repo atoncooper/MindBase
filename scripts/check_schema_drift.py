@@ -70,6 +70,24 @@ SERVICE_OWNED_TABLES = {
     "user_preferences",
 }
 
+# Tables deleted together with the Bilibili domain (plan/1.0.23, 2026-12-05).
+# They must never reappear on either side: the drop migration
+# (db/migrations/20261205_drop_bilibili.sql) owns their removal from existing
+# databases and new deployments no longer create them.
+DROPPED_BILIBILI_TABLES = {
+    "collection",
+    "favorite_folders",
+    "video",
+    "video_versions",
+    "arc_meta",
+    "async_tasks",
+    "task_quiz_task",
+    "task_quiz_answer",
+    "task_quiz_notification",
+    "quiz_task",
+    "quiz_task_answer",
+}
+
 # SQL keywords that start a constraint/index clause, never a column definition.
 _NON_COLUMN_PREFIXES = {
     "index",
@@ -293,6 +311,18 @@ def main() -> int:
 
     errors: list[str] = []
     warnings: list[str] = []
+
+    # Guard against re-introducing the deleted Bilibili domain tables.
+    for table in sorted(DROPPED_BILIBILI_TABLES & set(system_tables)):
+        errors.append(
+            "db/system.sql still creates '" + table + "', which was dropped with the "
+            "Bilibili domain (see db/migrations/20261205_drop_bilibili.sql)"
+        )
+    for table in sorted(DROPPED_BILIBILI_TABLES & set(runtime_tables)):
+        errors.append(
+            "runtime DDL re-creates '" + table + "', which was dropped with the "
+            "Bilibili domain (source: " + ", ".join(sorted(runtime_sources.get(table, set()))) + ")"
+        )
 
     shared_tables = sorted(set(runtime_tables) - SERVICE_OWNED_TABLES)
     ignored_owned = sorted(set(runtime_tables) & SERVICE_OWNED_TABLES)

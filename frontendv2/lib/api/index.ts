@@ -14,16 +14,9 @@ export { API_BASE_URL, requestErrorStatus } from "./client";
 // Feature domains
 export * from "./academic";
 export * from "./auth";
-export * from "./favorites";
-export * from "./knowledge";
-export * from "./kg";
-export * from "./blindspot";
 export * from "./chat";
 export * from "./session-summary";
-export * from "./vec-page";
-export * from "./asr";
 export * from "./quiz";
-export * from "./task-quiz";
 export * from "./pay";
 export * from "./coding-plan";
 export * from "./user";

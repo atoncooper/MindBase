@@ -14,10 +14,7 @@ import {
   type QuizFileInput,
 } from "../../../services/quiz-generation.js";
 import type { QuizGradingService } from "../../../services/quiz-grading.js";
-import { SessionSummaryError } from "../../../services/session-summary.js";
 import { EXAM_BLUEPRINTS, blueprintTotal, blueprintExamTotal, getBlueprint, type ExamBlueprint } from "../../../services/quiz-exam-blueprints.js";
-
-const FOLDER_IDS_PATTERN = /^\d+(,\d+)*$/;
 
 /** Parse the personalization triple (style / skill_ids / instructions) shared by all generate endpoints. */
 function parsePersonalization(raw: { style?: unknown; skill_ids?: unknown; instructions?: unknown }): GenerationPersonalization | undefined {
@@ -30,18 +27,6 @@ function parsePersonalization(raw: { style?: unknown; skill_ids?: unknown; instr
   const instructions = typeof raw.instructions === "string" && raw.instructions.trim() ? raw.instructions : undefined;
   if (!style && !skillIds?.length && !instructions) return undefined;
   return { style, skillIds, instructions };
-}
-
-function parseFolderIds(raw: string | undefined): number[] {
-  const value = (raw ?? "").trim();
-  if (!value) return [];
-  if (!FOLDER_IDS_PATTERN.test(value)) {
-    throw new QuizGenerationError("folder_ids 格式非法", 400);
-  }
-  return value
-    .split(",")
-    .map((part) => Number(part.trim()))
-    .filter((n) => Number.isInteger(n));
 }
 
 /**
@@ -97,43 +82,6 @@ export function registerQuizRoutes(
     }
     try {
       return await deps.quizGen.resumeAIGeneration(uid, quizUuid);
-    } catch (err) {
-      if (err instanceof QuizGenerationError) {
-        return reply.status(err.status).send({ detail: err.message });
-      }
-      if (err instanceof AppQuizError) {
-        return reply.status(err.status ?? 502).send({ detail: err.message });
-      }
-      throw err;
-    }
-  });
-
-  app.post("/quiz/generate", async (req: FastifyRequest, reply: FastifyReply) => {
-    const uid = getRequestContext()?.uid;
-    if (uid === undefined) {
-      return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
-    }
-    const query = req.query as {
-      folder_ids?: string;
-      question_count?: string;
-      difficulty?: string;
-      title?: string;
-      style?: string;
-      skill_ids?: string;
-      instructions?: string;
-    };
-    const pages = Array.isArray(req.body)
-      ? (req.body as Array<{ bvid: string; cid?: number; page_index?: number; page_title?: string }>)
-      : undefined;
-    try {
-      return await deps.quizGen.startFromSource(uid, {
-        folderIds: parseFolderIds(query.folder_ids),
-        pages,
-        questionCount: Number(query.question_count ?? 10),
-        difficulty: query.difficulty ?? "medium",
-        title: query.title,
-        personalization: parsePersonalization(query),
-      });
     } catch (err) {
       if (err instanceof QuizGenerationError) {
         return reply.status(err.status).send({ detail: err.message });
@@ -220,41 +168,6 @@ export function registerQuizRoutes(
     }
   });
 
-  app.post("/quiz/generate-from-summary", async (req: FastifyRequest, reply: FastifyReply) => {
-    const uid = getRequestContext()?.uid;
-    if (uid === undefined) {
-      return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
-    }
-    const body = (req.body ?? {}) as {
-      chat_session_id?: string;
-      question_count?: number;
-      difficulty?: string;
-      style?: string;
-      skill_ids?: unknown;
-      instructions?: string;
-    };
-    const chatSessionId = typeof body.chat_session_id === "string" ? body.chat_session_id.trim() : "";
-    if (!chatSessionId) {
-      return reply.status(400).send({ detail: "chat_session_id 不能为空" });
-    }
-    const count = Number(body.question_count ?? 5);
-    if (!Number.isInteger(count) || count < 1 || count > 5) {
-      return reply.status(400).send({ detail: "question_count 须在 1-5 之间" });
-    }
-    const difficulty = typeof body.difficulty === "string" && body.difficulty ? body.difficulty : "medium";
-    try {
-      return await deps.quizGen.startFromSummary(uid, chatSessionId, count, difficulty, parsePersonalization(body));
-    } catch (err) {
-      if (err instanceof SessionSummaryError) {
-        return reply.status(err.status).send({ detail: err.message });
-      }
-      if (err instanceof AppQuizError) {
-        return reply.status(502).send({ detail: err.message });
-      }
-      throw err;
-    }
-  });
-
   // 上传出题（multipart）：错题图片强化（wrong_images）/ 文件模仿出题（mimic）。
   // 图片走 OCR 视觉转写、文本类文档走 parseDocument → LLM 结构化提取 → 变式出题。
   // 返回 generating quiz_uuid，前端轮询 GET /quiz/{uuid}（app-quiz）。
@@ -290,11 +203,10 @@ export function registerQuizRoutes(
       return reply.status(400).send({ detail: "question_count 须在 1-" + (mode === "standard" ? 50 : 20) + " 之间" });
     }
     try {
-      // 大纲/规范出题：上传大纲文档 → 语义配卷蓝图 → 按标准生成；可选 folder_ids 接地
+      // 大纲/规范出题：上传大纲文档 → 语义配卷蓝图 → 按标准生成
       if (mode === "standard") {
         return await deps.quizGen.startFromStandard(uid, {
           files,
-          folderIds: parseFolderIds(fields.folder_ids),
           questionCount: count,
           difficulty: fields.difficulty || "medium",
           title: fields.title || undefined,

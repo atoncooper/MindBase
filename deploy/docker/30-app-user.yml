@@ -1,10 +1,10 @@
-# app-user 用户域服务（Go：auth + bili + settings 三服务合并为单进程）—— server2
+# app-user 用户域服务（Go：auth + settings 合并为单进程）—— server2
 #   对外路径/端口语义不变：
 #     8006 = auth 路由 + APISIX forward-auth verify（/internal/auth/verify）
-#     8010 = bili 路由（收藏夹同步 / ASR / 知识库 build 编排）
+#     （B 站域路由已随该域移除；遗留 8010 listener 不再使用）
 #     8015 = settings 路由（用户偏好 / 壁纸）
-#   原 30-app-auth.yml / 31-app-bili.yml / 36-app-settings.yml 已合并为本文件，
-#   env 为三套旧 env 的并集（APPAUTH__ / APPBILI__ / APPSETTINGS__ + 共享 env）。
+#   原 auth / B 站域 / settings 三服务已合并为本文件；B 站域现已移除。
+#   env 以 auth + settings 为准（APPAUTH__ / APPSETTINGS__ + 共享 env）。
 #   docker compose --env-file ../../.env -f 30-app-user.yml up -d
 name: mb-app-user
 
@@ -26,24 +26,14 @@ services:
       - EMAIL__API_KEY=${EMAIL__API_KEY:-}
       # 仅密钥对放 .env；enabled/provider/sign_name/template_code 等
       # 一律以 app-go/app-user/default.yaml 的 sms 段为准。
-      - SMS__ACCESS_KEY_ID=${SMS__ACCESS_KEY_ID:-}
-      - SMS__ACCESS_KEY_SECRET=${SMS__ACCESS_KEY_SECRET:-}
-      - WECHAT__ENABLED=${WECHAT__ENABLED:-false}
-      - WECHAT__APP_ID=${WECHAT__APP_ID:-}
-      - WECHAT__APP_SECRET=${WECHAT__APP_SECRET:-}
-      - WECHAT__REDIRECT_URI=${WECHAT__REDIRECT_URI:-}
       - APPAUTH__WORKER_ID=2
       - APPAUTH__LOG__OUTPUT=both
-      # auth 的 M2M 面（/internal/auth/user/{uid}，AI 栈 task-quiz 取邮箱）：
+      # auth 的 M2M 面（/internal/auth/user/{uid}；AI 栈取邮箱）
       # key = 共享 APISIX consumer key（为空 = 内部查询全部 401）
       - APPAUTH__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
-      # ============ bili（8010） ============
-      - APPBILI__RDBMS__URL=${RDBMS__URL:?err_RDBMS__URL_not_set_in_.env}
       - MONGO__URI=${MONGO__URI:-mongodb://admin:mind-base@mongo:27017/?authSource=admin}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       # ASR 走 Higress 原生透传；.env 里配置了别的网关地址则以 .env 为准
-      - APPBILI__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
-      - APPBILI__LOG__OUTPUT=both
       # ============ settings（8015） ============
       - APPSETTINGS__RDBMS__URL=${RDBMS__URL:?err_RDBMS__URL_not_set_in_.env}
       # 头像对象存储归 app-cloud；app-user 只调内部 M2M，不再持有 MinIO 凭据。

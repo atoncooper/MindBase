@@ -23,11 +23,6 @@ func TestDataOwnership(t *testing.T) {
 			forbidden: []string{"collection", "favorite_folders", "video_versions", "async_tasks", "asr_documents", "user_preferences", "coding_plans"},
 		},
 		{
-			domain:    "bili",
-			dirs:      []string{"internal/model/bili", "internal/repo/bili", "internal/service/bili", "internal/router/bili", "internal/bili"},
-			forbidden: []string{"user_oauth", "user_tokens", "user_profile", "user_device", "verification_codes", "login_attempts", "rbac_role", "rbac_user_role", "user_preferences"},
-		},
-		{
 			domain:    "settings",
 			dirs:      []string{"internal/model/settings", "internal/dto/settings", "internal/repo/settings", "internal/service/settings", "internal/router/settings"},
 			forbidden: []string{"user_oauth", "user_tokens", "user_profile", "user_device", "verification_codes", "login_attempts", "rbac_role", "rbac_user_role", "collection", "favorite_folders", "video_versions", "async_tasks"},

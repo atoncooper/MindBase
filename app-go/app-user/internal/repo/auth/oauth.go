@@ -8,7 +8,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// OAuthRepo — user_oauth access (bilibili/wechat bindings).
+// OAuthRepo — user_oauth access (Google and legacy provider bindings).
 type OAuthRepo struct{}
 
 func NewOAuthRepo() *OAuthRepo { return &OAuthRepo{} }

@@ -37,18 +37,9 @@ type Config struct {
 	Trash       TrashConfig       `yaml:"trash"`
 	Pipeline    PipelineConfig    `yaml:"pipeline"`
 	Internal    InternalConfig    `yaml:"internal"`
-	Kg          KgConfig          `yaml:"kg"`
 	WSBridge    WSBridgeConfig    `yaml:"ws_bridge"`
 	CORS        CORSConfig        `yaml:"cors"`
 	Log         LogConfig         `yaml:"log"`
-}
-
-// KgConfig — app-kg internal cloud-doc routing endpoints (L1 graph writes;
-// best-effort: failures are logged, never fatal). Empty base URL disables
-// graph writes (summaries still land in Mongo).
-type KgConfig struct {
-	BaseURL string `yaml:"base_url"`
-	Token   string `yaml:"token"`
 }
 
 type AppConfig struct {
@@ -580,12 +571,6 @@ func applyEnvOverrides(cfg *Config) {
 	atoi("APPCLOUD__PIPELINE__OCR__TIMEOUT_SECONDS", &cfg.Pipeline.OCR.TimeoutSecs)
 	if v := get("APPCLOUD__INTERNAL__API_KEY"); v != "" {
 		cfg.Internal.APIKey = v
-	}
-	if v := get("APPCLOUD__KG__BASE_URL"); v != "" {
-		cfg.Kg.BaseURL = v
-	}
-	if v := get("APPCLOUD__KG__TOKEN"); v != "" {
-		cfg.Kg.Token = v
 	}
 	if b, ok := getBool("APPCLOUD__PIPELINE__SUMMARY__ENABLED"); ok {
 		cfg.Pipeline.Summary.Enabled = b

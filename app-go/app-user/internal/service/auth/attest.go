@@ -2,7 +2,7 @@ package service
 
 // DeviceAttestor issues and verifies ephemeral, purpose-bound browser
 // attestation for public, cost-bearing endpoints (verification-code sending:
-// every SMS/email is real money).
+// every e-mail send is real money).
 //
 // Honest scope: a friction layer, NOT a security boundary — the fingerprint
 // algorithm ships in public page JS. It stops zero-effort scripted code

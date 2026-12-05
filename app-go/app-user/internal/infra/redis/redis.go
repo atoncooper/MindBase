@@ -1,5 +1,5 @@
 // Package redis provides the single shared Redis client for app-user. Both the
-// auth domain (token cache / captcha / throttling / rate limits) and the bili
+// auth domain (token cache / captcha / throttling / rate limits).
 // domain (event publisher) used to open their own clients; after the merge
 // they share one connection pool.
 package redis

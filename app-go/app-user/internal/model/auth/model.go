@@ -24,8 +24,7 @@ type User struct {
 func (User) TableName() string { return "users" }
 
 // UserOAuth — third-party login binding. access_token/refresh_token hold
-// AES-256-GCM ciphertext (see internal/security). The Python backend READS
-// the bilibili row (SESSDATA) for business APIs; app-user owns all writes.
+// AES-256-GCM ciphertext (see internal/security). app-user owns all writes.
 type UserOAuth struct {
 	ID           int64      `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
 	UID          int64      `gorm:"column:uid" json:"uid"`

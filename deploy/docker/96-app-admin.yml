@@ -4,7 +4,7 @@
 # 页面：分享审核 / 用户 / 沙箱 / 支付运营 / 账户 / 审计（原 95-app-pay-admin 已并入）
 #
 # ⚠️ 首次启动前 app-cloud 必须已跑过一次 Migrate（cloud_shares 的 moderation 列
-#    归 app-cloud 所有）；共享 bilirag MySQL 由 .env 的 RDBMS__URL 指定。
+#    归 app-cloud 所有）；共享 mind_base MySQL 由 .env 的 RDBMS__URL 指定。
 #    支付运营直连 app-pay-mysql（25-app-pay-mysql.yml 单独 up），未起时 /api/pay/* 返回 503。
 name: mb-app-admin
 
@@ -16,7 +16,7 @@ services:
     env_file:
       - ../../.env
     environment:
-      # 共享 bilirag 库（与 app-user/app-cloud 同库；RDBMS__URL 来自 .env）
+      # 共享 mind_base 库（与 app-user/app-cloud 同库；RDBMS__URL 来自 .env）
       - APPADMIN__RDBMS__URL=${RDBMS__URL:-mysql+aiomysql://mind_base:mind-base@mysql:3306/mind_base}
       # 种子账户（只插缺失；首登强制改密）。生产务必覆盖默认口令。
       - APPADMIN__SEED__USERNAME=${APPADMIN__SEED__USERNAME:-admin}

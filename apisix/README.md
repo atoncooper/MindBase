@@ -69,7 +69,7 @@ APISIX 3.20 以 **traditional + etcd** 模式运行：路由、上游、消费�
 |---|---|---|
 | 认证（用户） | 路由 `forward-auth` | 调 app-user `/internal/auth/verify`，注入 `X-Uid`/`X-Roles`；先 remove 客户端伪造值 |
 | 认证（服务） | `key-auth` + `consumer-restriction` | 3 个 consumer：`internal` / `pay_readonly` / `pay_ops`；内部路由只允许 `internal`，防只读 key 越权上传脚本 |
-| 凭据隔离 | `key-auth.hide_credentials` | apikey 不进入上游；需要上游二次校验的（app-task/app-content/app-pay/app-sandbox）由 `proxy-rewrite` 注入 `X-API-Key`/`X-Internal-Key` |
+| 凭据隔离 | `key-auth.hide_credentials` | apikey 不进入上游；需要上游二次校验的（app-content/app-pay/app-sandbox）由 `proxy-rewrite` 注入 `X-API-Key`/`X-Internal-Key` |
 | consumer 配额 | `consumers[].plugins.limit-count` | internal 12000/min、pay_readonly 3000/min、pay_ops 600/min；超限 429 |
 | 路由限流 | `limit-req` | 按真实客户端 IP（见 real-ip）；内部内容接口 20rps/burst10，sandbox 30rps，支付回调 50rps |
 | 并发保护 | `limit-conn` | SSE/LLM/沙箱/脚本上传按 IP 限并发，超限 503（不排队打爆后端） |

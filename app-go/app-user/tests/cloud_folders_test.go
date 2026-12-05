@@ -193,7 +193,7 @@ func (r *recordingEnsurer) EnsureFolder(ctx context.Context, uid int64, name str
 func newTestAuthService() *authservice.AuthService {
 	// nil DB is fine: the registration hook only touches the ensurer.
 	return authservice.NewAuthService(nil, &config.AuthConfig{}, nil, nil, nil,
-		authservice.NewRBACService(nil), nil, nil)
+		authservice.NewRBACService(nil), nil)
 }
 
 func TestRegistrationHookProvisionsAgentFolder(t *testing.T) {
@@ -281,7 +281,7 @@ func TestRegisterEmailProvisionsAgentFolder(t *testing.T) {
 		t.Fatalf("seed rbac: %v", err)
 	}
 	svc := authservice.NewAuthService(db, &config.AuthConfig{}, cipher, snow,
-		authservice.NewTokenService(db, 7, nil), rbacSvc, nil, nil)
+		authservice.NewTokenService(db, 7, nil), rbacSvc, nil)
 
 	drive, srv := newFakeCloudDrive(t)
 	svc.SetDriveFolderEnsurer(foldercloud.NewFolderClient(srv.URL, "internal-secret", 2*time.Second))

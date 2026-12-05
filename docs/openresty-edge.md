@@ -13,7 +13,7 @@
       ├─ 负载均衡：upstream apisix_backend（keepalive + max_fails + proxy_next_upstream 重试）
       ├─ 缓存：static_cache / video_cache / media_cache / pages_cache / api_cache（软 purge）
       │
-      ├── 业务 API（/auth、/pay、/chat、/notes、/cloud、/task-quiz、/workspaces…）
+      ├── 业务 API（/auth、/pay、/chat、/notes、/cloud、/workspaces…）
       │     └──► APISIX :9443（https，dev CA 校验证书）──► app-ts / app-go / app-pay / app-content-mcp
       │
       └── 页面 / 静态 / 媒体（SSR 页面、/_next/static、/minio-proxy/、/cloud-stream/、/cloud/s/）
@@ -85,16 +85,15 @@
 |---|---|---|
 | 后端 API | `/mindbase/api/v1/<domain>/...`（如 `/mindbase/api/v1/cloud/folders`、`/mindbase/api/v1/sandbox/...`） | OpenResty 剥掉前缀 → APISIX（域路由/鉴权全在 APISIX），服务内部路径不变 |
 | 公开分享页 | `/mindbase/s/cloud/<token>`、`/mindbase/s/notes/<token>`、`/mindbase/s/quiz/<token>` | edge rewrite 到现有 Next 路由（`/cloud/s/…` 等），浏览器 URL 为规范新地址 |
-| 微信 OAuth 回调 | `/mindbase/oauth/wechat/callback` | edge rewrite 到 `/oauth/wechat/callback` 页面；`WECHAT__REDIRECT_URI` 指向新地址 |
 | 支付异步回调 | `/mindbase/api/v1/pay/callback/alipay` | edge 剥离前缀 → APISIX → app-pay；`ALIPAY_NOTIFY_URL` 指向新地址（渠道后台需同步登记） |
 | 预签名媒体 | `/mindbase/api/v1/media/<object>` | edge 剥离为 MinIO 根路径并回写 `Host: minio:9000`；`MINIO__PUBLIC_ENDPOINT` 指向该前缀 |
 | 旧路径 | 无前缀的 `/auth`、`/pay`、`/cloud`、`/board` 等 | **兼容层已恢复**：为旧客户端/脚本保留 legacy API location（→ APISIX，含 OPTIONS/XHR 分发），标记 deprecated；所有客户端迁到 `/mindbase/api/v1/*` 后删除 |
 
 > 备注：edge 剥离前缀后 APISIX 观测到的是裸路径；如需 APISIX 侧也看到 `/mindbase/api/v1`，下一步可改为「APISIX 增加带前缀路由 + proxy-rewrite」，属于纯配置增量。
 >
-> 注意：由于存在旧客户端/脚本仍调用裸路径，已恢复一层 **legacy compatibility** location（→ APISIX）作为过渡；`locations.conf` 当前约 73 个 location，待客户端迁移完成后可再次收口到 22 个。
+> 现状（2026-12）：`locations.conf` 共 54 个 location。除 `/mindbase/api/v1` 统一命名空间、页面/媒体/静态/运维面外，仍保留一层 legacy compatibility location（旧客户端裸路径 → APISIX，含 OPTIONS/XHR 分发）作为过渡；待所有客户端迁移到 `/mindbase/api/v1/*` 后删除 legacy 块，目标收敛到约 22 个 location，并移除 XHR 双用途分发。
 >
-> 本次收口后 `openresty/locations.conf` 从 59 个 location 降到 **22 个**：API 命名空间 6 个（media/chat SSE/task-quiz SSE/cloud 上传/cloud 公开分享/通用）、页面 6 个（3 个分享页 + OAuth + `/mindbase/` 兜底 + `/` 等公开页缓存）、媒体 4 个（avatar、cloud-stream、minio-proxy 兼容、media）、静态 1 个、运维 2 个（health/purge）+ `/api/share-base`。页面与 API 同路径的二义性消失，XHR 双用途分发逻辑全部删除。
+> legacy 块本身已标记 deprecated；新客户端统一走 `/mindbase/api/v1/*`，页面与 API 不再依赖 XHR 头区分（仅 legacy 前缀保留该语义）。
 ## 9. 上传路径：哪些经过 APISIX，如何完全绕过
 
 | 环节 | 路径 | 是否经过 APISIX |

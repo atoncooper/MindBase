@@ -82,22 +82,24 @@ export interface AskStreamRequest {
 const log = createLogger("CHAT");
 
 /**
- * Scope inheritance (mirrors Python dispatcher): with no explicit scope, reuse the
- * bvids from the most recent assistant message's sources — "keep asking about the
- * same video" keeps working across turns.
+ * Scope inheritance: with no explicit scope, reuse the cloud files from the most
+ * recent assistant message's sources — "keep asking about the same document" keeps
+ * working across turns (uid scoping is applied separately, so this only narrows).
  */
 export function inheritScopeFromHistory(history: ChatMessage[]): SearchScope {
   for (let i = history.length - 1; i >= 0; i--) {
     const m = history[i];
     if (m.role !== "assistant" || !m.sources?.length) continue;
-    const bvids = [...new Set(m.sources.map((s) => s.bvid).filter((b): b is string => Boolean(b)))];
-    if (bvids.length > 0) return { bvids };
+    const uploadUuids = [
+      ...new Set(m.sources.map((s) => s.uploadUuid).filter((u): u is string => Boolean(u))),
+    ];
+    if (uploadUuids.length > 0) return { uploadUuids };
   }
   return {};
 }
 
 function scopeIsEmpty(scope: SearchScope | undefined): boolean {
-  return !scope || (!scope.bvids?.length && !scope.uploadUuids?.length && !scope.mediaIds?.length);
+  return !scope || !scope.uploadUuids?.length;
 }
 
 /** Compact token display: 1234 -> 1234, 12345678 -> 1235 万. */

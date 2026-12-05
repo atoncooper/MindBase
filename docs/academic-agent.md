@@ -788,7 +788,7 @@ cd app-ts && npx vitest run test/academic-repository.test.ts
 
 ### 14.2 子 agent 上下文（academic）
 
-- 工具面新增 `vector_search`（可引用用户自己的视频/云盘知识库素材）；
+- 工具面新增 `vector_search`（可引用用户云盘文档知识库素材）；
 - 每轮注入长期记忆召回（复用 `buildMemorySection`，与 main 一致）；
 - 注入已安装 skills 索引（prompt-as-data，与 main 的 SKILLS_SECTION 一致）；
 - 失败降级：记忆/技能注入失败只记日志，不影响回合。

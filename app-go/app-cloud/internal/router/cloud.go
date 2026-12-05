@@ -468,10 +468,6 @@ func getVideoDetail(d Deps) gin.HandlerFunc {
 				resp.FolderName = folder.Name
 			}
 		}
-		if asr := d.ASRPreview(c.Request.Context(), f.UploadUUID); asr != "" {
-			preview := asr[:minStr(len(asr), 500)]
-			resp.AsrPreview = &preview
-		}
 		c.JSON(http.StatusOK, resp)
 	}
 }
@@ -492,7 +488,6 @@ func toVideoDetail(f *model.CloudFile) dto.VideoDetailResponse {
 		Tags:             f.Tags,
 		FolderID:         f.FolderID,
 		FolderName:       "",
-		AsrPreview:       nil,
 		VectorChunkCount: intFromPtr(f.VectorChunkCount),
 	}
 }

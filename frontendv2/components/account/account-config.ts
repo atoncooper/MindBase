@@ -4,10 +4,8 @@ import {
     LayoutGrid,
     Mail,
     Settings,
-    Smartphone,
     Sparkles,
     Terminal,
-    Tv,
     UserRound,
     Crown,
     type LucideIcon,
@@ -18,9 +16,7 @@ export type SectionKey =
     | "overview"
     | "profile"
     | "email"
-    | "phone"
     | "password"
-    | "bilibili"
     | "membership"
     | "quota"
     | "coding-plan";
@@ -43,17 +39,9 @@ export const SECTION_META: Record<SectionKey, SectionMeta> = {
         title: "邮箱与验证",
         description: "绑定并验证邮箱，用于登录、找回密码与安全通知。",
     },
-    phone: {
-        title: "手机号与短信",
-        description: "绑定手机号用于身份验证；短信服务未配置时仅支持未验证绑定。",
-    },
     password: {
         title: "密码与安全",
-        description: "修改密码需要当前密码，并通过已验证邮箱或短信完成二次验证。",
-    },
-    bilibili: {
-        title: "B 站账号授权",
-        description: "授权后可同步收藏夹与视频列表，并构建属于你的知识库。",
+        description: "修改密码需要当前密码，并通过已验证邮箱完成二次验证。",
     },
     membership: {
         title: "会员与订阅",
@@ -97,9 +85,7 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "登录与安全",
         items: [
             { key: "email", label: "邮箱", icon: Mail },
-            { key: "phone", label: "手机号", icon: Smartphone },
             { key: "password", label: "密码", icon: KeyRound },
-            { key: "bilibili", label: "B 站账号", icon: Tv },
         ],
     },
     {
