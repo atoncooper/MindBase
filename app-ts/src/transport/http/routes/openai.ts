@@ -165,6 +165,11 @@ export function registerOpenAiCompat(
       const created = Math.floor(Date.now() / 1000);
       const model = body.model ?? opts.model;
       const uid = getRequestContext()?.uid;
+      // /v1 is an authenticated surface (APISIX forward-auth is lenient for
+      // public routes, so enforce identity here before spending model tokens).
+      if (!uid) {
+        return reply.status(401).send({ error: { message: "缺少用户身份（X-Uid）", type: "unauthorized" } });
+      }
       // stateless: fresh session id each request (per-session lock only); explicit
       // chatSessionId=undefined skips agent-context persistence entirely
       const input = {

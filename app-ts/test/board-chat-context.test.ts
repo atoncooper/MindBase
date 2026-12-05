@@ -166,6 +166,7 @@ describe("POST /chat/ask/stream 板聊参数", () => {
     await b.app.inject({
       method: "POST",
       url: "/chat/ask/agent/stream",
+      headers: { "x-uid": "42" },
       payload: { question: "q", board_uuid: "u".repeat(120), board_anchor_text: "锚".repeat(400) },
     });
     const board = b.captured[0]?.board as { uuid: string; anchorText?: string };

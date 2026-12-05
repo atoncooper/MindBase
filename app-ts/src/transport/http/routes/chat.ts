@@ -58,6 +58,9 @@ export function registerChatRoutes(
 
   // ---- Session documents: upload / list / delete (strictly scoped to the session) ----
   app.post("/chat/documents", async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!getRequestContext()?.uid) {
+      return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
+    }
     let file;
     try {
       file = await req.file({ limits: { fileSize: MAX_UPLOAD_BYTES } });
@@ -125,6 +128,9 @@ export function registerChatRoutes(
   // Same uri as the upload route (already covered by the APISIX chat_ts uri);
   // sessionId scoping makes a guessed id cross-session-proof. ----
   app.get("/chat/documents", async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!getRequestContext()?.uid) {
+      return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
+    }
     const query = (req.query ?? {}) as { session_id?: string };
     const sessionId = query.session_id?.trim();
     if (!sessionId) {
@@ -146,6 +152,9 @@ export function registerChatRoutes(
   });
 
   app.delete("/chat/documents", async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!getRequestContext()?.uid) {
+      return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
+    }
     const query = (req.query ?? {}) as { session_id?: string; id?: string };
     const sessionId = query.session_id?.trim();
     const id = query.id?.trim();
@@ -265,6 +274,12 @@ export function registerChatRoutes(
       // (non-retrieval conversation) — vector_search then searches the caller's own
       // cloud drive, and refuses entirely when the identity is missing (fail-closed).
       const uid = getRequestContext()?.uid;
+      // The gateway's forward-auth is intentionally lenient (public routes share
+      // it), so the chat surface must enforce identity itself: an anonymous turn
+      // would otherwise consume LLM quota and run tools with no tenant context.
+      if (uid === undefined) {
+        return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
+      }
       const requestedUploadUuids = Array.isArray(body.scope?.uploadUuids)
         ? body.scope.uploadUuids.filter((u): u is string => typeof u === "string" && u.trim().length > 0).slice(0, 100)
         : [];

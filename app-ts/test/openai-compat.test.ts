@@ -85,7 +85,7 @@ describe("/v1/chat/completions (OpenAI compat)", () => {
 
     const res = await app.inject({
       method: "POST",
-      url: "/v1/chat/completions",
+      url: "/v1/chat/completions", headers: { "x-uid": "1" },
       headers: { "x-uid": "42" },
       payload: { model: "whatever", messages: CHAT_MESSAGES, stream: true },
     });
@@ -140,7 +140,7 @@ describe("/v1/chat/completions (OpenAI compat)", () => {
 
     const res = await app.inject({
       method: "POST",
-      url: "/v1/chat/completions",
+      url: "/v1/chat/completions", headers: { "x-uid": "1" },
       payload: { messages: [{ role: "user", content: "问" }] },
     });
 
@@ -173,7 +173,7 @@ describe("/v1/chat/completions (OpenAI compat)", () => {
 
     const res = await app.inject({
       method: "POST",
-      url: "/v1/chat/completions",
+      url: "/v1/chat/completions", headers: { "x-uid": "1" },
       payload: { messages: [{ role: "user", content: "问" }], stream: true },
     });
     const chunks = parseSse(res.body);
@@ -198,13 +198,13 @@ describe("/v1/chat/completions (OpenAI compat)", () => {
       },
     } as Parameters<typeof buildServer>[0]);
 
-    const empty = await app.inject({ method: "POST", url: "/v1/chat/completions", payload: { messages: [] } });
+    const empty = await app.inject({ method: "POST", url: "/v1/chat/completions", headers: { "x-uid": "1" }, payload: { messages: [] } });
     expect(empty.statusCode).toBe(400);
     expect(empty.json().error.type).toBe("invalid_request_error");
 
     const notUser = await app.inject({
       method: "POST",
-      url: "/v1/chat/completions",
+      url: "/v1/chat/completions", headers: { "x-uid": "1" },
       payload: { messages: [{ role: "user", content: "问" }, { role: "assistant", content: "答" }] },
     });
     expect(notUser.statusCode).toBe(400);
