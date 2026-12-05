@@ -110,7 +110,7 @@ fi
 echo "--- [1/5] MySQL mind_base: apply drop migrations ---"
 for m in "${MIGRATIONS[@]}"; do
   if [ "$DRY_RUN" = "1" ]; then
-    echo "[dry-run] $COMPOSE exec -T mysql mysql -uroot ... $MYSQL_DATABASE < $(basename "$m")"
+    echo "[dry-run] $COMPOSE exec -T mysql mysql -uroot ... ${MYSQL_DATABASE:-mind_base} < $(basename "$m")"
   else
     $COMPOSE exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' < "$m"
     echo "applied: $(basename "$m")"
@@ -137,7 +137,12 @@ mongo_eval mind_base_ts '["vec_pages","vec_tasks"].forEach(c=>db.getCollection(c
 
 # ── 4. Milvus: drop two collections, keep cloud_drive ───────────────────────
 echo "--- [4/5] Milvus: drop bilibili_videos + kg_entities (cloud_drive kept) ---"
-MILVUS_URI="${MILVUS_URI:-http://127.0.0.1:19530}"
+# Milvus RESTful API (proxy.http.port, default 9091 in this stack). The gRPC
+# port 19530 is NOT the REST endpoint; set MILVUS_URI explicitly if you expose
+# a different proxy REST port. When REST is disabled (proxy.http.port empty),
+# the drop below 404s — drop the two collections with the Milvus SDK instead
+# (app-ts ships @zilliz/milvus2-sdk-node; database must be mind_base_ts).
+MILVUS_URI="${MILVUS_URI:-http://127.0.0.1:9091}"
 MILVUS_AUTH_ARGS=()
 if [ -n "${MILVUS_TOKEN:-}" ]; then
   MILVUS_AUTH_ARGS=(-H "Authorization: Bearer $MILVUS_TOKEN")
