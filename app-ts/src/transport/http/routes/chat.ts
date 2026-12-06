@@ -1,5 +1,8 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ChatService } from "../../../services/chat.js";
+import type { ChatTurnManager } from "../../../services/chat-turn-manager.js";
+import { streamChatTurn } from "../turn-stream.js";
 import type { RAGService } from "../../../rag/service.js";
 import type { SessionDocumentRepository } from "../../../repository/session-docs.js";
 import type { SearchScope } from "../../../context/types.js";
@@ -49,6 +52,8 @@ export function registerChatRoutes(
     rag?: Pick<RAGService, "search">;
     /** Chat model catalog (config/model.json); absent = loaded from the default file once */
     chatModels?: ChatModelCatalog;
+    /** Durable turn runner; absent = legacy inline streaming (tests/older deployments) */
+    turns?: ChatTurnManager;
   },
 ): void {
   // User-selectable chat models (config/model.json). Loaded once per app instance
@@ -284,6 +289,38 @@ export function registerChatRoutes(
         ? body.scope.uploadUuids.filter((u): u is string => typeof u === "string" && u.trim().length > 0).slice(0, 100)
         : [];
       const scope: SearchScope = requestedUploadUuids.length > 0 ? { uploadUuids: requestedUploadUuids } : {};
+
+      // Durable turn path (default in production): the run is detached from this
+      // HTTP request, so disconnects/refreshes no longer cancel generation and a
+      // client can re-attach via GET /chat/turns/:id/stream?after=<seq>.
+      if (deps.turns) {
+        const sessionId = body.chat_session_id ?? body.session_id ?? randomUUID();
+        const turn = await deps.turns.start({
+          query,
+          sessionId,
+          uid,
+          clientKey: hashClientKey(req.ip ?? ""),
+          agentName: body.agent_name,
+          scope,
+          ...(images.length > 0 ? { images } : {}),
+          ...(Array.isArray(body.skill_ids) && body.skill_ids.some((s) => typeof s === "string")
+            ? { skillIds: body.skill_ids.filter((s): s is string => typeof s === "string") }
+            : {}),
+          ...(typeof body.coding_plan_model === "string" && body.coding_plan_model.trim()
+            ? { model: body.coding_plan_model.trim().slice(0, 200) }
+            : {}),
+          ...(requestedModel ? { chatModel: requestedModel } : {}),
+          ...(typeof body.regenerate_from_msg_id === "string" && body.regenerate_from_msg_id.trim()
+            ? { regenerateFromMsgId: body.regenerate_from_msg_id.trim().slice(0, 100) }
+            : {}),
+          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+          ...(board ? { board } : {}),
+          ...(academic ? { academicProjectId: academic.projectId } : {}),
+          requestId: (req as unknown as { requestId?: string }).requestId,
+        });
+        await streamChatTurn(deps.turns, turn.id, uid, 0, reply);
+        return;
+      }
 
       // Declare takeover of the raw response (SSE writes directly to reply.raw, Fastify no longer intervenes)
       reply.hijack();

@@ -1,38 +1,27 @@
-import { MongoClient, type Collection, type Db } from "mongodb";
-import { config } from "../../config/index.js";
+import { type Collection } from "mongodb";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import type { ResearchExperiment, ResearchExperimentRepository } from "../research-experiments.js";
 
 const log = createLogger("MONGO");
 
 /** MongoDB research experiment store (mind_base_ts.research_experiments). */
 export class MongoResearchExperimentRepository implements ResearchExperimentRepository {
-  private constructor(
-    private readonly client: MongoClient,
-    private readonly db: Db,
-    private readonly runs: Collection<ResearchExperiment>,
-  ) {}
+  private constructor(private readonly runs: Collection<ResearchExperiment>) {}
 
-  static async connect(): Promise<MongoResearchExperimentRepository | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the experiment indexes.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoResearchExperimentRepository> {
+    const runs = conn.db.collection<ResearchExperiment>("research_experiments");
     try {
-      await client.connect();
-      const db = client.db(database);
-      const runs = db.collection<ResearchExperiment>("research_experiments");
       await runs.createIndex({ id: 1 }, { unique: true });
       await runs.createIndex({ uid: 1, projectId: 1, createdAt: -1 });
       await runs.createIndex({ status: 1, createdAt: 1 });
-      return new MongoResearchExperimentRepository(client, db, runs);
     } catch (err) {
-      log.warn("[EXPERIMENT] Mongo research_experiments connect failed: " + (err instanceof Error ? err.message : err));
-      await client.close().catch(() => {});
-      return null;
+      log.warn("[EXPERIMENT] Mongo research_experiments index creation failed (queries stay correct): " + (err instanceof Error ? err.message : err));
     }
+    return new MongoResearchExperimentRepository(runs);
   }
 
   async create(exp: ResearchExperiment): Promise<void> {
@@ -62,9 +51,5 @@ export class MongoResearchExperimentRepository implements ResearchExperimentRepo
   async removeByProject(uid: string, projectId: string): Promise<number> {
     const result = await this.runs.deleteMany({ uid, projectId });
     return result.deletedCount;
-  }
-
-  async close(): Promise<void> {
-    await this.client.close();
   }
 }

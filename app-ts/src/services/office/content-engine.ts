@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 
 import { PromptRegistry } from "../../agent/prompts/loader.js";
 import { config } from "../../config/index.js";
+import { isAiGatewayConfigured } from "../../infra/ai-gateway.js";
 import { createGatewayModel } from "../../llm/provider.js";
 import {
   DOCUMENT_TEMPLATE_IDS,
@@ -609,7 +610,7 @@ export function createGatewayTextGenerator(
 ): TextGenerationPort {
   return {
     async generate(input: GenerateInput): Promise<string> {
-      if (!config.aiGateway.baseUrl || !config.aiGateway.apiKey) {
+      if (!isAiGatewayConfigured()) {
         throw new ContentEngineError("disabled", "AI 网关未配置（缺少 AI_GATEWAY__API_KEY），无法生成文档内容");
       }
       try {

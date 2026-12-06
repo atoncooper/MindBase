@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "samples:office": "tsx scripts/office-samples.ts",
     "audit:office": "tsx scripts/office-structure-audit.ts",
-    "eval:office": "tsx scripts/office-visual-regression.ts"
+    "eval:office": "tsx scripts/office-visual-regression.ts",
+    "research:eval": "tsx scripts/research-eval.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^2.0.113",

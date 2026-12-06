@@ -23,7 +23,9 @@ import { SummaryModal } from "./summary-modal";
 import { academicApi, chatApi, codingPlanApi, type AcademicProjectSummary, type ChatModel, type ChatSession, type ChatMessage as ApiChatMessage, type CodingPlan, type SessionDocument } from "@/lib/api";
 import { STAGE_LABELS } from "@/components/research/research-ui";
 
-import { streamChat, artifactKey, STREAM_IDLE_TIMEOUT_MS, type ChatSource, type ChatArtifact, type ChatPlan, type StreamStep, type QueueStatus, type DelegateStatus, type ChatInteraction, type ChatUsage } from "@/lib/chat-stream";
+import { streamChat, streamChatResilient, artifactKey, STREAM_IDLE_TIMEOUT_MS, type ChatSource, type ChatArtifact, type ChatPlan, type StreamStep, type QueueStatus, type DelegateStatus, type ChatInteraction, type ChatUsage } from "@/lib/chat-stream";
+import { emitAppToast } from "@/lib/app-toast";
+import { isPageHidden, maybeEnableBrowserNotifications, notifyTurnComplete } from "@/lib/browser-notify";
 import type { ChatMessageData, ChatSessionSummary } from "./types";
 
 // 用户显式选择的聊天模型：kind + value 的 JSON。显式选择优先于 Coding Plan
@@ -539,6 +541,12 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
   // so the URL-sync effect cannot briefly snap back to the previous ?session=.
   const pendingSessionRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // Durable turn: current turn id + last received event seq (used by the
+  // resilient stream to reconnect with after=<seq>) and turns already resumed
+  // on this page (refresh recovery runs once per turn).
+  const currentTurnRef = useRef<string | null>(null);
+  const lastSeqRef = useRef(0);
+  const resumedTurnsRef = useRef<Set<string>>(new Set());
 
   // ---- 科研项目上下文（/chat?academic_project=<id>）----
   // 只用于顶部横幅展示；请求体字段直接取 props。拉取失败静默降级为普通聊天，
@@ -739,6 +747,154 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
     };
   }, [activeSessionId]);
 
+
+  // ---- Refresh recovery: attach to a turn that was still running when the page
+  // was reloaded. History already contains the pending assistant bubble; replaying
+  // frames from seq 0 rebuilds its content/tools/plan and then follows live. ----
+  const probedSessionsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!activeSessionId || isStreaming) return;
+    const session = sessions.find((s) => s.id === activeSessionId);
+    if (!session?.historyLoaded || probedSessionsRef.current.has(activeSessionId)) return;
+    probedSessionsRef.current.add(activeSessionId);
+    const sessionId = activeSessionId;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { turn } = await chatApi.getActiveTurn(sessionId);
+        if (!turn || cancelled || resumedTurnsRef.current.has(turn.turn_id)) return;
+        const pending = [...session.messages]
+          .reverse()
+          .find((m) => m.role === "assistant" && m.status === "pending");
+        if (!pending) return;
+        resumedTurnsRef.current.add(turn.turn_id);
+        currentTurnRef.current = turn.turn_id;
+        lastSeqRef.current = 0;
+        setIsStreaming(true);
+        setStreamStartedAt(Date.now());
+        let content = pending.content ?? "";
+        let reasoning = "";
+        let flushTimer: ReturnType<typeof setTimeout> | null = null;
+        const flush = () => {
+          if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+          updateSession(sessionId, (s) => ({
+            ...s,
+            messages: s.messages.map((m) =>
+              m.id === pending.id ? { ...m, content, status: "pending", ...(reasoning ? { reasoning } : {}) } : m,
+            ),
+          }));
+        };
+        const schedule = () => {
+          if (flushTimer) return;
+          flushTimer = setTimeout(() => { flushTimer = null; flush(); }, 80);
+        };
+        const callbacks: Parameters<typeof streamChatResilient>[2] = {
+          onFrame: () => undefined,
+          onChunk: (acc) => { content = acc; schedule(); },
+          onReasoning: (acc) => { reasoning = acc; schedule(); },
+          onSeq: (seq) => { lastSeqRef.current = seq; },
+          onSources: (sources) => {
+            updateSession(sessionId, (s) => ({
+              ...s,
+              messages: s.messages.map((m) => (m.id === pending.id ? { ...m, sources } : m)),
+            }));
+          },
+          onArtifact: (artifact) => {
+            updateSession(sessionId, (s) => ({
+              ...s,
+              messages: s.messages.map((m) => {
+                if (m.id !== pending.id) return m;
+                const existing = m.artifacts ?? [];
+                const key = artifactKey(artifact);
+                if (key && existing.some((a) => artifactKey(a) === key)) return m;
+                return { ...m, artifacts: [...existing, artifact] };
+              }),
+            }));
+          },
+          onStep: (step) => {
+            updateSession(sessionId, (s) => ({
+              ...s,
+              messages: s.messages.map((m) => {
+                if (m.id !== pending.id) return m;
+                const existing = m.reasoningSteps ?? [];
+                const idx = existing.findIndex((r) => r.step === step.step);
+                const nextStep = { ...step, sources: step.sources ?? [] };
+                const next = idx >= 0
+                  ? existing.map((r, i) => (i === idx ? { ...r, ...nextStep } : r))
+                  : [...existing, nextStep];
+                return { ...m, reasoningSteps: next as never };
+              }),
+            }));
+          },
+          onPlan: (plan) => {
+            updateSession(sessionId, (s) => ({
+              ...s,
+              messages: s.messages.map((m) => (m.id === pending.id ? { ...m, plan } : m)),
+            }));
+          },
+          onUsage: (usage) => {
+            updateSession(sessionId, (s) => ({
+              ...s,
+              messages: s.messages.map((m) => (m.id === pending.id ? { ...m, usage: usage as never } : m)),
+            }));
+          },
+          onError: (message) => {
+            updateSession(sessionId, (s) => ({
+              ...s,
+              messages: s.messages.map((m) => (m.id === pending.id ? { ...m, status: "failed", error: message } : m)),
+            }));
+          },
+          onComplete: () => {
+            flush();
+            setIsStreaming(false);
+            setStreamStartedAt(null);
+            if (isPageHidden()) {
+              notifyTurnComplete({
+                title: "对话已完成",
+                body: content,
+                sessionId,
+                turnId: turn.turn_id,
+              });
+            }
+            currentTurnRef.current = null;
+            refreshSessions();
+          },
+        };
+        const stream = await chatApi.resumeTurnStream(turn.turn_id, 0);
+        if (cancelled) return;
+        await streamChatResilient(
+          stream,
+          { turnId: turn.turn_id, resume: (after: number) => chatApi.resumeTurnStream(turn.turn_id, after) },
+          callbacks,
+        );
+      } catch {
+        if (!cancelled) setIsStreaming(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId, isStreaming, sessions, updateSession, refreshSessions]);
+
+  // ---- Completion notifications: turns that finished while the tab was away. ----
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await chatApi.listTurnNotifications(true);
+        if (cancelled || res.notifications.length === 0) return;
+        const first = res.notifications[0];
+        emitAppToast("success", first.title + (first.preview ? "：" + first.preview : ""));
+        await chatApi.markTurnNotificationsRead(res.notifications.map((n) => n.id));
+      } catch {
+        // notification centre is best-effort; never blocks chat
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // The chat route is a full-viewport app shell: lock the document scroll so
   // a long conversation can never turn the page (and the composer) into the
   // scroll container. The message viewport below owns all scrolling.
@@ -936,6 +1092,8 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
       const updateActiveSession = (updater: (s: UISession) => UISession) =>
         updateSession(sessionId, updater);
       setIsStreaming(true);
+      // First send is a user gesture → safe to ask for notification permission once.
+      void maybeEnableBrowserNotifications();
       setQuotaBlock(null); // 新一轮开始：清掉上一轮的额度横幅
       setLoadError(null); // 上一轮的失败提示随新一轮消失
       let turnError: string | undefined;
@@ -994,7 +1152,7 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
       };
 
       try {
-        const stream = await chatApi.askStream(
+        const ask = await chatApi.askStream(
           {
             question,
             chat_session_id: sessionId,
@@ -1024,13 +1182,24 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
           },
           controller.signal
         );
+        const stream = ask.stream;
+        const turnId = ask.turnId;
+        if (turnId) currentTurnRef.current = turnId;
+        lastSeqRef.current = 0;
 
-        await streamChat(
-          stream,
-          {
+        const callbacks: Parameters<typeof streamChat>[1] = {
             // 任意帧都算活动（心跳 ":" 与空帧不算），用于空闲看门狗。
-            onFrame: () => {
+            onFrame: (frame) => {
               noteStreamActivity();
+              if (frame.type === "done") lastSeqRef.current = lastSeqRef.current;
+            },
+            // Durable turn: remember the server turn id + last event seq so a
+            // dropped connection can resume with after=<seq>.
+            onTurn: (info) => {
+              if (!currentTurnRef.current && info.turnId) currentTurnRef.current = info.turnId;
+            },
+            onSeq: (seq) => {
+              lastSeqRef.current = seq;
             },
             // 本轮真实 token 消费（后端 usage 帧，done 之前到达）：挂到本轮
             // assistant 消息上，由消息底部「本次 N tokens」角标展示。
@@ -1232,10 +1401,30 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
                   m.id === assistantMsgId && m.status === "pending" ? { ...m, status: "completed" } : m
                 ),
               }));
+              // Finished while the tab is hidden: OS-level notification (the
+              // in-app toast covers the return-to-tab path).
+              if (isPageHidden()) {
+                notifyTurnComplete({
+                  title: "对话已完成",
+                  body: question,
+                  sessionId,
+                  turnId: turnId ?? currentTurnRef.current ?? undefined,
+                });
+              }
             },
-          },
-          controller.signal
-        );
+        };
+
+        if (turnId) {
+          await streamChatResilient(
+            stream,
+            { turnId, resume: (after: number) => chatApi.resumeTurnStream(turnId, after) },
+            callbacks,
+            controller.signal
+          );
+        } else {
+          // Legacy/older backend without durable turns: single-shot stream.
+          await streamChat(stream, callbacks, controller.signal);
+        }
 
         if (idleTimedOut) {
           const message = idleTimeoutMessage();
@@ -1282,6 +1471,7 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         setIsStreaming(false);
         setStreamStartedAt(null);
         abortRef.current = null;
+        currentTurnRef.current = null;
         void backfillMessageIds(sessionId);
       }
       return { ok: !turnError, ...(turnError ? { error: turnError } : {}), hasContent: latestContent.length > 0 };
@@ -1576,6 +1766,10 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
   const onEditCancel = useCallback(() => setEditingMessageId(null), []);
 
   const handleStop = useCallback(() => {
+    // Explicit stop = server-side cancel (durable turns keep running otherwise).
+    const turnId = currentTurnRef.current;
+    currentTurnRef.current = null;
+    if (turnId) void chatApi.cancelTurn(turnId).catch(() => undefined);
     abortRef.current?.abort();
     setIsStreaming(false);
     setStreamStartedAt(null);

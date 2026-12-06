@@ -16,6 +16,25 @@ function fakeCapabilities(vision: boolean, source: "override" | "openrouter" | "
   return { get: () => ({ vision, toolCalls: false, source }) } as unknown as ModelCapabilityRegistry;
 }
 
+/**
+ * Connection settings are injected by infra/service-clients in production
+ * (createOcrClientFromConfig); tests pin them explicitly.
+ */
+function makeOcr(
+  model: string,
+  capabilities: ModelCapabilityRegistry,
+  generate: (system: string, dataUrl: string) => Promise<string>,
+): GatewayVisionOcr {
+  return new GatewayVisionOcr({
+    model,
+    prompt: "OCR prompt",
+    timeoutMs: 5000,
+    maxImageBytes: 10 * 1024 * 1024,
+    capabilities,
+    generate,
+  });
+}
+
 describe("image document routing", () => {
   it("isImageDocument / imageMimeFor", () => {
     expect(isImageDocument("scan.PNG")).toBe(true);
@@ -53,7 +72,7 @@ describe("image document routing", () => {
 
 describe("GatewayVisionOcr", () => {
   it("fails fast when the configured model is not vision-capable (positive knowledge)", async () => {
-    const ocr = new GatewayVisionOcr("qwen3-max", fakeCapabilities(false, "override"), async () => "不应被调用");
+    const ocr = makeOcr("qwen3-max", fakeCapabilities(false, "override"), async () => "不应被调用");
     await expect(ocr.recognize("x.png", PNG, "image/png")).rejects.toMatchObject({
       kind: "config",
       message: expect.stringContaining("不支持视觉输入"),
@@ -61,7 +80,7 @@ describe("GatewayVisionOcr", () => {
   });
 
   it("unknown model (registry default, text-only guess) passes through — Higress-only models like qwen-vl-ocr", async () => {
-    const ocr = new GatewayVisionOcr("qwen-vl-ocr", fakeCapabilities(false, "default"), async (_s, dataUrl) => {
+    const ocr = makeOcr("qwen-vl-ocr", fakeCapabilities(false, "default"), async (_s, dataUrl) => {
       expect(dataUrl).toBe(`data:image/png;base64,${PNG.toString("base64")}`);
       return "识别结果";
     });
@@ -70,7 +89,7 @@ describe("GatewayVisionOcr", () => {
 
   it("passes a base64 data URL to the vision model and returns its text", async () => {
     let captured: string | undefined;
-    const ocr = new GatewayVisionOcr("qwen/qwen-vl-ocr", fakeCapabilities(true), async (_system, dataUrl) => {
+    const ocr = makeOcr("qwen/qwen-vl-ocr", fakeCapabilities(true), async (_system, dataUrl) => {
       captured = dataUrl;
       return "  识别结果  ";
     });
@@ -80,14 +99,14 @@ describe("GatewayVisionOcr", () => {
   });
 
   it("wraps upstream failures as kind=upstream", async () => {
-    const ocr = new GatewayVisionOcr("qwen/qwen-vl-ocr", fakeCapabilities(true), async () => {
+    const ocr = makeOcr("qwen/qwen-vl-ocr", fakeCapabilities(true), async () => {
       throw new Error("ECONNREFUSED");
     });
     await expect(ocr.recognize("x.png", PNG, "image/png")).rejects.toMatchObject({ kind: "upstream" });
   });
 
   it("empty OCR result is an upstream error, not silent success", async () => {
-    const ocr = new GatewayVisionOcr("qwen/qwen-vl-ocr", fakeCapabilities(true), async () => "");
+    const ocr = makeOcr("qwen/qwen-vl-ocr", fakeCapabilities(true), async () => "");
     await expect(ocr.recognize("x.png", PNG, "image/png")).rejects.toMatchObject({ kind: "upstream" });
   });
 });

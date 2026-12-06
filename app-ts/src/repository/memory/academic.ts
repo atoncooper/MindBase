@@ -224,6 +224,12 @@ function newLiteratureEntry(
     ...(input.notes !== undefined ? { notes: input.notes } : {}),
     ...(input.readingStatus !== undefined ? { readingStatus: input.readingStatus } : {}),
     ...(input.keywords !== undefined ? { keywords: [...input.keywords] } : {}),
+    ...(input.screeningStatus !== undefined ? { screeningStatus: input.screeningStatus } : {}),
+    ...(input.exclusionReason !== undefined ? { exclusionReason: input.exclusionReason } : {}),
+    ...(input.qualityScore !== undefined ? { qualityScore: input.qualityScore } : {}),
+    ...(input.extraction !== undefined ? { extraction: { ...input.extraction } } : {}),
+    ...(input.fullTextUrl !== undefined ? { fullTextUrl: input.fullTextUrl } : {}),
+    ...(input.citationCount !== undefined ? { citationCount: input.citationCount } : {}),
     source: input.source ?? "manual",
     verified: false,
     importedAt: at,
@@ -627,6 +633,12 @@ export class MemoryAcademicStore
     if (patch.notes !== undefined) next.notes = patch.notes;
     if (patch.readingStatus !== undefined) next.readingStatus = patch.readingStatus;
     if (patch.keywords !== undefined) next.keywords = [...patch.keywords];
+    if (patch.screeningStatus !== undefined) next.screeningStatus = patch.screeningStatus;
+    if (patch.exclusionReason !== undefined) next.exclusionReason = patch.exclusionReason;
+    if (patch.qualityScore !== undefined) next.qualityScore = patch.qualityScore;
+    if (patch.extraction !== undefined) next.extraction = { ...patch.extraction };
+    if (patch.fullTextUrl !== undefined) next.fullTextUrl = patch.fullTextUrl;
+    if (patch.citationCount !== undefined) next.citationCount = patch.citationCount;
     this.literature.set(entry.id, next);
     return copy(next);
   }

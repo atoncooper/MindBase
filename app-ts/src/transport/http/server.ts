@@ -3,6 +3,8 @@ import Fastify, { type FastifyReply, type FastifyRequest, type FastifyError } fr
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import type { ChatService } from "../../services/chat.js";
+import type { ChatTurnManager } from "../../services/chat-turn-manager.js";
+import type { ChatTurnNotificationRepository } from "../../repository/chat-turns.js";
 import type { AgentHarness } from "../../harness/app.js";
 import type { RAGService } from "../../rag/service.js";
 import type { SessionDocumentRepository } from "../../repository/session-docs.js";
@@ -24,6 +26,7 @@ import type { QuotaService } from "../../services/quota.js";
 import type { UsageLedgerRepository } from "../../repository/usage-ledger.js";
 import type { UsageReconciliationJob } from "../../services/usage-reconciliation.js";
 import { registerChatRoutes } from "././routes/chat.js";
+import { registerChatTurnRoutes } from "././routes/chat-turns.js";
 import { registerPlanRoutes } from "././routes/plans.js";
 import type { PlanRunner, PlanRuntimeStats } from "../../agent/dag/runner.js";
 import type { PlanRunEngine } from "../../agent/dag/state.js";
@@ -35,6 +38,18 @@ import { registerQuizRoutes } from "././routes/quiz.js";
 
 import { registerSkillsRoutes } from "././routes/skills.js";
 import { registerAcademicRoutes } from "././routes/academic.js";
+import { registerAcademicReviewRoutes } from "././routes/academic-review.js";
+import { registerResearchCollabRoutes } from "././routes/research-collab.js";
+import { registerAcademicLibraryRoutes } from "././routes/academic-library.js";
+import { registerAcademicWritingRoutes } from "././routes/academic-writing.js";
+import { registerAcademicAdviceRoutes } from "././routes/academic-advice.js";
+import { registerAcademicAiRoutes } from "././routes/academic-ai.js";
+import type { AcademicAiRouteDeps } from "././routes/academic-ai.js";
+import type { AcademicReviewRouteDeps } from "././routes/academic-review.js";
+import type { ResearchCollabRouteDeps } from "././routes/research-collab.js";
+import type { AcademicLibraryRouteDeps } from "././routes/academic-library.js";
+import type { AcademicWritingRouteDeps } from "././routes/academic-writing.js";
+import type { AcademicAdviceRouteDeps } from "././routes/academic-advice.js";
 import { registerNotificationRoutes } from "././routes/notifications.js";
 import { registerAutopilotRoutes } from "././routes/autopilot.js";
 import { registerResearchRoutes } from "././routes/research.js";
@@ -98,6 +113,10 @@ export interface BuildServerOptions {
   chatStores?: { sessions: ChatSessionRepository; messages: MessageRepository };
   /** durable chat image storage (MinIO); absent → history returns legacy inline data URLs */
   chatImages?: import("../../repository/chat-images.js").ChatImageStorage;
+  /** durable turn runner (resume / background / notifications); absent = inline SSE */
+  chatTurns?: ChatTurnManager;
+  /** in-app completion notifications store; absent = notification routes return empty */
+  chatTurnNotifications?: ChatTurnNotificationRepository | null;
   /** member quota gate; absent → /quota/summary not registered */
   quota?: QuotaService;
   /** usage ledger; null still registers /internal/ai-usage (204 sink) */
@@ -118,6 +137,22 @@ export interface BuildServerOptions {
   skills?: { manager: SkillManager; store: SkillStoreClient };
   /** academic workspace; absent = /academic/* not registered */
   academic?: import("../../services/research/academic.js").AcademicService;
+  /** research P1/P2 review surface (multi-source search/saved searches/screening/
+   * PRISMA/narrative review/library export/LLM autopilot); absent = not registered */
+  academicReview?: AcademicReviewRouteDeps;
+  /** collaboration surface (members/comments/shares + public snapshot); absent = not registered */
+  researchCollab?: ResearchCollabRouteDeps;
+  /** global literature library (cross-project aggregation + import/export/copy);
+   * absent = /academic/library/* not registered */
+  academicLibrary?: AcademicLibraryRouteDeps;
+  /** writing/delivery surface (citation render/figures/compliance/review simulation/
+   * language check/PDF export); absent = not registered */
+  academicWriting?: AcademicWritingRouteDeps;
+  /** AI-generated per-stage advice (read-only stage-advice card); absent = route not registered */
+  academicAdvice?: AcademicAdviceRouteDeps;
+  /** read-only Research Copilot suggestions (search strategy/summary/screening/review/
+   * citations); absent = /academic/**\/ai/* not registered */
+  academicAi?: AcademicAiRouteDeps;
   /** Word import/export (docs/manuscript-docx.md); absent = those routes are not registered */
   manuscriptDocx?: import("../../services/research/manuscript-docx.js").ManuscriptDocxService;
   approvals?: import("../../services/research/research-approval.js").ResearchApprovalService;
@@ -164,7 +199,7 @@ export async function buildServer(opts: BuildServerOptions) {
     // internal TLS (stage 2): enabled → HTTPS on the same port, else plain HTTP
     ...(tls ? { https: tls } : {}),
   });
-  await app.register(cors, { origin: true });
+  await app.register(cors, { origin: true, exposedHeaders: ["X-Turn-Id", "X-Request-Id", "X-Trace-Id"] });
   await app.register(multipart, { limits: { fileSize: MAX_UPLOAD_BYTES } });
 
   // ---- Middleware: requestId + request context + security response headers ----
@@ -276,7 +311,10 @@ export async function buildServer(opts: BuildServerOptions) {
   if (opts.quota) {
     registerQuotaRoutes(app, { quota: opts.quota, ledger: opts.ledger ?? null });
   }
-  registerChatRoutes(app, { chat: opts.chat, sessionDocs: opts.sessionDocs, chatImages: opts.chatImages, ocr: opts.ocr, limiter, capabilities: opts.capabilities, rag: opts.rag, chatModels: opts.chatModels });
+  registerChatRoutes(app, { chat: opts.chat, sessionDocs: opts.sessionDocs, chatImages: opts.chatImages, ocr: opts.ocr, limiter, capabilities: opts.capabilities, rag: opts.rag, chatModels: opts.chatModels, turns: opts.chatTurns });
+  if (opts.chatTurns) {
+    registerChatTurnRoutes(app, { turns: opts.chatTurns, notifications: opts.chatTurnNotifications ?? null });
+  }
   if (opts.plans) registerPlanRoutes(app, opts.plans);
   if (opts.skills) {
     registerSkillsRoutes(app, opts.skills);
@@ -307,6 +345,17 @@ export async function buildServer(opts: BuildServerOptions) {
         quota: opts.quota,
         metrics: opts.researchMetrics,
       });
+    // research P1/P2 (plan/1.0.25): literature/screening/narrative/autopilot-LLM
+    // review endpoints and the collaboration surface. Registered only when the
+    // composition root assembled the services (academic on, config switches).
+    if (opts.academicReview) registerAcademicReviewRoutes(app, opts.academicReview);
+    if (opts.researchCollab) registerResearchCollabRoutes(app, opts.researchCollab);
+    if (opts.academicLibrary) registerAcademicLibraryRoutes(app, opts.academicLibrary);
+    if (opts.academicWriting) registerAcademicWritingRoutes(app, opts.academicWriting);
+    if (opts.academicAdvice) registerAcademicAdviceRoutes(app, opts.academicAdvice);
+    // Research Copilot (plan/1.0.27): read-only AI suggestions; the service
+    // answers 503 itself when the AI gateway is not configured.
+    if (opts.academicAi) registerAcademicAiRoutes(app, opts.academicAi);
     if (opts.notifications) registerNotificationRoutes(app, { notifications: opts.notifications });
     if (opts.aiTasks) registerAiTaskRoutes(app, opts.aiTasks);
     if (opts.autopilot)

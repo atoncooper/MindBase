@@ -1,6 +1,6 @@
-import { MongoClient, type Db, type Collection } from "mongodb";
-import { config } from "../../config/index.js";
+import { type Db, type Collection } from "mongodb";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import type { QuizResumePlan, QuizResumeStore } from "../quiz-resume.js";
 
 const log = createLogger("MONGO");
@@ -38,32 +38,21 @@ function toPlan(doc: ResumeDoc): QuizResumePlan {
 export class MongoQuizResumeStore implements QuizResumeStore {
   private readonly plans: Collection<ResumeDoc>;
 
-  private constructor(
-    private readonly client: MongoClient,
-    db: Db,
-  ) {
+  private constructor(db: Db) {
     this.plans = db.collection<ResumeDoc>("quiz_resume_plans");
   }
 
-  static async connect(): Promise<MongoQuizResumeStore | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the resume index.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoQuizResumeStore> {
+    const store = new MongoQuizResumeStore(conn.db);
     try {
-      await client.connect();
-      await client.db("admin").command({ ping: 1 });
-      const db = client.db(database);
-      const store = new MongoQuizResumeStore(client, db);
       await store.plans.createIndex({ uid: 1, quizUuid: 1 }, { unique: true });
-      return store;
     } catch (err) {
-      log.warn(`[MONGO] quiz-resume connect failed, falls back to memory: ${err instanceof Error ? err.message : err}`);
-      await client.close().catch(() => undefined);
-      return null;
+      log.warn(`[MONGO] quiz-resume index creation failed (queries stay correct): ${err instanceof Error ? err.message : err}`);
     }
+    return store;
   }
 
   async save(plan: QuizResumePlan): Promise<void> {

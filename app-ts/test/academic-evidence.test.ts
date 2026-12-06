@@ -841,14 +841,17 @@ describe("academic_evidence tool", () => {
 // ---------------------------------------------------------------------------
 
 let mongo: import("../src/repository/mongo/academic-evidence.js").MongoAcademicEvidenceStore | null = null;
+let conn: import("../src/infra/mongo.js").MongoConnection | null = null;
 
 beforeAll(async () => {
+  const { connectMongo } = await import("../src/infra/mongo.js");
   const { MongoAcademicEvidenceStore } = await import("../src/repository/mongo/academic-evidence.js");
-  mongo = await MongoAcademicEvidenceStore.connect();
+  conn = await connectMongo();
+  mongo = conn ? await MongoAcademicEvidenceStore.connect(conn) : null;
 }, 15_000);
 
 afterAll(async () => {
-  await mongo?.close();
+  await conn?.close();
 });
 
 describe("MongoAcademicEvidenceStore", () => {

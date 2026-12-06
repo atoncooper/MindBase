@@ -1,6 +1,6 @@
 import { config } from "../config/index.js";
 import { createLogger } from "../logger.js";
-import { GatewayEmbeddings, type EmbeddingsClient } from "../llm/embeddings.js";
+import type { EmbeddingsClient } from "../llm/embeddings.js";
 import { MilvusStore, type InsertRow } from "./milvus.js";
 import { SemanticChunker } from "./chunking.js";
 import { Reranker } from "./rerank.js";
@@ -8,7 +8,7 @@ import type { CollectionStats, Document, RagFilter } from "./types.js";
 
 /**
  * RAGService (cloud-drive only): the Bilibili video corpus was removed together with
- * the Bilibili domain, so the single collection is config.milvus.cloudCollection.
+ * the Bilibili domain, so the single collection is the injected Milvus cloud collection.
  * - addCloudContent: chunking → embedding → delete-then-insert (idempotent)
  * - search: over-recall (k→topN when rerank is enabled) → cloud store retrieval →
  *   rerank → top_k
@@ -48,9 +48,10 @@ export class RAGService {
   private readonly chunker: SemanticChunker;
   private readonly reranker: Reranker;
 
-  constructor(embeddings?: EmbeddingsClient, cloudStore?: MilvusStore) {
-    this.embeddings = embeddings ?? new GatewayEmbeddings();
-    this.cloudStore = cloudStore ?? new MilvusStore();
+  /** Both ports are injected by the composition root (llm gateway + Milvus store). */
+  constructor(embeddings: EmbeddingsClient, cloudStore: MilvusStore) {
+    this.embeddings = embeddings;
+    this.cloudStore = cloudStore;
     this.chunker = new SemanticChunker();
     this.reranker = new Reranker();
   }
@@ -125,7 +126,7 @@ export class RAGService {
 
   /** monthly partition for writes when enabled; search stays unpartitioned (scans all) */
   private partitionDt(): Date | undefined {
-    return config.milvus.useMonthlyPartitions ? new Date() : undefined;
+    return this.cloudStore.useMonthlyPartitions ? new Date() : undefined;
   }
 
   private buildCloudFilter(filter: RagFilter): string {

@@ -1,31 +1,17 @@
-import { Client } from "minio";
 import { Readable } from "node:stream";
-import { config } from "../config/index.js";
+import type { MinioConnection } from "../infra/minio.js";
 import type { SkillZipStore } from "./manager.js";
 
 /**
  * MinIO-backed skill zip store (skills/{uid}/{skill_id}.zip in the shared
- * bucket). Returns null when no endpoint is configured — the skills
+ * bucket). The connection is built by infra/minio and injected by the
+ * composition root; null connection = no endpoint configured → the skills
  * subsystem degrades to disabled.
  */
-export function createSkillZipStore(): SkillZipStore | null {
-  const endpoint = config.minio.endpoint;
-  if (!endpoint) return null;
-  const clean = endpoint.replace(/^https?:\/\//, "");
-  const secure = config.minio.secure || endpoint.startsWith("https://");
-  // minio-js contract: endPoint is host ONLY (no scheme, no port) — the port
-  // is a separate field. Passing "minio:9000" as endPoint throws
-  // InvalidEndPointError.
-  const host = clean.split(":")[0];
-  const port = clean.includes(":") ? Number(clean.split(":")[1]) : undefined;
-  const client = new Client({
-    endPoint: host,
-    port,
-    useSSL: secure,
-    accessKey: config.minio.accessKey,
-    secretKey: config.minio.secretKey,
-  });
-  const bucket = config.minio.bucket;
+export function createSkillZipStore(minio: MinioConnection | null): SkillZipStore | null {
+  if (!minio) return null;
+  const client = minio.client;
+  const bucket = minio.bucket;
 
   return {
     async put(key, data, contentType) {

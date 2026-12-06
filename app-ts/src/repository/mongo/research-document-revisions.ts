@@ -1,6 +1,6 @@
-import { MongoClient, type Collection, type Db, type Document as MongoDoc } from "mongodb";
-import { config } from "../../config/index.js";
+import { type Collection, type Document as MongoDoc } from "mongodb";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import type { AcademicSection } from "../academic.js";
 import type {
   DocumentRevision,
@@ -59,29 +59,19 @@ function toRevision(doc: RevisionDoc): DocumentRevision {
  * concurrent snapshots (a duplicate insert fails instead of corrupting order).
  */
 export class MongoResearchDocumentRevisionRepository implements ResearchDocumentRevisionRepository {
-  private constructor(
-    private readonly client: MongoClient,
-    private readonly db: Db,
-    private readonly revisions: Collection<RevisionDoc>,
-  ) {}
+  private constructor(private readonly revisions: Collection<RevisionDoc>) {}
 
-  static async connect(): Promise<MongoResearchDocumentRevisionRepository | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, { serverSelectionTimeoutMS: timeoutMs, connectTimeoutMS: timeoutMs });
+  /**
+   * Binds the injected Mongo connection and creates the revision index.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoResearchDocumentRevisionRepository> {
+    const revisions = conn.db.collection<RevisionDoc>(REVISIONS);
     try {
-      await client.connect();
-      const db = client.db(database);
-      const revisions = db.collection<RevisionDoc>(REVISIONS);
       await revisions.createIndex({ uid: 1, documentId: 1, version: 1 }, { unique: true });
-      return new MongoResearchDocumentRevisionRepository(client, db, revisions);
     } catch (err) {
-      log.warn(
-        "[DOCVERSION] Mongo " + REVISIONS + " connect failed: " + (err instanceof Error ? err.message : err),
-      );
-      await client.close().catch(() => {});
-      return null;
+      log.warn("[DOCVERSION] Mongo " + REVISIONS + " index creation failed (queries stay correct): " + (err instanceof Error ? err.message : err));
     }
+    return new MongoResearchDocumentRevisionRepository(revisions);
   }
 
   async create(revision: DocumentRevision): Promise<void> {
@@ -108,9 +98,5 @@ export class MongoResearchDocumentRevisionRepository implements ResearchDocument
   async removeByProject(uid: string, projectId: string): Promise<number> {
     const result = await this.revisions.deleteMany({ uid, projectId });
     return result.deletedCount;
-  }
-
-  async close(): Promise<void> {
-    await this.client.close();
   }
 }

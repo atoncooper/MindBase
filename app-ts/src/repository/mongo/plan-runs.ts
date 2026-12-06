@@ -1,42 +1,31 @@
-import { MongoClient, type Collection, type Db } from "mongodb";
-import { config } from "../../config/index.js";
+import { type Collection } from "mongodb";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import { planRunListLimit, type PlanRunRecord, type PlanRunRepository } from "../plan-runs.js";
 
 const log = createLogger("MONGO");
 
 /** MongoDB plan-run store (database mind_base_ts, collection plan_runs). */
 export class MongoPlanRunRepository implements PlanRunRepository {
-  private constructor(
-    private readonly client: MongoClient,
-    private readonly db: Db,
-    private readonly runs: Collection<PlanRunRecord>,
-  ) {}
+  private constructor(private readonly runs: Collection<PlanRunRecord>) {}
 
-  static async connect(): Promise<MongoPlanRunRepository | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the plan-run indexes.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoPlanRunRepository> {
+    const runs = conn.db.collection<PlanRunRecord>("plan_runs");
     try {
-      await client.connect();
-      const db = client.db(database);
-      const runs = db.collection<PlanRunRecord>("plan_runs");
       await runs.createIndex({ runId: 1 }, { unique: true });
       await runs.createIndex({ chatSessionId: 1, updatedAt: -1 });
       // uid-scoped plan history: GET /chat/plans sorts by updatedAt, newest first.
       await runs.createIndex({ uid: 1, updatedAt: -1 });
-      // project-scoped history: research workbench "计划" Tab (GET /chat/plans?project_id=).
+      // project-scoped history: research workbench plan Tab (GET /chat/plans?project_id=).
       await runs.createIndex({ uid: 1, projectId: 1, updatedAt: -1 });
       await runs.createIndex({ status: 1, updatedAt: -1 });
-      return new MongoPlanRunRepository(client, db, runs);
     } catch (err) {
-      log.warn("[PLAN] Mongo plan_runs connect failed: " + (err instanceof Error ? err.message : err));
-      await client.close().catch(() => {});
-      return null;
+      log.warn("[PLAN] Mongo plan_runs index creation failed (queries stay correct): " + (err instanceof Error ? err.message : err));
     }
+    return new MongoPlanRunRepository(runs);
   }
 
   async create(run: PlanRunRecord): Promise<void> {

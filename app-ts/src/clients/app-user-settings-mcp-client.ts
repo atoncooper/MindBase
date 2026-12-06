@@ -1,5 +1,4 @@
-import { config } from "../config/index.js";
-import { InternalServiceClient } from "../transport/internal-client.js";
+import { InternalServiceClient, type InternalClientOptions } from "../infra/http.js";
 
 /**
  * Per-user MCP connections live in app-user's settings domain
@@ -36,25 +35,26 @@ export interface McpServerRecord {
   expires_at?: number;
 }
 
+/** Connection options are REQUIRED: the infra factory (infra/service-clients) injects them. */
+export interface AppUserSettingsMcpClientOptions extends InternalClientOptions {
+  /** uid → connections cache TTL (ms); from config.userMcp.cacheTtlMs */
+  cacheTtlMs: number;
+}
+
 export class AppUserSettingsMcpClient extends InternalServiceClient {
   /** uid → connections; short TTL so edits appear without a per-turn M2M call. */
   private readonly cache = new Map<string, { at: number; enabled: boolean; servers: McpServerRecord[] }>();
+  private readonly cacheTtlMs: number;
 
-  constructor(opts?: { baseUrl?: string; apiKey?: string; timeoutMs?: number }) {
-    super(
-      {
-        baseUrl: opts?.baseUrl ?? config.appUserSettings.baseUrl,
-        apiKey: opts?.apiKey ?? config.appUserSettings.apiKey,
-        timeoutMs: opts?.timeoutMs ?? config.appUserSettings.timeoutMs,
-      },
-      "app-user-settings",
-    );
+  constructor(opts: AppUserSettingsMcpClientOptions) {
+    super(opts, "app-user-settings");
+    this.cacheTtlMs = opts.cacheTtlMs;
   }
 
   /** List the user's connections. fresh=true bypasses the cache (discovery). */
   async servers(uid: string, opts?: { fresh?: boolean }): Promise<{ enabled: boolean; servers: McpServerRecord[] }> {
     const cached = this.cache.get(uid);
-    if (!opts?.fresh && cached && Date.now() - cached.at < config.userMcp.cacheTtlMs) {
+    if (!opts?.fresh && cached && Date.now() - cached.at < this.cacheTtlMs) {
       return { enabled: cached.enabled, servers: cached.servers };
     }
     const res = await this.request("GET", `/internal/settings/mcp/${encodeURIComponent(uid)}`);

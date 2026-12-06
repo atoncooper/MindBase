@@ -74,9 +74,13 @@ export interface AskStreamRequest {
   reasoningEffort?: number;
   /** Regenerate: the previous turn's user msg id (excluded from model history). */
   regenerateFromMsgId?: string;
-  /** Aborted when the SSE client disconnects: cancels generation + in-flight tools
-   * and makes sure the assistant message is finalized instead of left pending. */
+  /** Aborts generation + in-flight tools; the assistant message is finalized. */
   signal?: AbortSignal;
+  /** Human-readable abort cause used when finalizing (default: client disconnect). */
+  abortReason?: string;
+  /** Boundary callback: ChatTurnManager persists the message ids so a crashed
+   * runner can finalize the pending assistant message during stale recovery. */
+  onTurnStarted?: (userMessageId: string, assistantMessageId: string) => void;
 }
 
 const log = createLogger("CHAT");
@@ -245,6 +249,7 @@ export class ChatService {
       stored?.inlineImages,
       stored?.refs,
     );
+    req.onTurnStarted?.(userMsg.id, assistantMsg.id);
 
     let history = await this.hydrateHistoryImages(
       await this.messages.recentMessages(
@@ -467,7 +472,7 @@ export class ChatService {
                 ? "长时间无输出，已中止"
                 : deadlineHit
                   ? "本轮处理超时，已中止"
-                  : "连接已断开，生成已取消",
+                  : req.abortReason ?? "连接已断开，生成已取消",
             }
           : {}),
       });
@@ -590,7 +595,7 @@ export class ChatService {
             ? "长时间无输出，已中止"
             : deadlineHit
               ? "本轮处理超时，已中止"
-              : "连接已断开，生成已取消",
+              : req.abortReason ?? "连接已断开，生成已取消",
         });
       }
       // `ticket` is non-null only once granted (admitTurn cleans up its own

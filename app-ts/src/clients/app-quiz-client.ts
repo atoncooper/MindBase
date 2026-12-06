@@ -1,5 +1,4 @@
-import { config } from "../config/index.js";
-import { InternalServiceClient } from "../transport/internal-client.js";
+import { InternalServiceClient, type InternalClientOptions } from "../infra/http.js";
 
 /**
  * Thin HTTP client for app-quiz's internal storage API
@@ -113,15 +112,9 @@ export class AppQuizError extends Error {
 }
 
 export class AppQuizClient extends InternalServiceClient {
-  constructor(opts?: { baseUrl?: string; apiKey?: string; timeoutMs?: number }) {
-    super(
-      {
-        baseUrl: opts?.baseUrl ?? config.appQuiz.baseUrl,
-        apiKey: opts?.apiKey ?? config.appQuiz.apiKey,
-        timeoutMs: opts?.timeoutMs ?? config.appQuiz.timeoutMs,
-      },
-      "app-quiz",
-    );
+  /** Connection options are REQUIRED: the infra factory (infra/service-clients) injects them. */
+  constructor(opts: InternalClientOptions) {
+    super(opts, "app-quiz");
   }
 
   protected override error(message: string, status?: number): Error {

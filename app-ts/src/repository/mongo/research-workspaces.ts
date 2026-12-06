@@ -1,38 +1,27 @@
-import { MongoClient, type Collection, type Db } from "mongodb";
-import { config } from "../../config/index.js";
+import { type Collection } from "mongodb";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import type { ResearchWorkspace, ResearchWorkspaceRepository } from "../research-workspaces.js";
 
 const log = createLogger("MONGO");
 
 /** MongoDB workspace store (mind_base_ts.research_workspaces). */
 export class MongoResearchWorkspaceRepository implements ResearchWorkspaceRepository {
-  private constructor(
-    private readonly client: MongoClient,
-    private readonly db: Db,
-    private readonly workspaces: Collection<ResearchWorkspace>,
-  ) {}
+  private constructor(private readonly workspaces: Collection<ResearchWorkspace>) {}
 
-  static async connect(): Promise<MongoResearchWorkspaceRepository | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the workspace indexes.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoResearchWorkspaceRepository> {
+    const workspaces = conn.db.collection<ResearchWorkspace>("research_workspaces");
     try {
-      await client.connect();
-      const db = client.db(database);
-      const workspaces = db.collection<ResearchWorkspace>("research_workspaces");
       await workspaces.createIndex({ workspaceId: 1 }, { unique: true });
       await workspaces.createIndex({ uid: 1, updatedAt: -1 });
       await workspaces.createIndex({ uid: 1, "projects.projectId": 1 });
-      return new MongoResearchWorkspaceRepository(client, db, workspaces);
     } catch (err) {
-      log.warn("[WORKSPACE] Mongo research_workspaces connect failed: " + (err instanceof Error ? err.message : err));
-      await client.close().catch(() => {});
-      return null;
+      log.warn("[WORKSPACE] Mongo research_workspaces index creation failed (queries stay correct): " + (err instanceof Error ? err.message : err));
     }
+    return new MongoResearchWorkspaceRepository(workspaces);
   }
 
   async create(workspace: ResearchWorkspace): Promise<void> {
@@ -81,9 +70,5 @@ export class MongoResearchWorkspaceRepository implements ResearchWorkspaceReposi
     );
     if (emptied.length > 0) await this.workspaces.deleteMany({ uid, workspaceId: { $in: emptied } });
     return removed;
-  }
-
-  async close(): Promise<void> {
-    await this.client.close();
   }
 }

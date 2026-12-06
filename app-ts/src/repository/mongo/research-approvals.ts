@@ -1,6 +1,6 @@
-import { MongoClient, type Collection, type Db } from "mongodb";
-import { config } from "../../config/index.js";
+import { type Collection } from "mongodb";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import type { ResearchApproval, ResearchApprovalRepository } from "../research-approvals.js";
 
 const log = createLogger("MONGO");
@@ -12,20 +12,14 @@ const log = createLogger("MONGO");
  * no consumedAt = not consumed, no scope = project-level approval.
  */
 export class MongoResearchApprovalRepository implements ResearchApprovalRepository {
-  private constructor(
-    private readonly client: MongoClient,
-    private readonly db: Db,
-    private readonly items: Collection<ResearchApproval>,
-  ) {}
+  private constructor(private readonly items: Collection<ResearchApproval>) {}
 
-  static async connect(): Promise<MongoResearchApprovalRepository | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, { serverSelectionTimeoutMS: timeoutMs, connectTimeoutMS: timeoutMs });
+  /**
+   * Binds the injected Mongo connection and creates the approval indexes.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoResearchApprovalRepository> {
+    const items = conn.db.collection<ResearchApproval>("research_approvals");
     try {
-      await client.connect();
-      const db = client.db(database);
-      const items = db.collection<ResearchApproval>("research_approvals");
       await items.createIndex({ id: 1 }, { unique: true });
       await items.createIndex({ uid: 1, projectId: 1, requestedAt: -1 });
       await items.createIndex({ status: 1, requestedAt: 1 });
@@ -33,12 +27,10 @@ export class MongoResearchApprovalRepository implements ResearchApprovalReposito
       // scope/consumption checks run by ResearchApprovalService.
       await items.createIndex({ uid: 1, projectId: 1, kind: 1, status: 1, requestedAt: -1 });
       await items.createIndex({ status: 1, expiresAt: 1 });
-      return new MongoResearchApprovalRepository(client, db, items);
     } catch (err) {
-      log.warn("[APPROVAL] Mongo research_approvals connect failed: " + (err instanceof Error ? err.message : err));
-      await client.close().catch(() => {});
-      return null;
+      log.warn("[APPROVAL] Mongo research_approvals index creation failed (queries stay correct): " + (err instanceof Error ? err.message : err));
     }
+    return new MongoResearchApprovalRepository(items);
   }
 
   async create(approval: ResearchApproval): Promise<void> {
@@ -60,9 +52,5 @@ export class MongoResearchApprovalRepository implements ResearchApprovalReposito
   async removeByProject(uid: string, projectId: string): Promise<number> {
     const result = await this.items.deleteMany({ uid, projectId });
     return result.deletedCount;
-  }
-
-  async close(): Promise<void> {
-    await this.client.close();
   }
 }

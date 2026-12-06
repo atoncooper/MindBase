@@ -42,7 +42,32 @@ import { createLogger } from "../../logger.js";
 import { describeValidationFailures, type ResearchValidationService } from "./research-validation.js";
 import type { ResearchStageGateService } from "./research-stage-gates.js";
 import { defaultSectionsForKind } from "./manuscript-templates.js";
-import { appendLatexReferences, appendMarkdownReferences } from "./bibliography.js";
+import { appendCitationMarkdownReferences, latexCitationReferencesBlock } from "./bibliography.js";
+import {
+  CITATION_RENDER_STYLES,
+  citationNumbersOf,
+  isCitationRenderStyle,
+  numberCitations,
+  renderCitations,
+  toCitationRenderStyle,
+  type CitationNumber,
+  type CitationRenderStyle,
+} from "./citation-render.js";
+import {
+  numberFigures,
+  renderFigureReferences,
+  renderFiguresLatex,
+  renderFiguresMarkdown,
+  type NumberedFigure,
+} from "./figures.js";
+import {
+  JOURNAL_TEMPLATE_IDS,
+  guessJournalTemplate,
+  isJournalTemplate,
+  renderLatexDocument,
+  type JournalTemplateId,
+} from "./journal-templates.js";
+import type { ResearchFigure, ResearchFigureRepository } from "../../repository/research-artifacts.js";
 
 const log = createLogger("ACADEMIC");
 
@@ -161,6 +186,36 @@ export interface AcademicServiceDeps {
   gates?: ResearchStageGateService;
   /** Optional cascade purge service; absent = purgeProject returns 503. */
   purge?: ProjectPurger;
+  /**
+   * Optional figures/tables library (repository/research-artifacts.ts). When
+   * injected, text exports resolve [[fig:key]]/[[table:key]] and append a 图表
+   * section; absent = the export simply leaves those tokens untouched.
+   */
+  figures?: Pick<ResearchFigureRepository, "list">;
+}
+
+/**
+ * Text export surface: markdown for the writing desk preview, latex for the
+ * journal-template pipeline. citations are numbered by first appearance and
+ * figures carry their resolved label so the UI can show a cited-artifact list.
+ */
+export interface RenderedAcademicDocument {
+  documentId: string;
+  title: string;
+  style: CitationRenderStyle;
+  template: JournalTemplateId;
+  citations: CitationNumber[];
+  figures: NumberedFigure[];
+  markdown: string;
+  latex: string;
+}
+
+/** Options of AcademicService.renderDocument (POST /academic/documents/:id/render). */
+export interface RenderDocumentOptions {
+  /** citation render style; absent = project citationStyle */
+  style?: string;
+  /** journal LaTeX template id; absent = guessed from targetJournal */
+  template?: string;
 }
 
 const MAX_TITLE = 200;
@@ -718,6 +773,12 @@ export class AcademicService {
     };
   }
 
+  /**
+   * Markdown/LaTeX text export (integrity-gated). Citations are rendered
+   * through citation-render so the body numbering matches the appended
+   * reference list; LaTeX bodies stay raw (formulas/\\cite/equation
+   * environments survive) and only titles/metadata are escaped.
+   */
   async exportDocument(
     uid: string,
     documentId: string,
@@ -729,20 +790,135 @@ export class AcademicService {
     // Format check first: an unknown format is a 400 regardless of gate state.
     if (kind !== "markdown" && kind !== "latex") throw new AcademicError(400, "format 仅支持 markdown / latex");
     await this.assertExportValid(uid, document.projectId, documentId, kind, options.force === true);
-    const sections = [...document.sections].sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+    const rendered = await this.renderDocumentParts(uid, document, {});
+    return { text: kind === "latex" ? rendered.latex : rendered.markdown, title: document.title };
+  }
+
+  /**
+   * Renders both text formats for the writing desk preview
+   * (POST /academic/documents/:id/render). No integrity gate: rendering is a
+   * preview, while exportDocument remains the gated deliverable path.
+   */
+  async renderDocument(
+    uid: string,
+    documentId: string,
+    options: RenderDocumentOptions = {},
+  ): Promise<RenderedAcademicDocument> {
+    const { document } = await this.getDocument(uid, documentId);
+    const rendered = await this.renderDocumentParts(uid, document, options);
+    return { documentId, title: document.title, ...rendered };
+  }
+
+  /** Resolves the requested render style; an invalid override is a 400. */
+  private resolveRenderStyle(requested: string | undefined, projectStyle: AcademicCitationStyle | undefined): CitationRenderStyle {
+    const raw = (requested ?? "").trim();
+    if (raw !== "") {
+      if (!isCitationRenderStyle(raw)) {
+        throw new AcademicError(400, "style 不合法（可选：" + CITATION_RENDER_STYLES.join(" / ") + "）");
+      }
+      return raw;
+    }
+    return toCitationRenderStyle(projectStyle);
+  }
+
+  /** Resolves the requested journal template; absent = guessed from targetJournal. */
+  private resolveJournalTemplate(requested: string | undefined, targetJournal: string | undefined): JournalTemplateId {
+    const raw = (requested ?? "").trim();
+    if (raw !== "") {
+      if (!isJournalTemplate(raw)) {
+        throw new AcademicError(400, "template 不合法（可选：" + JOURNAL_TEMPLATE_IDS.join(" / ") + "）");
+      }
+      return raw;
+    }
+    return guessJournalTemplate(targetJournal);
+  }
+
+  /**
+   * Figures visible to one document: its own rows plus project-level rows
+   * (no documentId). A figures-listing failure never blocks an export.
+   */
+  private async figuresForDocument(uid: string, documentId: string, projectId: string): Promise<ResearchFigure[]> {
+    if (!this.deps.figures) return [];
+    try {
+      const rows = await this.deps.figures.list(uid, projectId);
+      return rows.filter((figure) => figure.documentId === undefined || figure.documentId === documentId);
+    } catch (err) {
+      log.warn(
+        "[ACADEMIC] figures listing failed (export continues without figures) project_id=%s: %s",
+        projectId,
+        err instanceof Error ? err.message : String(err),
+      );
+      return [];
+    }
+  }
+
+  /**
+   * Shared markdown/latex builder used by exportDocument and renderDocument.
+   * Citation numbering is computed once over the whole document and reused for
+   * both surfaces, so the reference list always matches the in-text numbers.
+   */
+  private async renderDocumentParts(
+    uid: string,
+    document: AcademicDocument,
+    options: RenderDocumentOptions,
+  ): Promise<Omit<RenderedAcademicDocument, "documentId" | "title">> {
     const project = await this.deps.projects.get(uid, document.projectId);
     const entries = await this.deps.literature.list(uid, document.projectId);
-    const citationStyle = project?.citationStyle;
-    if (kind === "latex") {
-      const body = sections
-        .map((section) => "\\section{" + escapeLatex(section.title) + "}\n" + escapeLatex(section.content) + "\n")
-        .join("\n");
-      const text = "\\documentclass[12pt]{article}\n\\usepackage{ctex}\n\\title{" + escapeLatex(document.title) + "}\n\\begin{document}\n\\maketitle\n" + body + "\\end{document}\n";
-      return { text: appendLatexReferences(text, entries, citationStyle, escapeLatex), title: document.title };
+    const style = this.resolveRenderStyle(options.style, project?.citationStyle);
+    const template = this.resolveJournalTemplate(options.template, project?.targetJournal);
+    const figureRows = await this.figuresForDocument(uid, document.id, document.projectId);
+    const figures = numberFigures(figureRows);
+    const sections = [...document.sections].sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+    const numbering = numberCitations(sections.map((section) => section.content), entries);
+    const citations = citationNumbersOf(numbering);
+    const language = project?.language ?? "zh";
+
+    // Markdown: numbered citations + image/table blocks + same-number references.
+    const markdownSections = sections.map((section) => {
+      const cited = renderCitations(section.content, entries, style, { target: "markdown", numbers: numbering });
+      const referenced = renderFigureReferences(cited.text, figureRows, "markdown");
+      return "## " + section.title + "\n\n" + (referenced.text.trim() || "（暂无正文）");
+    });
+    let markdown = "# " + document.title + "\n\n" + markdownSections.join("\n\n") + "\n";
+    if (figures.length > 0) {
+      const figureBlock = renderFiguresMarkdown(figureRows);
+      if (figureBlock !== "") markdown = markdown.trimEnd() + "\n\n" + figureBlock + "\n";
     }
-    const body = sections.map((section) => "## " + section.title + "\n\n" + (section.content.trim() || "（暂无正文）")).join("\n\n");
-    const markdown = "# " + document.title + "\n\n" + body + "\n";
-    return { text: appendMarkdownReferences(markdown, entries, citationStyle), title: document.title };
+    markdown = appendCitationMarkdownReferences(markdown, entries, style, citations);
+
+    // LaTeX: body kept raw; [@key]/legacy keys become \\cite{key}; abstract and
+    // figures go through the journal template.
+    const abstractSection = sections.find(
+      (section) => section.key === "abstract" || /^(摘要|abstract)\b/i.test(section.title.trim()),
+    );
+    const bodyParts: string[] = [];
+    for (const section of sections) {
+      if (abstractSection !== undefined && section.key === abstractSection.key) continue;
+      const cited = renderCitations(section.content, entries, style, { target: "latex", numbers: numbering });
+      const referenced = renderFigureReferences(cited.text, figureRows, "latex");
+      bodyParts.push(
+        "\\section{" + escapeLatex(section.title) + "}\n" + (referenced.text.trim() || "% （本节暂无正文）"),
+      );
+    }
+    if (figures.length > 0) {
+      const figureBlock = renderFiguresLatex(figureRows, { escape: escapeLatex });
+      if (figureBlock !== "") bodyParts.push(figureBlock);
+    }
+    const abstract =
+      abstractSection !== undefined
+        ? renderCitations(abstractSection.content, entries, style, { target: "latex", numbers: numbering }).text.trim()
+        : "";
+    const referencesLatex = latexCitationReferencesBlock(entries, style, citations, escapeLatex);
+    const latex = renderLatexDocument({
+      template,
+      title: document.title,
+      ...(abstract !== "" ? { abstract } : {}),
+      ...(project?.keywords !== undefined && project.keywords.length > 0 ? { keywords: project.keywords } : {}),
+      ...(bodyParts.length > 0 ? { body: bodyParts.join("\n\n") } : {}),
+      ...(referencesLatex !== "" ? { references: referencesLatex } : {}),
+      language,
+    });
+    return { style, template, citations, figures, markdown, latex };
   }
 
   // ---- exports ------------------------------------------------------------

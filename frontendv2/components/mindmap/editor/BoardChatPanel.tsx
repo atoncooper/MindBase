@@ -25,7 +25,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { chatApi } from "@/lib/api";
-import { streamChat, type StreamStep } from "@/lib/chat-stream";
+import { streamChat, streamChatResilient, type StreamStep } from "@/lib/chat-stream";
+import { isPageHidden, maybeEnableBrowserNotifications, notifyTurnComplete } from "@/lib/browser-notify";
 import { Markdown } from "@/components/markdown";
 import {
   splitBoardProposalSegments,
@@ -618,6 +619,9 @@ export function BoardChatPanel({
   const [proposalStates, setProposalStates] = useState<Record<string, ProposalStatus>>({});
   const sessionRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // Durable turn bookkeeping (resume after a dropped SSE connection).
+  const turnIdRef = useRef<string | null>(null);
+  const lastSeqRef = useRef(0);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesRef = useRef(messages);
@@ -674,6 +678,9 @@ export function BoardChatPanel({
     })();
     return () => {
       cancelled = true;
+      const turnId = turnIdRef.current;
+      turnIdRef.current = null;
+      if (turnId) void chatApi.cancelTurn(turnId).catch(() => undefined);
       abortRef.current?.abort();
     };
   }, [boardTitle, retryTick]);
@@ -724,6 +731,7 @@ export function BoardChatPanel({
     ];
     setMessages([...history, { role: "assistant", text: "" }]);
     setStreaming(true);
+    void maybeEnableBrowserNotifications();
     stickToBottomRef.current = true;
 
     const controller = new AbortController();
@@ -740,10 +748,13 @@ export function BoardChatPanel({
         },
         controller.signal
       )
-      .then((stream) =>
-        streamChat(
-          stream,
-          {
+      .then(async (ask) => {
+        const turnId = ask.turnId;
+        if (turnId) {
+          turnIdRef.current = turnId;
+          lastSeqRef.current = 0;
+        }
+        const callbacks: Parameters<typeof streamChat>[1] = {
             onChunk: (accumulated) => {
               setMessages((prev) => {
                 const next = [...prev];
@@ -783,10 +794,34 @@ export function BoardChatPanel({
               // Keep any partial reply; the empty placeholder is dropped below.
               setError(message);
             },
-          },
-          controller.signal
-        )
-      )
+            onTurn: (info) => {
+              if (!turnIdRef.current && info.turnId) turnIdRef.current = info.turnId;
+            },
+            onSeq: (seq) => {
+              lastSeqRef.current = seq;
+            },
+            onComplete: () => {
+              if (!controller.signal.aborted && isPageHidden()) {
+                notifyTurnComplete({
+                  title: "板聊已完成",
+                  body: question,
+                  sessionId,
+                  turnId: turnId ?? turnIdRef.current ?? undefined,
+                });
+              }
+            },
+        };
+        if (turnId) {
+          await streamChatResilient(
+            ask.stream,
+            { turnId, resume: (after: number) => chatApi.resumeTurnStream(turnId, after) },
+            callbacks,
+            controller.signal
+          );
+        } else {
+          await streamChat(ask.stream, callbacks, controller.signal);
+        }
+      })
       .catch((err) => {
         // Stop (abort) is a user action, not a failure.
         if (isAbortError(err)) return;
@@ -795,6 +830,7 @@ export function BoardChatPanel({
       .finally(() => {
         setStreaming(false);
         abortRef.current = null;
+        if (!controller.signal.aborted) turnIdRef.current = null;
         setMessages((prev) => {
           const last = prev[prev.length - 1];
           // Drop an assistant placeholder that never received content (stopped
@@ -825,6 +861,11 @@ export function BoardChatPanel({
   }
 
   function stop(): void {
+    // Explicit stop must cancel the server-side durable turn; aborting the local
+    // fetch alone would leave the agent running in the background.
+    const turnId = turnIdRef.current;
+    turnIdRef.current = null;
+    if (turnId) void chatApi.cancelTurn(turnId).catch(() => undefined);
     abortRef.current?.abort();
   }
 

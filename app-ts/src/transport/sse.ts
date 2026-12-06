@@ -45,6 +45,7 @@ import type { Artifact, InteractionPayload, PlanSnapshot, Source } from "../cont
  * upgrade card off the code; older clients ignore them.
  */
 export type SseFrame =
+  | { type: "turn"; turn_id: string; session_id: string }
   | { type: "route"; agent: string }
   | { type: "chunk"; content: string }
   | { type: "reasoning"; content: string }

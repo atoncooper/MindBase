@@ -14,11 +14,13 @@
  * Google 风格。
  */
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
     Activity,
     Beaker,
     ShieldCheck,
+    BookMarked,
     BookOpen,
     CalendarDays,
     ClipboardCheck,
@@ -34,6 +36,7 @@ import {
     Table2,
     Tag,
     Trash2,
+    Users,
     Workflow,
 } from "lucide-react";
 import {
@@ -56,7 +59,7 @@ import {
     type AcademicStage,
 } from "@/lib/api";
 import { ProjectList } from "./project-list";
-import { StageStepper } from "./stage-stepper";
+
 import { OverviewTab } from "./overview-tab";
 import { LiteratureTab } from "./literature-tab";
 import { WritingTab } from "./writing-tab";
@@ -81,10 +84,29 @@ import {
 } from "./research-ui";
 import { GoogleResearchTheme } from "./google-theme";
 
+// P1/P2 新 Tab 按需加载：减小科研工作台首屏 bundle，未点开不拉取综述/协作代码。
+const NarrativeReviewTab = dynamic(
+    () => import("./narrative-review-tab").then((mod) => mod.NarrativeReviewTab),
+    {
+        ssr: false,
+        loading: () => <LoadingBlock label="加载综述工具…" />,
+    },
+);
+
+const CollabTab = dynamic(
+    () => import("./collab-tab").then((mod) => mod.CollabTab),
+    {
+        ssr: false,
+        loading: () => <LoadingBlock label="加载协作工具…" />,
+    },
+);
+
 type Tab =
     | "overview"
     | "literature"
     | "writing"
+    | "review"
+    | "collab"
     | "experiments"
     | "evidence"
     | "validation"
@@ -98,6 +120,8 @@ const TABS: { id: Tab; label: string; icon: typeof ListChecks }[] = [
     { id: "overview", label: "概览", icon: ListChecks },
     { id: "literature", label: "文献库", icon: BookOpen },
     { id: "writing", label: "写作", icon: PenLine },
+    { id: "review", label: "综述", icon: BookMarked },
+    { id: "collab", label: "协作", icon: Users },
     { id: "experiments", label: "实验", icon: Beaker },
     { id: "evidence", label: "证据", icon: Database },
     { id: "validation", label: "校验", icon: ClipboardCheck },
@@ -147,7 +171,7 @@ function ResearchViewContent() {
     const [mobileProjectsOpen, setMobileProjectsOpen] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
     const [archiveOpen, setArchiveOpen] = useState(false);
-    const [stageView, setStageView] = useState<AcademicStage | null>(null);
+
 
     // 只接受「当前选中项目」的最新响应，避免快速切换时旧响应覆盖新详情。
     // 仅在 effect 中同步 ref（渲染期写 ref 违反 react-hooks/refs）。
@@ -226,7 +250,6 @@ function ResearchViewContent() {
         selectedRef.current = selectedId;
         setDetail(null);
         setDetailError(null);
-        setStageView(null);
         if (selectedId) {
             // 深链带来的 Tab 只在本次切换中生效，其余切换仍回到概览。
             const pending = pendingTabRef.current;
@@ -240,7 +263,6 @@ function ResearchViewContent() {
     // 项目阶段变化（推进/回滚）后回到“当前阶段”，避免继续展示旧阶段的计划/建议。
     useEffect(() => {
         /* eslint-disable-next-line react-hooks/set-state-in-effect -- reset view-stage when the project/stage changes */
-        setStageView(null);
     }, [detail?.project.id, detail?.project.stage]);
 
     /** 写操作后的静默刷新：详情 + 项目摘要（文献/稿件计数）。 */
@@ -534,19 +556,7 @@ function ResearchViewContent() {
                             </Stack>
                         </Stack>
 
-                        {project && (
-                            <Box sx={{ mt: 1.5, minWidth: 0 }}>
-                                <StageStepper
-                                    stages={project.stages}
-                                    current={project.stage}
-                                    selected={stageView ?? project.stage}
-                                    onSelect={(next) => {
-                                        setStageView(next);
-                                        setTab("overview");
-                                    }}
-                                />
-                            </Box>
-                        )}
+
 
                         {selectedId && (
                             <Tabs
@@ -617,16 +627,18 @@ function ResearchViewContent() {
                                     <LoadingBlock label="加载项目详情…" />
                                 </SurfaceCard>
                             ) : tab === "overview" ? (
-                                <OverviewTab
-                                    detail={detail}
-                                    onChanged={onChanged}
-                                    selectedStage={stageView ?? undefined}
-                                    onSelectStage={setStageView}
-                                />
+                                <OverviewTab detail={detail} onChanged={onChanged} />
                             ) : tab === "literature" ? (
                                 <LiteratureTab projectId={detail.project.id} onChanged={onChanged} />
                             ) : tab === "writing" ? (
                                 <WritingTab projectId={detail.project.id} />
+                            ) : tab === "review" ? (
+                                <NarrativeReviewTab
+                                    projectId={detail.project.id}
+                                    onChanged={onChanged}
+                                />
+                            ) : tab === "collab" ? (
+                                <CollabTab projectId={detail.project.id} />
                             ) : tab === "experiments" ? (
                                 <ExperimentsTab
                                     projectId={detail.project.id}

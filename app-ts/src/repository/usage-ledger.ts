@@ -98,7 +98,6 @@ export interface UsageLedgerRepository {
    * 绝不向路由抛错。
    */
   listDailyRange(uid: string, fromDay: string, toDay: string): Promise<UsageRangeResult>;
-  close(): Promise<void>;
 }
 
 export interface DailyLedgerSummary {

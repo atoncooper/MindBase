@@ -1,4 +1,4 @@
-import { Redis } from "ioredis";
+import type { Redis } from "ioredis";
 import { createLogger } from "../../logger.js";
 import type { ConsumeResult, QuotaCounterStore } from "../quota.js";
 
@@ -35,27 +35,13 @@ function withTimeout<T>(p: Promise<T>, label: string): Promise<T | null> {
 
 /**
  * Redis-backed quota counter (mind-base:quota:* keys).
+ * The client is injected by the composition root (infra/redis); this adapter never
+ * builds or closes a connection — the container owns the shared lifecycle.
  * Every command is wrapped: on error/timeout it resolves null and the quota
  * service fails open — a Redis incident must never block chat.
  */
 export class RedisQuotaCounter implements QuotaCounterStore {
-  private readonly redis: Redis;
-  private readonly closed = false;
-
-  constructor(url: string) {
-    this.redis = new Redis(url, {
-      lazyConnect: true,
-      maxRetriesPerRequest: 1,
-      enableOfflineQueue: false,
-      retryStrategy: (times: number) => Math.min(times * 2000, 30_000),
-    });
-    this.redis.on("error", (err: Error) => {
-      log.warn(`[QUOTA_REDIS] connection error (fail-open): ${err.message}`);
-    });
-    void this.redis.connect().catch((err: unknown) => {
-      log.warn(`[QUOTA_REDIS] connect failed (will retry via ioredis): ${err instanceof Error ? err.message : err}`);
-    });
-  }
+  constructor(private readonly redis: Redis) {}
 
   async count(key: string): Promise<number | null> {
     const v = await withTimeout(this.redis.get(key), "get");
@@ -108,8 +94,6 @@ export class RedisQuotaCounter implements QuotaCounterStore {
     return true;
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
-    await this.redis.quit().catch(() => this.redis.disconnect());
-  }
+  /** No-op: the shared client's lifecycle is owned by the composition root (infra). */
+  async close(): Promise<void> {}
 }

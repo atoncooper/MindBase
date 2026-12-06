@@ -57,6 +57,24 @@ export interface AppConfig {
     /** Hard timeout for one task agent turn. */
     timeoutMs: number;
   };
+  chatTurns: {
+    /** Master switch for durable chat turns (background run + resume + notifications). */
+    enabled: boolean;
+    /** Event-log TTL: how long a client may resume an old turn (hours). */
+    eventTtlHours: number;
+    /** Turn/notification retention (hours). */
+    retentionHours: number;
+    /** SSE heartbeat cadence for attached streams (ms). */
+    heartbeatMs: number;
+    /** A queued/running turn untouched for this long is failed by the reaper (ms). */
+    staleMs: number;
+    /** Create an in-app notification when a turn terminates. */
+    notify: boolean;
+    /** Coalesce chunk/reasoning deltas for this long before persisting (ms). */
+    chunkFlushMs: number;
+    /** Hard cap on buffered deltas before an early flush (memory bound). */
+    maxBufferedFrames: number;
+  };
   minio: {
     /** object storage for skill zips; empty endpoint = skills subsystem disabled */
     endpoint: string;
@@ -478,12 +496,59 @@ export interface AppConfig {
       openalexBaseUrl: string;
       /** arXiv Atom API base URL — preprint search only; never used to verify a DOI. */
       arxivBaseUrl: string;
+      /** PubMed E-utilities base URL (esearch/efetch). */
+      pubmedBaseUrl: string;
+      /** Europe PMC REST base URL (search endpoint). */
+      europePmcBaseUrl: string;
+      /** Semantic Scholar Graph API base URL. */
+      semanticScholarBaseUrl: string;
+      /**
+       * Semantic Scholar API key — env only (ACADEMIC__LITERATURE__SEMANTIC_SCHOLAR_API_KEY).
+       * Empty = anonymous shared pool (works, stricter rate limits).
+       */
+      semanticScholarApiKey: string;
       /** Per-request deadline for literature HTTP calls (an independent budget, not the shared tool timeout). */
       timeoutMs: number;
       /** polite-pool contact for Crossref/OpenAlex; empty = no contact param */
       mailto: string;
       /** per-query result cap (1-25 enforced by the client) */
       maxResults: number;
+      /**
+       * Sources used by the project-scoped multi-source search when the request
+       * omits `sources` (research P1 item 8). Unknown names are ignored by the client.
+       */
+      defaultSources: string[];
+    };
+    /**
+     * Research P1/P2 switches (plan/1.0.25). Added as one block so a deployment can
+     * turn the new surfaces off without touching the P0 academic workspace.
+     */
+    p1p2: {
+      /** sources used by GET /academic/projects/:id/literature/search (fallback when the request omits sources) */
+      sources: string[];
+      /** systematic-review screening endpoints (criteria/decisions/PRISMA) */
+      screening: boolean;
+      /** collaboration endpoints (members/comments/shares + public read-only snapshot) */
+      collab: boolean;
+      /** LLM autopilot suggestion mode (never executes experiments, never approves) */
+      llmAutopilot: {
+        enabled: boolean;
+        /** "off" | "suggest" */
+        mode: string;
+        /** max suggestions-producing ticks per local day (1-100) */
+        budget: number;
+        /** hard cap on suggestions returned per tick (1-5) */
+        maxSuggestions: number;
+      };
+      /**
+       * Read-only Research Copilot AI endpoints (plan/1.0.27): search strategy,
+       * literature summary, screening suggestions, section review and citation
+       * suggestions. false = /academic/**\/ai/* routes are not registered; a
+       * configured switch with a missing gateway answers 503 per request.
+       */
+      aiCopilot: {
+        enabled: boolean;
+      };
     };
   };
   ocr: {

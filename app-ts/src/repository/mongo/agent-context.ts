@@ -1,6 +1,6 @@
-import { MongoClient, type Db, type Collection } from "mongodb";
-import { config } from "../../config/index.js";
+import { type Collection } from "mongodb";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import type {
   AgentContextEntry,
   AgentContextRepository,
@@ -21,33 +21,19 @@ interface AgentContextDoc {
 
 /** MongoDB implementation (collection agent_contexts, db mind_base_ts). */
 export class MongoAgentContextStore implements AgentContextRepository {
-  private constructor(
-    private readonly client: MongoClient,
-    private readonly collection: Collection<AgentContextDoc>,
-  ) {}
+  private constructor(private readonly collection: Collection<AgentContextDoc>) {}
 
-  static async connect(): Promise<MongoAgentContextStore | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the collection index.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoAgentContextStore> {
+    const collection = conn.db.collection<AgentContextDoc>("agent_contexts");
     try {
-      await client.connect();
-      await client.db("admin").command({ ping: 1 });
-      const collection = client.db(database).collection<AgentContextDoc>("agent_contexts");
       await collection.createIndex({ sessionId: 1, agentName: 1 });
-      return new MongoAgentContextStore(client, collection);
     } catch (err) {
-      log.warn(`[MONGO] agent_contexts connect failed: ${err instanceof Error ? err.message : err}`);
-      await client.close().catch(() => undefined);
-      return null;
+      log.warn(`[MONGO] agent_contexts index creation failed (queries stay correct): ${err instanceof Error ? err.message : err}`);
     }
-  }
-
-  async close(): Promise<void> {
-    await this.client.close();
+    return new MongoAgentContextStore(collection);
   }
 
   private async load(sessionId: string, agentName: string): Promise<AgentContextDoc> {

@@ -843,14 +843,17 @@ describe("academic store composition", () => {
 // ---------------------------------------------------------------------------
 
 let mongo: import("../src/repository/mongo/academic.js").MongoAcademicStore | null = null;
+let conn: import("../src/infra/mongo.js").MongoConnection | null = null;
 
 beforeAll(async () => {
+  const { connectMongo } = await import("../src/infra/mongo.js");
   const { MongoAcademicStore } = await import("../src/repository/mongo/academic.js");
-  mongo = await MongoAcademicStore.connect();
+  conn = await connectMongo();
+  mongo = conn ? await MongoAcademicStore.connect(conn) : null;
 }, 15_000);
 
 afterAll(async () => {
-  await mongo?.close();
+  await conn?.close();
 });
 
 describe("MongoAcademicStore", () => {

@@ -289,6 +289,16 @@ export const ACADEMIC_READING_STATUSES = ["unread", "reading", "read"] as const;
 export type AcademicReadingStatus = (typeof ACADEMIC_READING_STATUSES)[number];
 
 /**
+ * Systematic-review screening outcome denormalized onto a library entry
+ * (plan/1.0.25). Absent = never screened (legacy rows and fresh imports read the
+ * same way); "unreviewed" is written only when a decision deliberately resets
+ * the entry. The per-reviewer decisions themselves live in ScreeningDecision.
+ */
+export const ACADEMIC_SCREENING_STATUSES = ["unreviewed", "included", "excluded"] as const;
+/** One screening status of a library entry (see ACADEMIC_SCREENING_STATUSES). */
+export type AcademicScreeningStatus = (typeof ACADEMIC_SCREENING_STATUSES)[number];
+
+/**
  * One paper in a project's bibliography. `doi` is stored normalized (see
  * normalizeDoi) so exact-match lookup matches the Mongo index; `verified` is true
  * only after a DOI/Crossref check or an explicit user import review, and
@@ -315,6 +325,21 @@ export interface AcademicLiteratureEntry {
   readingStatus?: AcademicReadingStatus;
   /** Keywords parsed from the import source, when available. */
   keywords?: string[];
+  /**
+   * Systematic-review screening outcome (see ACADEMIC_SCREENING_STATUSES);
+   * absent = never screened, so legacy rows and fresh imports read the same.
+   */
+  screeningStatus?: AcademicScreeningStatus;
+  /** Why the entry was excluded (only meaningful with screeningStatus="excluded"). */
+  exclusionReason?: string;
+  /** Overall quality-appraisal score (0-5, the reviewers aggregate). */
+  qualityScore?: number;
+  /** Structured data-extraction form: field name -> extracted value. */
+  extraction?: Record<string, string>;
+  /** Resolvable full-text URL (publisher/PDF/repository) when available. */
+  fullTextUrl?: string;
+  /** Citation count reported by the import source (OpenAlex/Semantic Scholar...). */
+  citationCount?: number;
   source: AcademicLiteratureSource;
   /** true only after a DOI/Crossref verification (or explicit user import review) */
   verified: boolean;
@@ -340,6 +365,18 @@ export interface AcademicLiteratureInput {
   notes?: string;
   readingStatus?: AcademicReadingStatus;
   keywords?: string[];
+  /** initial screening outcome; omitted = never screened */
+  screeningStatus?: AcademicScreeningStatus;
+  /** exclusion reason (kept verbatim; only meaningful with screeningStatus="excluded") */
+  exclusionReason?: string;
+  /** aggregate quality score 0-5 */
+  qualityScore?: number;
+  /** structured data-extraction form, copied on write */
+  extraction?: Record<string, string>;
+  /** resolvable full-text URL, when the import source exposes one */
+  fullTextUrl?: string;
+  /** citation count reported by the import source */
+  citationCount?: number;
   /** caller-suggested key; implementations uniquify against the project library */
   citeKey?: string;
   source?: AcademicLiteratureSource;
@@ -349,12 +386,23 @@ export interface AcademicLiteratureInput {
  * User-editable fields of a library entry . Identity fields
  * (title/doi/citeKey) are deliberately NOT editable through this patch: changing
  * them would invalidate dedupe/citation invariants; re-import instead.
+ *
+ * The systematic-review metadata (screening status/reason, quality score,
+ * extraction form, full-text link, citation count) is editable here so the
+ * screening and appraisal services can keep the denormalized library row in sync
+ * with their own decision/appraisal rows; an omitted field is left unchanged.
  */
 export interface AcademicLiteraturePatch {
   tags?: string[];
   notes?: string;
   readingStatus?: AcademicReadingStatus;
   keywords?: string[];
+  screeningStatus?: AcademicScreeningStatus;
+  exclusionReason?: string;
+  qualityScore?: number;
+  extraction?: Record<string, string>;
+  fullTextUrl?: string;
+  citationCount?: number;
 }
 
 /**
@@ -397,7 +445,7 @@ export interface AcademicLiteratureRepository {
   findByDoi(uid: string, projectId: string, doi: string): Promise<AcademicLiteratureEntry | null>;
   setVerified(uid: string, projectId: string, ref: string, verified: boolean): Promise<AcademicLiteratureEntry | null>;
   remove(uid: string, projectId: string, ref: string): Promise<boolean>;
-  /** Patch user-editable metadata (tags/notes/readingStatus/keywords); null when unknown/foreign. */
+  /** Patch user-editable metadata (tags/notes/readingStatus/keywords + screening/extraction fields); null when unknown/foreign. */
   update(uid: string, projectId: string, ref: string, patch: AcademicLiteraturePatch): Promise<AcademicLiteratureEntry | null>;
 }
 

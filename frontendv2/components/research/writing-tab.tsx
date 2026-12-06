@@ -10,7 +10,7 @@
  * 下半部分保留写作文件中心：点击文件在新标签页查看（Word/PDF/图片/文本预览），
  * 可下载继续改；文件来自项目学术空间 05_论文 目录与写作文档来源/回存。
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     Download,
     FileImage,
@@ -20,6 +20,7 @@ import {
     Loader2,
     PackageOpen,
     Plus,
+    Quote,
     RefreshCw,
     Save,
     Upload,
@@ -42,6 +43,9 @@ import {
     SurfaceCard,
     formatDateTime,
 } from "./research-ui";
+import { CitationInserter } from "./citation-inserter";
+import { FigureManager } from "./figure-manager";
+import { DocumentChecks } from "./document-checks";
 
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
@@ -118,6 +122,9 @@ export function WritingTab({ projectId }: { projectId: string }) {
     const [packageBusy, setPackageBusy] = useState(false);
     const [packageError, setPackageError] = useState<string | null>(null);
     const [packageNotice, setPackageNotice] = useState<string | null>(null);
+    // P1：引用插入器 + 光标定位（插入 [@key] / [[fig:key]] / [[table:key]]）
+    const [citationOpen, setCitationOpen] = useState(false);
+    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
     // ---- 写作文件中心 ----
     const [data, setData] = useState<AcademicProjectFiles | null>(null);
@@ -237,6 +244,28 @@ export function WritingTab({ projectId }: { projectId: string }) {
         setDraft(section.content);
         setSaveError(null);
         setSaveNotice(null);
+    }
+
+    /**
+     * 在正文编辑光标处插入文本（引用 [@key] / 图表交叉引用 [[fig:key]]）。
+     * 不自动保存：插入后仍需点「保存章节」，避免隐式写库。
+     */
+    function insertIntoActiveSection(text: string) {
+        if (!activeSection) {
+            setSaveNotice("请先在左侧选择一个章节，再插入内容");
+            return;
+        }
+        const textarea = textareaRef.current;
+        const start = textarea?.selectionStart ?? draft.length;
+        const end = textarea?.selectionEnd ?? start;
+        setDraft((current) => current.slice(0, start) + text + current.slice(end));
+        setSaveNotice("已插入内容，记得点击「保存章节」");
+        window.requestAnimationFrame(() => {
+            if (!textarea) return;
+            textarea.focus();
+            const position = start + text.length;
+            textarea.setSelectionRange(position, position);
+        });
     }
 
     async function saveSection() {
@@ -365,6 +394,16 @@ export function WritingTab({ projectId }: { projectId: string }) {
                         </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                            type="button"
+                            disabled={!activeDoc}
+                            onClick={() => setCitationOpen(true)}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-[12px] font-medium text-foreground transition-colors hover:bg-border-subtle disabled:opacity-40"
+                            title="从项目文献库选择 citeKey，在正文光标处插入 [@key]"
+                        >
+                            <Quote className="h-3.5 w-3.5" />
+                            插入引用
+                        </button>
                         <button
                             type="button"
                             disabled={!activeDoc || packageBusy}
@@ -522,6 +561,7 @@ export function WritingTab({ projectId }: { projectId: string }) {
                                                 </span>
                                             </div>
                                             <textarea
+                                                ref={textareaRef}
                                                 value={draft}
                                                 onChange={(e) => {
                                                     setDraft(e.target.value);
@@ -576,6 +616,30 @@ export function WritingTab({ projectId }: { projectId: string }) {
                     </>
                 )}
             </SurfaceCard>
+
+            {/* P1 写作交付：合规检查 / 模拟审稿 / 语言检查 / 引用渲染 / PDF 导出 */}
+            {activeDoc ? (
+                <>
+                    <DocumentChecks
+                        documentId={activeDoc.id}
+                        documentTitle={activeDoc.title}
+                        {...(activeSection ? { sectionKey: activeSection.key } : {})}
+                        {...(activeSection ? { sectionTitle: activeSection.title } : {})}
+                        onInsertCitation={insertIntoActiveSection}
+                        onNotice={setSaveNotice}
+                    />
+                    <FigureManager
+                        projectId={projectId}
+                        documentId={activeDoc.id}
+                        onInsert={insertIntoActiveSection}
+                        onNotice={setSaveNotice}
+                    />
+                </>
+            ) : (
+                <div className="rounded-xl border border-dashed border-border-subtle px-4 py-3 text-[12px] text-tertiary">
+                    选择写作文档后，可使用合规检查 / 模拟审稿 / 语言检查 / PDF 导出、AI 审阅 / 引用推荐与图表管理器。
+                </div>
+            )}
 
             <SurfaceCard className="p-0">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
@@ -727,6 +791,13 @@ export function WritingTab({ projectId }: { projectId: string }) {
                     </ul>
                 )}
             </SurfaceCard>
+
+            <CitationInserter
+                open={citationOpen}
+                projectId={projectId}
+                onClose={() => setCitationOpen(false)}
+                onInsert={insertIntoActiveSection}
+            />
         </div>
     );
 }
