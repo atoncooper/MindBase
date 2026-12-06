@@ -24,7 +24,6 @@ import {
   type AcademicRunInput,
   type AcademicRunListOptions,
 } from "../../academic-evidence.js";
-import { getAcademicEvidenceOrm } from "./orm.js";
 import type { AcademicEvidenceRecordEntity } from "./entities.js";
 
 const ENTITY = "AcademicEvidenceRecord";
@@ -39,15 +38,12 @@ export class MikroAcademicEvidenceStore implements AcademicEvidenceRepository {
 
   private constructor(private readonly orm: MikroORM) {}
 
-  /** Connects through the shared MikroORM instance; null when Mongo is unavailable. */
-  static async connect(): Promise<MikroAcademicEvidenceStore | null> {
-    const orm = await getAcademicEvidenceOrm();
-    return orm ? new MikroAcademicEvidenceStore(orm) : null;
-  }
-
-  /** Closes the shared ORM; called once from the composition root. */
-  async close(): Promise<void> {
-    await this.orm.close(true);
+  /**
+   * Binds the injected MikroORM instance created by infra.connectMikroOrm; the
+   * connection (and its close) is owned by the composition root.
+   */
+  static async connect(orm: MikroORM): Promise<MikroAcademicEvidenceStore> {
+    return new MikroAcademicEvidenceStore(orm);
   }
 
   async addDataset(uid: string, projectId: string, input: AcademicDatasetInput): Promise<AcademicDataset> {

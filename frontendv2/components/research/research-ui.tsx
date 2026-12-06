@@ -38,6 +38,7 @@ import { cn } from "@/lib/utils";
 import type {
     AcademicDocumentKind,
     AcademicPaperType,
+    AcademicSearchSource,
     AcademicStage,
     AcademicStageStatus,
 } from "@/lib/api";
@@ -127,15 +128,29 @@ export const EVENT_LABELS: Record<string, string> = {
     "manuscript.outline_updated": "调整章节结构",
 };
 
-/** 文献来源中文标签。 */
+/** 文献来源中文标签（含 P1 新增六源）。 */
 export const LITERATURE_SOURCE_LABELS: Record<string, string> = {
     crossref: "Crossref",
     openalex: "OpenAlex",
     arxiv: "arXiv",
+    pubmed: "PubMed",
+    europepmc: "Europe PMC",
+    semantic_scholar: "Semantic Scholar",
+    auto: "自动",
     manual: "手工录入",
     bibtex: "BibTeX 导入",
     csl: "CSL 导入",
 };
+
+/** 多源检索可选的六个数据源（顺序即 UI 顺序；默认前三）。 */
+export const SEARCH_SOURCE_OPTIONS: Array<{ value: AcademicSearchSource; label: string }> = [
+    { value: "crossref", label: "Crossref" },
+    { value: "openalex", label: "OpenAlex" },
+    { value: "arxiv", label: "arXiv" },
+    { value: "pubmed", label: "PubMed" },
+    { value: "europepmc", label: "Europe PMC" },
+    { value: "semantic_scholar", label: "Semantic Scholar" },
+];
 
 export function formatDate(ms?: number): string {
     if (!ms) return "未设置";

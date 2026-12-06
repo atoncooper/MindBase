@@ -68,6 +68,9 @@ const SOURCE_LABELS: Record<string, string> = {
   crossref: "Crossref",
   openalex: "OpenAlex",
   arxiv: "arXiv",
+  pubmed: "PubMed",
+  europepmc: "Europe PMC",
+  semantic_scholar: "Semantic Scholar",
   manual: "手工录入",
   bibtex: "BibTeX 导入",
   csl: "CSL 导入",
@@ -388,11 +391,17 @@ const DETAIL_ABSTRACT_CHARS = 300;
 const DETAIL_NOTES_CHARS = 500;
 
 /** Chinese labels of the user-editable literature fields (confirmation text for update). */
-const LITERATURE_PATCH_LABELS: Record<keyof AcademicLiteraturePatch, string> = {
+const LITERATURE_PATCH_LABELS: Partial<Record<keyof AcademicLiteraturePatch, string>> = {
   tags: "标签",
   notes: "笔记",
   readingStatus: "阅读状态",
   keywords: "关键词",
+  screeningStatus: "筛选状态",
+  exclusionReason: "排除原因",
+  qualityScore: "质量评分",
+  extraction: "数据提取",
+  fullTextUrl: "全文链接",
+  citationCount: "被引次数",
 };
 
 /**
@@ -508,9 +517,19 @@ const literatureInputSchema = z.object({
     .optional()
     .describe("条数：search 可选，默认 5，上限 10；list 可选，默认 30，上限 100（分页显示，末行给出总数）"),
   source: z
-    .enum(["auto", "crossref", "openalex", "arxiv"])
+    .enum(["auto", "crossref", "openalex", "arxiv", "pubmed", "europepmc", "semantic_scholar"])
     .optional()
-    .describe("检索源（search 可选，默认 auto = Crossref 优先、OpenAlex 兜底）"),
+    .describe(
+      "单一检索源（search 可选，默认 auto = Crossref 优先、OpenAlex 兜底）；显式指定时只查该源",
+    ),
+  sources: z
+    .array(z.enum(["crossref", "openalex", "arxiv", "pubmed", "europepmc", "semantic_scholar"]))
+    .min(1)
+    .max(6)
+    .optional()
+    .describe(
+      "多源检索（search 可选）：一次并发查询多个来源并合并去重，优先于 source；例如 [\"pubmed\",\"openalex\"]",
+    ),
   projectId: z.string().min(1).optional().describe("项目 id（search 之外必填）"),
   text: z.string().min(3).optional().describe("待导入的 BibTeX 或 CSL-JSON 原文（import 必填）"),
   ref: z.string().min(1).optional().describe("文献 id、citeKey 或 DOI（verify / get / update / remove 必填）"),
@@ -555,7 +574,7 @@ export function createAcademicLiteratureTool(deps: AcademicLiteratureToolDeps) {
     name: "academic_literature",
     description:
       "研究项目文献库（学术引用的事实来源）。" +
-      "action=search：按标题/作者/关键词检索 Crossref（可切 OpenAlex/arXiv 预印本），返回标题、作者、年份、期刊、DOI、URL，默认 5 条；" +
+      "action=search：按标题/作者/关键词检索文献（Crossref/OpenAlex/arXiv/PubMed/Europe PMC/Semantic Scholar，可用 source 单源或 sources 多源合并），返回标题、作者、年份、期刊、DOI、URL、被引次数，默认 5 条；" +
       "action=list：列出项目已导入文献（citeKey/标题/年份/核验状态），默认显示前 30 篇（limit 可调，上限 100）；" +
       "action=import：导入 BibTeX 或 CSL-JSON 文本（自动去重，重复项跳过，写项目事件），需要 project_id；" +
       "action=add：把一条已确认的检索候选或用户给出的文献元数据加入项目库（标题必填，其余字段可选；不编造字段），需要 project_id；" +
@@ -582,7 +601,11 @@ export function createAcademicLiteratureTool(deps: AcademicLiteratureToolDeps) {
           if (args.limit !== undefined) {
             options.limit = clampCount(args.limit, SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT);
           }
-          if (args.source !== undefined) options.source = args.source;
+          if (args.sources !== undefined && args.sources.length > 0) {
+            options.sources = args.sources;
+          } else if (args.source !== undefined) {
+            options.source = args.source;
+          }
           let hits: LiteratureHit[];
           // Network failure is operational, not a bug: degrade to guidance so the loop can retry or switch keywords.
           try {
@@ -603,7 +626,9 @@ export function createAcademicLiteratureTool(deps: AcademicLiteratureToolDeps) {
               " 条候选文献（检索词：「" +
               query +
               "」，来源：" +
-              (args.source ?? "auto") +
+              (options.sources !== undefined
+                ? options.sources.join("+")
+                : (args.source ?? "auto")) +
               "，均未核验）：",
           ];
           hits.forEach((hit, index) => lines.push(renderHit(hit, index)));

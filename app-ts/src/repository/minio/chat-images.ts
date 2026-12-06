@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Client } from "minio";
-import { config } from "../../config/index.js";
+import type { MinioConnection } from "../../infra/minio.js";
 import type { StoredChatImage } from "../persistence.js";
 import type { ChatImageStorage } from "../chat-images.js";
 
@@ -15,24 +14,6 @@ const MIME_BY_EXT: Record<string, string> = Object.fromEntries(
   Object.entries(EXT_BY_MIME).map(([mime, ext]) => [ext, mime]),
 );
 
-// minio-js contract: endPoint is host ONLY (no scheme, no port) — the port is a
-// separate field. Passing "minio:9000" as endPoint throws InvalidEndPointError.
-function buildClient(endpoint: string): Client {
-  const clean = endpoint.replace(/^https?:\/\//, "");
-  const secure = config.minio.secure || endpoint.startsWith("https://");
-  return new Client({
-    endPoint: clean.split(":")[0],
-    port: clean.includes(":") ? Number(clean.split(":")[1]) : undefined,
-    useSSL: secure,
-    accessKey: config.minio.accessKey,
-    secretKey: config.minio.secretKey,
-    // pin the region: presignedGetObject otherwise performs a bucket-region
-    // lookup over the network — which would dial the (browser-only) public
-    // endpoint from inside the container and ECONNREFUSED.
-    region: "us-east-1",
-  });
-}
-
 function parseDataUrl(dataUrl: string): { contentType: string; buffer: Buffer } | undefined {
   const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
   if (!m) return undefined;
@@ -45,15 +26,15 @@ function parseDataUrl(dataUrl: string): { contentType: string; buffer: Buffer } 
  * presigned for the internal host (minio:9000) and then rewritten to the nginx
  * /minio-proxy/ passthrough — nginx rewrites Host back to minio:9000, so the
  * SigV4 signature stays valid while the S3 API port stays unpublished.
- * `minio.publicEndpoint` prefixes the proxy path (empty = same-origin relative).
+ * The connection (client/bucket/publicEndpoint) is built by infra/minio and
+ * injected by the composition root.
  * null = MinIO not configured → callers keep inline data URLs.
  */
-export function createMinioChatImageStorage(): ChatImageStorage | null {
-  const endpoint = config.minio.endpoint;
-  if (!endpoint) return null;
-  const io = buildClient(endpoint);
-  const bucket = config.minio.bucket;
-  const proxyBase = (config.minio.publicEndpoint || "").replace(/\/$/, "");
+export function createMinioChatImageStorage(minio: MinioConnection | null): ChatImageStorage | null {
+  if (!minio) return null;
+  const io = minio.client;
+  const bucket = minio.bucket;
+  const proxyBase = minio.publicEndpoint;
 
   return {
     durable: true,

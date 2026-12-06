@@ -1,6 +1,6 @@
-import { MongoClient, type Collection, type Db } from "mongodb";
-import { config } from "../../config/index.js";
+import { type Collection } from "mongodb";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import type {
   AiTask,
   AiTaskPatch,
@@ -14,35 +14,28 @@ const log = createLogger("MONGO");
 /** MongoDB adapter: mind_base_ts.ai_tasks + ai_task_runs. */
 export class MongoAiTaskRepository implements AiTaskRepository {
   private constructor(
-    private readonly client: MongoClient,
     private readonly tasks: Collection<AiTask>,
     private readonly runs: Collection<AiTaskRun>,
   ) {}
 
-  static async connect(): Promise<MongoAiTaskRepository | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the task/run indexes.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoAiTaskRepository> {
+    const db = conn.db;
+    const tasks = db.collection<AiTask>("ai_tasks");
+    const runs = db.collection<AiTaskRun>("ai_task_runs");
     try {
-      await client.connect();
-      const db: Db = client.db(database);
-      const tasks = db.collection<AiTask>("ai_tasks");
-      const runs = db.collection<AiTaskRun>("ai_task_runs");
       await Promise.all([
         tasks.createIndex({ uid: 1, createdAt: -1 }),
         tasks.createIndex({ status: 1, nextRunAt: 1 }),
         runs.createIndex({ uid: 1, taskId: 1, createdAt: -1 }),
         runs.createIndex({ taskId: 1, runKey: 1 }, { unique: true }),
       ]);
-      return new MongoAiTaskRepository(client, tasks, runs);
     } catch (err) {
-      log.warn("[AI_TASKS] Mongo connect failed: " + (err instanceof Error ? err.message : String(err)));
-      await client.close().catch(() => undefined);
-      return null;
+      log.warn("[AI_TASKS] Mongo index creation failed (queries stay correct): " + (err instanceof Error ? err.message : String(err)));
     }
+    return new MongoAiTaskRepository(tasks, runs);
   }
 
   async createTask(task: AiTask): Promise<AiTask> {
@@ -143,9 +136,5 @@ export class MongoAiTaskRepository implements AiTaskRepository {
 
   async findRunningRun(taskId: string): Promise<AiTaskRun | undefined> {
     return (await this.runs.findOne({ taskId, status: { $in: ["running", "queued"] } })) ?? undefined;
-  }
-
-  async close(): Promise<void> {
-    await this.client.close();
   }
 }

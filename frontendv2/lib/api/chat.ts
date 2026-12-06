@@ -81,6 +81,39 @@ export interface ChatModelsResponse {
     models: ChatModel[];
 }
 
+// Durable turn (resume / background) —— 后端 ChatTurnManager 的 wire 形状。
+export interface ChatTurnInfo {
+    turn_id: string;
+    session_id: string;
+    status: "queued" | "running" | "done" | "failed" | "cancelled";
+    seq: number;
+    error?: string;
+    assistant_message_id?: string;
+}
+
+export interface ActiveTurnResponse {
+    turn: ChatTurnInfo | null;
+}
+
+export interface ChatTurnNotification {
+    id: string;
+    turnId?: string;
+    turn_id?: string;
+    sessionId?: string;
+    session_id?: string;
+    type: "turn_done" | "turn_failed" | "turn_cancelled";
+    title: string;
+    preview: string;
+    read: boolean;
+    createdAt?: number;
+    created_at?: number;
+}
+
+export interface ChatTurnNotificationList {
+    notifications: ChatTurnNotification[];
+    unread: number;
+}
+
 // 会话文档（app-ts /chat/documents）：pdf/docx/pptx/txt/md/html，解析切块后
 // 只在当前会话内检索（不进全局向量库）。
 export interface SessionDocument {
@@ -138,7 +171,7 @@ export const chatApi = {
     askStream: async (
         payload: ChatRequestPayload,
         signal?: AbortSignal
-    ): Promise<ReadableStream<Uint8Array>> => {
+    ): Promise<{ stream: ReadableStream<Uint8Array>; turnId?: string }> => {
         // Use API_BASE_URL directly: in the browser it's "" (relative) so fetch
         // hits the current origin (nginx in prod, which has proxy_buffering off
         // for /chat); SSR gets the internal absolute URL (http://nginx:80). Do
@@ -176,8 +209,55 @@ export const chatApi = {
             }
             throw new Error(detail || "流式接口不可用");
         }
+        return { stream: res.body, ...(res.headers.get("X-Turn-Id") ? { turnId: res.headers.get("X-Turn-Id")! } : {}) };
+    },
+
+    /**
+     * 断线续跑：GET /chat/turns/:id/stream?after=<seq>（SSE）。
+     * after 传客户端最后收到的 SSE id；0 = 从 turn 帧开始完整重放。
+     */
+    resumeTurnStream: async (
+        turnId: string,
+        after = 0,
+        signal?: AbortSignal
+    ): Promise<ReadableStream<Uint8Array>> => {
+        const res = await fetch(
+            `${API_BASE_URL}/chat/turns/${encodeURIComponent(turnId)}/stream?after=${Math.max(0, after)}`,
+            { method: "GET", headers: { ...getAuthHeaders(), "X-Requested-With": "XMLHttpRequest" }, signal }
+        );
+        if (res.status === 401) {
+            if (typeof window !== "undefined") {
+                localStorage.removeItem("session_token");
+                localStorage.removeItem("auth_user");
+                window.dispatchEvent(new Event("auth:unauthorized"));
+            }
+            throw new Error("会话已过期，请重新登录");
+        }
+        if (!res.ok || !res.body) throw new Error("续传流不可用");
         return res.body;
     },
+
+    cancelTurn: (turnId: string) =>
+        request<{ turn_id: string; status: string; cancelled: boolean }>(
+            `/chat/turns/${encodeURIComponent(turnId)}/cancel`,
+            { method: "POST" }
+        ),
+
+    getActiveTurn: (sessionId: string) =>
+        request<ActiveTurnResponse>(
+            `/chat/sessions/${encodeURIComponent(sessionId)}/active-turn`
+        ),
+
+    listTurnNotifications: (unreadOnly = true) =>
+        request<ChatTurnNotificationList>(
+            `/chat/notifications?unread=${unreadOnly ? 1 : 0}&limit=20`
+        ),
+
+    markTurnNotificationsRead: (ids?: string[]) =>
+        request<{ marked: number }>("/chat/notifications/read", {
+            method: "POST",
+            body: JSON.stringify(ids && ids.length > 0 ? { ids } : { all: true }),
+        }),
 
     /** 聊天可选模型目录（GET /chat/models）；失败时调用方退化为服务端默认模型。 */
     listModels: () =>

@@ -939,7 +939,7 @@ routes:
         key: remote_addr
 
   - id: chat_ts
-    uris: [/chat/ask/agent/stream, /chat/ask/stream, /chat/models, /chat/sessions, /chat/sessions/*, /chat/history, /chat/history/*, /chat/board/complete, /chat/documents, /chat/plans, /chat/plans/*, /chat/sandbox/executions, /chat/sandbox/executions/*, /chat/office/document, /ai-tasks, /ai-tasks/*, /mcp/servers/*, /quota/summary, /quota/usage/history]
+    uris: [/chat/ask/agent/stream, /chat/ask/stream, /chat/models, /chat/sessions, /chat/sessions/*, /chat/history, /chat/history/*, /chat/board/complete, /chat/documents, /chat/plans, /chat/plans/*, /chat/sandbox/executions, /chat/sandbox/executions/*, /chat/office/document, /chat/turns/*, /chat/notifications, /chat/notifications/*, /ai-tasks, /ai-tasks/*, /mcp/servers/*, /quota/summary, /quota/usage/history]
     priority: 60
     labels:
       domain: user
@@ -1168,6 +1168,31 @@ routes:
         upstream_headers: [X-Uid, X-Roles]
         timeout: 5000
         status_code: 401
+
+  # /academic/shared/{token} -> app-ts（科研项目只读分享快照，免登录）。
+  # 更高优先级 + 精确前缀，避免被 academic_ts 的 forward-auth 路由吞掉；token
+  # 无效/过期/撤销由 app-ts 端点自己返回 404。
+  # limit-req：免登录面必须自带 per-IP 限流（remote_addr 10 rps + burst 20），
+  # 防止 token 扫描/刷接口打满 app-ts（standalone 计数走本地 shm，无需 etcd）。
+  - id: academic_shared_public
+    uris: [/academic/shared, /academic/shared/*]
+    priority: 60
+    labels:
+      domain: public
+    upstream_id: upstream-app-ts
+    plugins:
+      request-id:
+        include_in_response: true
+        header_name: X-Request-Id
+      limit-req:
+        rate: 10
+        burst: 20
+        rejected_code: 429
+        key_type: var
+        key: remote_addr
+      proxy-rewrite:
+        headers:
+          remove: [X-Uid, X-Roles]
 
   - id: academic_ts
     uris: [/academic, /academic/*]

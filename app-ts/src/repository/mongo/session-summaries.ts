@@ -1,7 +1,7 @@
-import { MongoClient, type Collection } from "mongodb";
+import { type Collection } from "mongodb";
 import { randomUUID } from "node:crypto";
-import { config } from "../../config/index.js";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import type {
   SessionSummaryDoc,
   SessionSummaryInsert,
@@ -37,38 +37,21 @@ function toDoc(d: SummaryDoc): SessionSummaryDoc {
   };
 }
 
-/** MongoDB implementation (returns null on connect failure → memory fallback). */
+/** MongoDB implementation (injected Mongo connection; memory fallback is chosen by the composition root). */
 export class MongoSessionSummaryStore implements SessionSummaryRepository {
-  private constructor(
-    private readonly client: MongoClient,
-    private readonly coll: Collection<SummaryDoc>,
-  ) {}
+  private constructor(private readonly coll: Collection<SummaryDoc>) {}
 
-  static async connect(): Promise<MongoSessionSummaryStore | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the summary index.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoSessionSummaryStore> {
+    const coll = conn.db.collection<SummaryDoc>(COLLECTION);
     try {
-      await client.connect();
-      await client.db("admin").command({ ping: 1 });
-      const coll = client.db(database).collection<SummaryDoc>(COLLECTION);
       await coll.createIndex({ chatSessionId: 1, uid: 1, createdAt: -1 });
-      return new MongoSessionSummaryStore(client, coll);
     } catch (err) {
-      log.warn(
-        "[MONGO] session-summaries connect failed, memory fallback: " +
-          (err instanceof Error ? err.message : String(err)),
-      );
-      await client.close().catch(() => undefined);
-      return null;
+      log.warn("[MONGO] session-summaries index creation failed (queries stay correct): " + (err instanceof Error ? err.message : String(err)));
     }
-  }
-
-  async close(): Promise<void> {
-    await this.client.close();
+    return new MongoSessionSummaryStore(coll);
   }
 
   async insert(input: SessionSummaryInsert): Promise<SessionSummaryDoc> {

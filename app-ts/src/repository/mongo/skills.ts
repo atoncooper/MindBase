@@ -1,6 +1,6 @@
-import { MongoClient, type Collection, type Db } from "mongodb";
-import { config } from "../../config/index.js";
+import { type Collection } from "mongodb";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import type { SkillMetaRepository, SkillRecord } from "../../skills/manager.js";
 
 const log = createLogger("SKILLS_META");
@@ -41,30 +41,19 @@ function toRecord(doc: SkillDoc): SkillRecord {
 }
 
 export class MongoSkillMetaStore implements SkillMetaRepository {
-  private constructor(
-    private readonly client: MongoClient,
-    private readonly col: Collection<SkillDoc>,
-  ) {}
+  private constructor(private readonly col: Collection<SkillDoc>) {}
 
-  static async connect(): Promise<MongoSkillMetaStore | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the uid/skill unique index.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoSkillMetaStore> {
+    const col = conn.db.collection<SkillDoc>("skills_meta");
     try {
-      await client.connect();
-      await client.db("admin").command({ ping: 1 });
-      const db = client.db(database) as Db;
-      const store = new MongoSkillMetaStore(client, db.collection<SkillDoc>("skills_meta"));
-      await store.col.createIndex({ uid: 1, skill_id: 1 }, { unique: true });
-      return store;
+      await col.createIndex({ uid: 1, skill_id: 1 }, { unique: true });
     } catch (err) {
-      log.warn(`[MONGO] connect failed: ${err instanceof Error ? err.message : err}`);
-      await client.close().catch(() => undefined);
-      return null;
+      log.warn(`[MONGO] skills_meta index creation failed (queries stay correct): ${err instanceof Error ? err.message : err}`);
     }
+    return new MongoSkillMetaStore(col);
   }
 
   async list(uid: string): Promise<SkillRecord[]> {
@@ -100,9 +89,5 @@ export class MongoSkillMetaStore implements SkillMetaRepository {
   async remove(uid: string, skillId: string): Promise<boolean> {
     const res = await this.col.deleteOne({ _id: `${uid}:${skillId}` });
     return res.deletedCount > 0;
-  }
-
-  async close(): Promise<void> {
-    await this.client.close().catch(() => undefined);
   }
 }

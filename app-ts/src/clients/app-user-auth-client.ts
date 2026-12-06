@@ -1,6 +1,5 @@
-import { config } from "../config/index.js";
 import type { CodingPlan } from "../llm/coding-plan.js";
-import { InternalServiceClient } from "../transport/internal-client.js";
+import { InternalServiceClient, type InternalClientOptions } from "../infra/http.js";
 
 /**
  * Clients for app-user's internal M2M faces (apikey-guarded, one service, three
@@ -30,15 +29,9 @@ const CODING_PLAN_CACHE_MS = 30_000;
  * different ports of the same app-user process.
  */
 export class AppUserSettingsClient extends InternalServiceClient {
-  constructor(opts?: { baseUrl?: string; apiKey?: string; timeoutMs?: number }) {
-    super(
-      {
-        baseUrl: opts?.baseUrl ?? config.appUserSettings.baseUrl,
-        apiKey: opts?.apiKey ?? config.appUserSettings.apiKey,
-        timeoutMs: opts?.timeoutMs ?? config.appUserSettings.timeoutMs,
-      },
-      "app-user-settings",
-    );
+  /** Connection options are REQUIRED: the infra factory (infra/service-clients) injects them. */
+  constructor(opts: InternalClientOptions) {
+    super(opts, "app-user-settings");
   }
 
   protected override error(message: string, status?: number): Error {
@@ -81,6 +74,18 @@ export class AppUserSettingsClient extends InternalServiceClient {
   }
 }
 
+/**
+ * Connection options for the two app-user M2M faces. Both are REQUIRED: the
+ * infra factory (infra/service-clients) injects them; the client never reads
+ * config.
+ */
+export interface AppUserAuthClientOptions extends InternalClientOptions {
+  /** settings listener of the same app-user process (Coding Plan M2M face) */
+  settingsBaseUrl: string;
+  settingsApiKey?: string;
+  settingsTimeoutMs: number;
+}
+
 export class AppUserAuthClient extends InternalServiceClient {
   private readonly emailCache = new Map<string, { at: number; email: string }>();
   /** uid → plan (null = the internal face answered 404: no usable plan for this user). */
@@ -88,26 +93,12 @@ export class AppUserAuthClient extends InternalServiceClient {
   /** Coding Plan face (settings listener 8015). */
   private readonly settings: AppUserSettingsClient;
 
-  constructor(opts?: {
-    baseUrl?: string;
-    apiKey?: string;
-    timeoutMs?: number;
-    settingsBaseUrl?: string;
-    settingsApiKey?: string;
-    settingsTimeoutMs?: number;
-  }) {
-    super(
-      {
-        baseUrl: opts?.baseUrl ?? config.appAuth.baseUrl,
-        apiKey: opts?.apiKey ?? config.appAuth.apiKey,
-        timeoutMs: opts?.timeoutMs ?? config.appAuth.timeoutMs,
-      },
-      "app-user",
-    );
+  constructor(opts: AppUserAuthClientOptions) {
+    super({ baseUrl: opts.baseUrl, apiKey: opts.apiKey, timeoutMs: opts.timeoutMs }, "app-user");
     this.settings = new AppUserSettingsClient({
-      baseUrl: opts?.settingsBaseUrl,
-      apiKey: opts?.settingsApiKey,
-      timeoutMs: opts?.settingsTimeoutMs,
+      baseUrl: opts.settingsBaseUrl,
+      apiKey: opts.settingsApiKey,
+      timeoutMs: opts.settingsTimeoutMs,
     });
   }
 

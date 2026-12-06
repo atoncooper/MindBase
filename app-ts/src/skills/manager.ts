@@ -43,7 +43,6 @@ export interface SkillMetaRepository {
   get(uid: string, skillId: string): Promise<SkillRecord | undefined>;
   save(uid: string, record: SkillRecord): Promise<void>;
   remove(uid: string, skillId: string): Promise<boolean>;
-  close(): Promise<void>;
 }
 
 export class SkillManager {

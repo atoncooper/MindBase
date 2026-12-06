@@ -1,5 +1,5 @@
-import { config } from "../config/index.js";
 import { createLogger } from "../logger.js";
+import { appPayClientOptions, type AppPayClientOptions } from "../infra/service-clients.js";
 
 const log = createLogger("MEMBERSHIP");
 
@@ -8,6 +8,11 @@ const log = createLogger("MEMBERSHIP");
  * (app-pay integration): `GET {appPay.baseUrl}/membership/{uid}` through the
  * APISIX key-auth internal route with the `apikey` header, mirroring
  * app-go/app-cloud/internal/service/quota.go.
+ *
+ * Connection settings come from `infra/service-clients.ts`
+ * (`appPayClientOptions`) and can be pinned by the composition root through
+ * `configureMembershipResolver`; absent an explicit injection the infra factory
+ * resolves them from config, so this module never reads config itself.
  *
  * Contract: never throw, never block long — the chat admission path calls
  * this on every turn. Any failure (timeout / non-200 / missing key) fails
@@ -52,6 +57,25 @@ const DEFAULT_FAILURE_CACHE_TTL_MS = 10_000;
 const DEFAULT_MAX_CACHE_ENTRIES = 200_000;
 
 export type TierSource = "app-pay" | "fallback";
+
+/**
+ * Connection settings injected by the composition root (infra service-client
+ * factory). Null = resolve from config through `appPayClientOptions()`.
+ */
+let injectedAppPayOptions: AppPayClientOptions | null = null;
+
+/**
+ * Pin the app-pay lookup settings (boot wiring / tests). Passing null restores
+ * the config-derived default.
+ */
+export function configureMembershipResolver(options: AppPayClientOptions | null): void {
+  injectedAppPayOptions = options;
+}
+
+/** Effective app-pay settings: explicit injection wins over the config-derived factory. */
+function appPayOptions(): AppPayClientOptions {
+  return injectedAppPayOptions ?? appPayClientOptions();
+}
 
 export interface ResolvedTier {
   tier: string;
@@ -133,7 +157,7 @@ function normalizeTier(view: unknown): string {
 
 /** 成功结果的 TTL：base × random(0.85, 1.15)，错峰过期。 */
 function successTtlMs(): number {
-  const base = config.appPay.cacheTtlMs;
+  const base = appPayOptions().cacheTtlMs;
   if (!Number.isFinite(base) || base <= 0) return 0;
   const factor = SUCCESS_TTL_JITTER_MIN + (SUCCESS_TTL_JITTER_MAX - SUCCESS_TTL_JITTER_MIN) * randomFn();
   return Math.round(base * factor);
@@ -141,7 +165,7 @@ function successTtlMs(): number {
 
 /** 失败结果的短 TTL（不做抖动：固定短窗口，支付恢复后尽快回到权威档位）。 */
 function failureTtlMs(): number {
-  const configured = config.appPay.failureCacheTtlMs;
+  const configured = appPayOptions().failureCacheTtlMs;
   return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_FAILURE_CACHE_TTL_MS;
 }
 
@@ -194,17 +218,18 @@ interface LookupOutcome {
 
 /** 单次 app-pay 查询：永不抛异常，失败返回 ok=false（fail-open free）。 */
 async function queryAppPay(uid: string): Promise<LookupOutcome> {
-  if (!config.appPay.apiKey) {
+  const options = appPayOptions();
+  if (!options.apiKey) {
     // 配置缺失是部署级事故：每个请求都免费档。启动时另有 [BOOT] error 日志。
     log.warn("[MEMBERSHIP] appPay.apiKey empty — every uid resolves free (fallback)");
     return { ok: false, tier: TIER_FREE };
   }
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), config.appPay.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs);
     try {
-      const res = await fetch(`${config.appPay.baseUrl}/membership/${uid}`, {
-        headers: { apikey: config.appPay.apiKey },
+      const res = await fetch(`${options.baseUrl}/membership/${uid}`, {
+        headers: { apikey: options.apiKey },
         signal: controller.signal,
       });
       if (res.ok) return { ok: true, tier: normalizeTier(await res.json()) };

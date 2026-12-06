@@ -1,6 +1,6 @@
-import { MongoClient, type Db, type Collection } from "mongodb";
-import { config } from "../../config/index.js";
+import { type Collection } from "mongodb";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import {
   buildUsageRange,
   emptyUsageRange,
@@ -13,6 +13,10 @@ import {
 } from "../usage-ledger.js";
 
 const log = createLogger("MONGO_LEDGER");
+
+/** Collection names (config values can be injected by the composition root). */
+const DEFAULT_DAILY_COLLECTION = "ai_usage_daily";
+const DEFAULT_GATEWAY_COLLECTION = "ai_gateway_usage";
 
 interface DailyDoc {
   _id: string; // day|uid|purpose|model
@@ -46,34 +50,30 @@ interface GatewayDoc {
  */
 export class MongoUsageLedger implements UsageLedgerRepository {
   private constructor(
-    private readonly client: MongoClient,
     private readonly daily: Collection<DailyDoc>,
     private readonly gateway: Collection<GatewayDoc>,
   ) {}
 
-  static async connect(): Promise<MongoUsageLedger | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the usage-ledger indexes.
+   * The collection names can be injected by the composition root; the defaults
+   * mirror config/default.yaml.
+   */
+  static async connect(
+    conn: MongoConnection,
+    dailyCollection: string = DEFAULT_DAILY_COLLECTION,
+    gatewayCollection: string = DEFAULT_GATEWAY_COLLECTION,
+  ): Promise<MongoUsageLedger> {
+    const store = new MongoUsageLedger(
+      conn.db.collection<DailyDoc>(dailyCollection),
+      conn.db.collection<GatewayDoc>(gatewayCollection),
+    );
     try {
-      await client.connect();
-      await client.db("admin").command({ ping: 1 });
-      const db = client.db(database);
-      const store = new MongoUsageLedger(
-        client,
-        db.collection<DailyDoc>(config.quota.usageDailyCollection),
-        db.collection<GatewayDoc>(config.quota.gatewayUsageCollection),
-      );
       await store.ensureIndexes();
-      return store;
     } catch (err) {
-      log.warn(`[MONGO_LEDGER] connect failed, usage ledger falls back to memory: ${err instanceof Error ? err.message : err}`);
-      await client.close().catch(() => undefined);
-      return null;
+      log.warn(`[MONGO_LEDGER] usage ledger index creation failed (queries stay correct): ${err instanceof Error ? err.message : err}`);
     }
+    return store;
   }
 
   private async ensureIndexes(): Promise<void> {
@@ -188,9 +188,5 @@ export class MongoUsageLedger implements UsageLedgerRepository {
     return r
       ? { requests: r.requests, promptTokens: r.promptTokens, completionTokens: r.completionTokens }
       : { requests: 0, promptTokens: 0, completionTokens: 0 };
-  }
-
-  async close(): Promise<void> {
-    await this.client.close().catch(() => undefined);
   }
 }

@@ -1,9 +1,22 @@
 import { config, configSources } from "../config/index.js";
 import { CHAT_MODELS_FILE, loadChatModels } from "../config/chat-models.js";
 import { setupTracing, shutdownTracing } from "../llm/tracing.js";
+import { connectMongo } from "../infra/mongo.js";
+import { connectMikroOrm } from "../infra/mikro-orm.js";
+import { connectRedis, connectRedisPair } from "../infra/redis.js";
+import { connectMilvus, closeMilvus } from "../infra/milvus.js";
+import { connectMinio } from "../infra/minio.js";
+import { createLiteratureClient } from "../infra/literature.js";
+import {
+  createAppCloudClientFromConfig,
+  createAppQuizClientFromConfig,
+  createAppUserAuthClientFromConfig,
+  createAppUserSettingsMcpClientFromConfig,
+  createOcrClientFromConfig,
+} from "../infra/service-clients.js";
 import { createRAGService } from "../rag/bootstrap.js";
 import { ModelCapabilityRegistry } from "../llm/model-capabilities.js";
-import { GatewayVisionOcr, DisabledOcr, type OcrClient } from "../doc-parser/ocr.js";
+import type { OcrClient } from "../doc-parser/ocr.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { AgentRuntime } from "../agent/runtime.js";
 import { createVectorSearchTool } from "../tools/chat/vector-search.js";
@@ -18,10 +31,27 @@ import { createRunCodeTool } from "../tools/code/index.js";
 import type { ResearchExecutionGuard } from "../tools/code/execution-guard.js";
 import { createEmitQuizTool, createEmitGradingTool } from "../tools/quiz/index.js";
 import { McpClient, createMcpTools, registerMcpTools } from "../mcp/index.js";
-import { AppUserSettingsMcpClient } from "../clients/app-user-settings-mcp-client.js";
+
 import { UserMcpBridge } from "../mcp/user-connections.js";
 import { createUserMcpCallTool } from "../tools/mcp/user-call.js";
 import { buildServer } from "../transport/http/server.js";
+import { ChatTurnManager } from "../services/chat-turn-manager.js";
+import { TurnEventBus } from "../services/turn-event-bus.js";
+import {
+  MemoryChatTurnRepository,
+  MemoryChatTurnEventRepository,
+  MemoryChatTurnNotificationRepository,
+} from "../repository/memory/chat-turns.js";
+import {
+  MongoChatTurnRepository,
+  MongoChatTurnEventRepository,
+  MongoChatTurnNotificationRepository,
+} from "../repository/mongo/chat-turns.js";
+import type {
+  ChatTurnRepository,
+  ChatTurnEventRepository,
+  ChatTurnNotificationRepository,
+} from "../repository/chat-turns.js";
 import { createDelegateTool } from "../tools/harness/delegate.js";
 import { createAskUserTool } from "../tools/interaction/ask-user.js";
 import { createPlanAndRunTool } from "../tools/harness/plan-graph.js";
@@ -62,7 +92,7 @@ import { createBoardAgent } from "../agent/board/agent.js";
 import { createAcademicProjectTool } from "../tools/academic/project.js";
 import { createAcademicLiteratureTool } from "../tools/academic/literature.js";
 import { createAcademicManuscriptTool } from "../tools/academic/manuscript.js";
-import { createLiteratureClient } from "../clients/literature-client.js";
+import { isLiteratureSource, type LiteratureSource } from "../clients/literature-client.js";
 import { AcademicService } from "../services/research/academic.js";
 import { ResearchWorkspaceService } from "../services/research/research-workspace.js";
 import { ManuscriptDocxService } from "../services/research/manuscript-docx.js";
@@ -115,6 +145,49 @@ import type { AcademicEvidenceRepository } from "../repository/academic-evidence
 import { MikroAcademicEvidenceStore } from "../repository/mongo/mikro/academic-evidence.js";
 import { MemoryAcademicStore } from "../repository/memory/academic.js";
 import { MongoAcademicStore } from "../repository/mongo/academic.js";
+// research P1/P2 (plan/1.0.25): artifacts/screening/collab data layer + services.
+import type { ResearchFigureRepository } from "../repository/research-artifacts.js";
+import { MemoryResearchArtifactsStore } from "../repository/memory/research-artifacts.js";
+import { MongoResearchArtifactsStore } from "../repository/mongo/research-artifacts.js";
+import type {
+  SavedSearchRepository,
+  ScreeningRepository,
+} from "../repository/research-screening.js";
+import { MemoryResearchScreeningStore } from "../repository/memory/research-screening.js";
+import { MongoResearchScreeningStore } from "../repository/mongo/research-screening.js";
+import type {
+  ProjectCommentRepository,
+  ProjectMemberRepository,
+  ProjectShareRepository,
+} from "../repository/research-collab.js";
+import {
+  MemoryProjectCommentRepository,
+  MemoryProjectMemberRepository,
+  MemoryProjectShareRepository,
+} from "../repository/memory/research-collab.js";
+import {
+  MongoProjectCommentRepository,
+  MongoProjectMemberRepository,
+  MongoProjectShareRepository,
+} from "../repository/mongo/research-collab.js";
+import { SavedSearchService } from "../services/research/saved-search.js";
+import { ScreeningService } from "../services/research/screening.js";
+import { NarrativeReviewService } from "../services/research/narrative-review.js";
+import { CollabService } from "../services/research/collab.js";
+import { GlobalLibraryService } from "../services/research/global-library.js";
+import { LlmAutopilotService } from "../services/research/autopilot-llm.js";
+import { ResearchComplianceService } from "../services/research/compliance.js";
+import { LanguageCheckService } from "../services/research/language-check.js";
+import { PdfExportService } from "../services/research/pdf-export.js";
+import { ReviewerSimulationService } from "../services/research/reviewer-simulation.js";
+import { ResearchCopilotService } from "../services/research/research-copilot.js";
+import { StageAdviceService } from "../services/research/stage-advice.js";
+import type { AcademicReviewRouteDeps } from "../transport/http/routes/academic-review.js";
+import type { AcademicAiRouteDeps } from "../transport/http/routes/academic-ai.js";
+import type { ResearchCollabRouteDeps } from "../transport/http/routes/research-collab.js";
+import type { AcademicLibraryRouteDeps } from "../transport/http/routes/academic-library.js";
+import type { AcademicWritingRouteDeps } from "../transport/http/routes/academic-writing.js";
+import type { AcademicAdviceRouteDeps } from "../transport/http/routes/academic-advice.js";
 import { AgentHarness } from "../harness/app.js";
 import { ChatService } from "../services/chat.js";
 import { buildAcademicSystemSection } from "../services/research/academic-context.js";
@@ -122,7 +195,7 @@ import { BoardCompletionService } from "../services/board-completion.js";
 import { SessionSummaryService } from "../services/session-summary.js";
 import { QuizGenerationService } from "../services/quiz-generation.js";
 import { QuizGradingService } from "../services/quiz-grading.js";
-import { AppQuizClient } from "../clients/app-quiz-client.js";
+
 import { QuotaService } from "../services/quota.js";
 import { UsageReconciliationJob } from "../services/usage-reconciliation.js";
 import { RedisQuotaCounter } from "../repository/redis/quota-counter.js";
@@ -167,8 +240,8 @@ import { MemorySessionDocumentStore } from "../repository/memory/session-docs.js
 import { MemoryAgentContextStore } from "../repository/memory/agent-context.js";
 import { MongoSessionDocumentStore } from "../repository/mongo/session-docs.js";
 import { MongoAgentContextStore } from "../repository/mongo/agent-context.js";
-import { AppUserAuthClient } from "../clients/app-user-auth-client.js";
-import { AppCloudClient } from "../clients/app-cloud-client.js";
+
+
 import { OfficeExportService } from "../services/office/index.js";
 import { CloudFolderService } from "../services/cloud-folders.js";
 import { NodeCommandRunner } from "../services/office-render/process.js";
@@ -225,37 +298,48 @@ export async function bootstrap() {
   // 0. LangSmith tracing (OTLP): no LANGSMITH_API_KEY → fully disabled
   setupTracing();
 
+  // 0.1 Infra connections: the only layer allowed to read connection config.
+  // Every stateful client below is injected from here; adapters never dial.
+  const mongo = await connectMongo();
+  const orm = mongo && config.mongo.orm === "mikro" ? await connectMikroOrm() : null;
+  const milvus = connectMilvus();
+  const minio = connectMinio();
+  const redis = await connectRedis(config.redis.url);
+  const redisPair = await connectRedisPair(config.redis.url);
+  if (mongo) log.info("[BOOT] infra: mongodb db=" + config.mongo.database);
+  else if (config.mongo.uri) log.warn("[BOOT] infra: mongodb unreachable — Mongo-backed stores fall back to memory");
+
   // 1. Data ports: chat history prefers MongoDB (MONGO__URI config), falls back to in-memory if unreachable
   let sessions: ChatSessionRepository = new MemoryChatSessionRepository();
   let messages: MessageRepository = new MemoryMessageRepository();
-  if (config.mongo.uri) {
-    const mongo = await MongoChatStore.connect();
-    if (mongo) {
-      sessions = mongo;
-      messages = mongo;
-      log.info(`[BOOT] chat persistence: mongodb db=${config.mongo.database}`);
-    } else {
-      log.warn("[BOOT] chat persistence: memory fallback (mongodb unreachable)");
-    }
+  if (mongo) {
+    const chatStore = await MongoChatStore.connect(
+      mongo,
+      config.mongo.sessionsCollection,
+      config.mongo.messagesCollection,
+    );
+    sessions = chatStore;
+    messages = chatStore;
+    log.info("[BOOT] chat persistence: mongodb");
   } else {
-    log.warn("[BOOT] chat persistence: memory fallback (MONGO__URI not set)");
+    log.warn("[BOOT] chat persistence: memory fallback (mongodb unreachable/unconfigured)");
   }
 
   // 2. RAG (enters degraded mode when Milvus is unavailable; init wiring lives in rag/bootstrap.ts)
-  const rag = await createRAGService();
+  const rag = await createRAGService(milvus);
 
   // 2.45 Chat image attachments: MinIO-backed (chat-images/*); display signs
   // presigned URLs against the PUBLIC endpoint, model context reads back
   // data URLs. Memory fallback → inline data URLs on the message doc.
-  const chatImages = createMinioChatImageStorage() ?? createMemoryChatImageStorage();
+  const chatImages = createMinioChatImageStorage(minio) ?? createMemoryChatImageStorage();
   log.info(`[BOOT] chat images: ${chatImages.durable ? "minio (durable)" : "memory fallback (inline data urls)"}`);
 
   // 2.5 Session documents: uploaded within a conversation, scoped strictly to that session.
   // Mongo preferred (embedding-based retrieval, gateway offline falls back to keyword); memory fallback.
   let sessionDocs: SessionDocumentRepository = new MemorySessionDocumentStore();
   let mongoSessionDocs: MongoSessionDocumentStore | null = null;
-  if (config.mongo.uri) {
-    mongoSessionDocs = await MongoSessionDocumentStore.connect(rag.embeddings);
+  if (mongo) {
+    mongoSessionDocs = await MongoSessionDocumentStore.connect(mongo, rag.embeddings);
     if (mongoSessionDocs) sessionDocs = mongoSessionDocs;
     else log.warn("[BOOT] session documents: memory fallback (mongodb unreachable)");
   } else {
@@ -267,8 +351,8 @@ export async function bootstrap() {
   // messages by design). Mongo preferred, memory fallback.
   let summaries: SessionSummaryRepository = new MemorySessionSummaryStore();
   let mongoSummaries: MongoSessionSummaryStore | null = null;
-  if (config.mongo.uri) {
-    mongoSummaries = await MongoSessionSummaryStore.connect();
+  if (mongo) {
+    mongoSummaries = await MongoSessionSummaryStore.connect(mongo);
     if (mongoSummaries) summaries = mongoSummaries;
     else log.warn("[BOOT] session summaries: memory fallback (mongodb unreachable)");
   } else {
@@ -279,8 +363,8 @@ export async function bootstrap() {
   // store errors at the service layer) + the cost ledger (Mongo preferred).
   let quotaCounter: QuotaCounterStore = new MemoryQuotaCounter();
   let redisQuotaCounter: RedisQuotaCounter | null = null;
-  if (config.redis.url) {
-    redisQuotaCounter = new RedisQuotaCounter(config.redis.url);
+  if (redis) {
+    redisQuotaCounter = new RedisQuotaCounter(redis.client);
     quotaCounter = redisQuotaCounter;
     log.info("[BOOT] quota counter: redis (fail-open on store errors)");
   } else {
@@ -297,8 +381,12 @@ export async function bootstrap() {
   }
   let usageLedger: UsageLedgerRepository = new MemoryUsageLedger();
   let mongoUsageLedger: MongoUsageLedger | null = null;
-  if (config.mongo.uri) {
-    mongoUsageLedger = await MongoUsageLedger.connect();
+  if (mongo) {
+    mongoUsageLedger = await MongoUsageLedger.connect(
+      mongo,
+      config.quota.usageDailyCollection,
+      config.quota.gatewayUsageCollection,
+    );
     if (mongoUsageLedger) usageLedger = mongoUsageLedger;
     else log.warn("[BOOT] usage ledger: memory fallback (mongodb unreachable)");
   } else {
@@ -312,15 +400,8 @@ export async function bootstrap() {
 
   // app-user exposes two M2M faces on two listeners: auth (8006, email lookup)
   // and settings (8015, Coding Plan — user configuration, not identity).
-  const appAuth = new AppUserAuthClient({
-    baseUrl: config.appAuth.baseUrl,
-    apiKey: config.appAuth.apiKey,
-    timeoutMs: config.appAuth.timeoutMs,
-    settingsBaseUrl: config.appUserSettings.baseUrl,
-    settingsApiKey: config.appUserSettings.apiKey,
-    settingsTimeoutMs: config.appUserSettings.timeoutMs,
-  });
-  const appQuizClient = new AppQuizClient();
+  const appAuth = createAppUserAuthClientFromConfig();
+  const appQuizClient = createAppQuizClientFromConfig();
 
   // 3. Tool registration + Runtime
   const registry = new ToolRegistry();
@@ -330,8 +411,8 @@ export async function bootstrap() {
   // silently dropping memories on restart is a data-loss bug, not a fallback).
   let memoryStore: MemoryRepository = new MemoryMemoryStore();
   let mongoMemoryStore: MongoMemoryStore | null = null;
-  if (config.mongo.uri) {
-    mongoMemoryStore = await MongoMemoryStore.connect();
+  if (mongo) {
+    mongoMemoryStore = await MongoMemoryStore.connect(mongo);
     if (mongoMemoryStore) {
       memoryStore = mongoMemoryStore;
       log.info(`[BOOT] long-term memory: mongodb db=${config.mongo.database} collection=memory_entries`);
@@ -359,7 +440,7 @@ export async function bootstrap() {
   // registered unconditionally so a deployment without app-cloud answers with an
   // explicit "not configured" notice instead of silently losing the capability
   // from the agent roster.
-  const appCloud = new AppCloudClient();
+  const appCloud = createAppCloudClientFromConfig();
   registry.register(createCloudDocSummaryTool(appCloud));
   registry.register(createCloudSemanticSearchTool(appCloud));
   registry.register(createCloudFileReadTool(appCloud));
@@ -477,9 +558,9 @@ export async function bootstrap() {
   let skillStore: SkillStoreClient | undefined;
   let mongoSkillMeta: MongoSkillMetaStore | MemorySkillMetaStore | null = null;
   if (config.skills.enabled) {
-    const zipStore = createSkillZipStore();
+    const zipStore = createSkillZipStore(minio);
     if (zipStore) {
-      mongoSkillMeta = config.mongo.uri ? await MongoSkillMetaStore.connect() : null;
+      mongoSkillMeta = mongo ? await MongoSkillMetaStore.connect(mongo) : null;
       const meta = mongoSkillMeta ?? new MemorySkillMetaStore();
       skillManager = new SkillManager({ zipStore, meta });
       skillStore = new SkillStoreClient();
@@ -622,8 +703,21 @@ export async function bootstrap() {
   let aiTaskScheduler: AiTaskScheduler | undefined;
   let mongoNotifications: MongoAcademicNotificationRepository | null = null;
   let researchAnalysis: ResearchAnalysisService | undefined;
+  // research P1/P2 (plan/1.0.25): Mongo clients closed on shutdown; route deps
+  // are built inside the academic branch and handed to buildServer below.
+  let mongoArtifacts: MongoResearchArtifactsStore | null = null;
+  let mongoScreening: MongoResearchScreeningStore | null = null;
+  let mongoMembers: MongoProjectMemberRepository | null = null;
+  let mongoComments: MongoProjectCommentRepository | null = null;
+  let mongoShares: MongoProjectShareRepository | null = null;
+  let academicReviewDeps: AcademicReviewRouteDeps | undefined;
+  let researchCollabDeps: ResearchCollabRouteDeps | undefined;
+  let academicLibraryDeps: AcademicLibraryRouteDeps | undefined;
+  let academicWritingDeps: AcademicWritingRouteDeps | undefined;
+  let academicAdviceDeps: AcademicAdviceRouteDeps | undefined;
+  let academicAiDeps: AcademicAiRouteDeps | undefined;
   if (config.academic.enabled) {
-    mongoAcademic = config.mongo.uri ? await MongoAcademicStore.connect() : null;
+    mongoAcademic = mongo ? await MongoAcademicStore.connect(mongo) : null;
     if (!mongoAcademic) {
       log.warn("[BOOT] academic store: memory fallback (mongodb unreachable/unconfigured) — research data is lost on restart");
     }
@@ -643,14 +737,14 @@ export async function bootstrap() {
     // Evidence layer (datasets + analysis runs): durable in its own Mongo
     // collection (academic_runs); a failed connect degrades to the in-process store
     // with an explicit warning, same policy as the project store above.
-    if (config.mongo.uri) {
-      if (config.mongo.orm === "mikro") {
-        mongoAcademicEvidence = await MikroAcademicEvidenceStore.connect();
+    if (mongo) {
+      if (orm) {
+        mongoAcademicEvidence = await MikroAcademicEvidenceStore.connect(orm);
         if (!mongoAcademicEvidence) {
           log.warn("[BOOT] MikroORM unavailable — falling back to the direct MongoDB driver");
         }
       }
-      mongoAcademicEvidence ??= await MongoAcademicEvidenceStore.connect();
+      mongoAcademicEvidence ??= await MongoAcademicEvidenceStore.connect(mongo);
     }
     if (!mongoAcademicEvidence) {
       log.warn("[BOOT] academic evidence store: memory fallback (mongodb unreachable/unconfigured) — run records are lost on restart");
@@ -691,8 +785,8 @@ export async function bootstrap() {
     );
     researchGateService = researchGates;
     let approvalRepo: ResearchApprovalRepository = new MemoryResearchApprovalRepository();
-    if (config.mongo.uri) {
-      const mongoApprovals = await MongoResearchApprovalRepository.connect();
+    if (mongo) {
+      const mongoApprovals = await MongoResearchApprovalRepository.connect(mongo);
       if (mongoApprovals) approvalRepo = mongoApprovals;
       else log.warn("[BOOT] research approvals: memory fallback (mongodb unreachable)");
     }
@@ -701,15 +795,15 @@ export async function bootstrap() {
     // In-app notifications : approval / experiment / validation events feed
     // the workbench bell. Best-effort; a storage failure never blocks the action.
     let notificationRepo: AcademicNotificationRepository = new MemoryAcademicNotificationRepository();
-    if (config.mongo.uri) {
-      mongoNotifications = await MongoAcademicNotificationRepository.connect();
+    if (mongo) {
+      mongoNotifications = await MongoAcademicNotificationRepository.connect(mongo);
       if (mongoNotifications) notificationRepo = mongoNotifications;
       else log.warn("[BOOT] research notifications: memory fallback (mongodb unreachable)");
     }
     researchNotifications = new ResearchNotificationService(notificationRepo);
     let autopilotRepo: ResearchAutopilotRepository = new MemoryResearchAutopilotRepository();
-    if (config.mongo.uri) {
-      mongoAutopilot = await MongoResearchAutopilotRepository.connect();
+    if (mongo) {
+      mongoAutopilot = await MongoResearchAutopilotRepository.connect(mongo);
       if (mongoAutopilot) autopilotRepo = mongoAutopilot;
       else log.warn("[BOOT] research autopilot: memory fallback (mongodb unreachable)");
     }
@@ -764,14 +858,24 @@ export async function bootstrap() {
     };
     registry.register(createResearchApprovalTool(approvalsService));
     let workspaceRepo: ResearchWorkspaceRepository = new MemoryResearchWorkspaceRepository();
-    if (config.mongo.uri) {
-      const mongoWorkspaces = await MongoResearchWorkspaceRepository.connect();
+    if (mongo) {
+      const mongoWorkspaces = await MongoResearchWorkspaceRepository.connect(mongo);
       if (mongoWorkspaces) workspaceRepo = mongoWorkspaces;
       else log.warn("[BOOT] research workspaces: memory fallback (mongodb unreachable)");
     }
     const researchWorkspaces = new ResearchWorkspaceService(workspaceRepo, appCloud);
     researchWorkspaceService = researchWorkspaces;
     registry.register(createResearchWorkspaceTool(researchWorkspaces));
+    // Figures/tables repository (research P1 item 2): created before the Word and
+    // REST writing services so both can resolve [[fig:key]] / [[table:key]]
+    // references. Mongo first, in-process fallback (same policy as the other
+    // research stores).
+    let figuresStore: ResearchFigureRepository = new MemoryResearchArtifactsStore();
+    if (mongo) {
+      mongoArtifacts = await MongoResearchArtifactsStore.connect(mongo);
+      if (mongoArtifacts) figuresStore = mongoArtifacts;
+      else log.warn("[BOOT] research artifacts: memory fallback (mongodb unreachable)");
+    }
     // Word import/export (docs/manuscript-docx.md): renders .docx and round-trips
     // it through the project cloud drive (05_论文). Built here because it needs
     // both the cloud M2M client and the workspace folder mapping; the agent tool
@@ -783,10 +887,11 @@ export async function bootstrap() {
       cloud: appCloud,
       validation: researchValidation,
       literature: academic,
+      figures: figuresStore,
     });
     let revisionRepo: ResearchDocumentRevisionRepository = new MemoryResearchDocumentRevisionRepository();
-    if (config.mongo.uri) {
-      mongoRevisions = await MongoResearchDocumentRevisionRepository.connect();
+    if (mongo) {
+      mongoRevisions = await MongoResearchDocumentRevisionRepository.connect(mongo);
       if (mongoRevisions) revisionRepo = mongoRevisions;
       else log.warn("[BOOT] document revisions: memory fallback (mongodb unreachable)");
     }
@@ -822,8 +927,8 @@ export async function bootstrap() {
     researchAnalysis = new ResearchAnalysisService(academic, evidence, academic, researchWorkspaces);
     registry.register(createAcademicAnalysisTool(researchAnalysis));
     let experimentRepo: ResearchExperimentRepository = new MemoryResearchExperimentRepository();
-    if (config.mongo.uri) {
-      const mongoExperiments = await MongoResearchExperimentRepository.connect();
+    if (mongo) {
+      const mongoExperiments = await MongoResearchExperimentRepository.connect(mongo);
       if (mongoExperiments) experimentRepo = mongoExperiments;
       else log.warn("[BOOT] research experiments: memory fallback (mongodb unreachable)");
     }
@@ -944,6 +1049,7 @@ export async function bootstrap() {
       validation: researchValidation,
       gates: researchGateService,
       purge: projectPurgeService,
+      figures: figuresStore,
     });
     submissionPackageService = new SubmissionPackageService({
       academic: academicService,
@@ -951,6 +1057,175 @@ export async function bootstrap() {
       validation: researchValidation,
       approvals: researchApprovals,
     });
+    // ---- research P1/P2 (plan/1.0.25) --------------------------------------
+    // figuresStore was created above (writing services need it before the REST
+    // assembly); the remaining P1/P2 stores follow the same Mongo-first policy.
+    let screeningStore: SavedSearchRepository & ScreeningRepository =
+      new MemoryResearchScreeningStore();
+    if (mongo) {
+      mongoScreening = await MongoResearchScreeningStore.connect(mongo);
+      if (mongoScreening) screeningStore = mongoScreening;
+      else log.warn("[BOOT] research screening: memory fallback (mongodb unreachable)");
+    }
+    let memberRepo: ProjectMemberRepository = new MemoryProjectMemberRepository();
+    let commentRepo: ProjectCommentRepository = new MemoryProjectCommentRepository();
+    let shareRepo: ProjectShareRepository = new MemoryProjectShareRepository();
+    if (mongo) {
+      const [members, comments, shares] = await Promise.all([
+        MongoProjectMemberRepository.connect(mongo),
+        MongoProjectCommentRepository.connect(mongo),
+        MongoProjectShareRepository.connect(mongo),
+      ]);
+      mongoMembers = members;
+      mongoComments = comments;
+      mongoShares = shares;
+      if (members) memberRepo = members;
+      if (comments) commentRepo = comments;
+      if (shares) shareRepo = shares;
+      if (!members || !comments || !shares) {
+        log.warn("[BOOT] research collab: memory fallback (mongodb unreachable)");
+      }
+    }
+    const p1p2 = config.academic.p1p2;
+    // First occurrence wins; the config may list the same source in both p1p2
+    // and the literature section (the defaults do).
+    const configuredSources: LiteratureSource[] = [
+      ...new Set(
+        [...(p1p2?.sources ?? []), ...(config.academic.literature.defaultSources ?? [])].filter(
+          isLiteratureSource,
+        ),
+      ),
+    ];
+    const defaultSources: LiteratureSource[] =
+      configuredSources.length > 0 ? configuredSources : ["crossref", "openalex"];
+    const savedSearchService = new SavedSearchService({
+      savedSearches: screeningStore,
+      projects: academic,
+      literature: academic,
+      client: literatureClient,
+      events: academic,
+      defaultSources,
+      maxResults: config.academic.literature.maxResults,
+    });
+    const screeningService =
+      p1p2?.screening === false
+        ? undefined
+        : new ScreeningService({
+            screening: screeningStore,
+            projects: academic,
+            literature: academic,
+            events: academic,
+          });
+    const narrativeReviewService = new NarrativeReviewService({
+      projects: academic,
+      literature: academic,
+      events: academic,
+    });
+    const collabService =
+      p1p2?.collab === false
+        ? undefined
+        : new CollabService({
+            projects: academic,
+            members: memberRepo,
+            comments: commentRepo,
+            shares: shareRepo,
+            documents: academic,
+            literature: academic,
+            events: academic,
+            defaultShareTtlHours: 168,
+          });
+    const llmAutopilotConfig = p1p2?.llmAutopilot;
+    const llmAutopilotService = new LlmAutopilotService({
+      projects: academic,
+      literature: academic,
+      events: academic,
+      gates: researchGates,
+      config: {
+        enabled: llmAutopilotConfig?.enabled !== false,
+        mode: llmAutopilotConfig?.mode === "off" ? "off" : "suggest",
+        budget: Math.min(100, Math.max(1, Math.trunc(Number(llmAutopilotConfig?.budget ?? 10)) || 10)),
+        maxSuggestions: Math.min(
+          5,
+          Math.max(1, Math.trunc(Number(llmAutopilotConfig?.maxSuggestions ?? 5)) || 5),
+        ),
+      },
+    });
+    academicReviewDeps = {
+      savedSearch: savedSearchService,
+      ...(screeningService ? { screening: screeningService } : {}),
+      narrativeReview: narrativeReviewService,
+      autopilotLlm: llmAutopilotService,
+      literatureClient,
+    };
+    if (collabService) researchCollabDeps = { collab: collabService };
+    // Global literature library (research P1 item 12): cross-project aggregation,
+    // BibTeX/RIS/CSL import/export and copy between projects. Switched by
+    // academic.p1p2.globalLibrary (default on; read through a widened cast so a
+    // config overlay without the key still boots on an older type).
+    const globalLibraryEnabled =
+      (config.academic.p1p2 as typeof config.academic.p1p2 & { globalLibrary?: boolean } | undefined)
+        ?.globalLibrary !== false;
+    if (globalLibraryEnabled) {
+      academicLibraryDeps = {
+        library: new GlobalLibraryService({ projects: academic, literature: academic }),
+      };
+    }
+    // Writing backend (research P1 items 1-7): services assembled once here; the
+    // compliance/language-check services read the academic repositories (and the
+    // figure repository), PDF export reuses the single office renderer.
+    const complianceService = new ResearchComplianceService({
+      documents: academic,
+      projects: academic,
+      literature: academic,
+      figures: figuresStore,
+    });
+    const languageCheckService = new LanguageCheckService({
+      documents: academic,
+      projects: academic,
+      literature: academic,
+    });
+    const pdfExportService = new PdfExportService({ renderer: officeRenderer });
+    // LLM review simulation: enabled by default only when the gateway key exists
+    // (the service itself answers 503 with a readable message when unavailable).
+    const reviewerSimulationService = new ReviewerSimulationService({
+      documents: academic,
+      projects: academic,
+    });
+    // AI-generated stage advice (the workbench card is read-only; this service is
+    // the only writer). Persisted on project.advice[stage] with an audit event.
+    const stageAdviceService = new StageAdviceService({
+      projects: academic,
+      literature: academic,
+      documents: academic,
+      events: academic,
+      ...(researchGateService ? { gates: researchGateService } : {}),
+    });
+    academicAdviceDeps = { advice: stageAdviceService };
+    // Research Copilot (plan/1.0.27): read-only AI suggestions over the same
+    // project/literature/document repositories. Configured by
+    // academic.p1p2.aiCopilot.enabled (default on); a missing gateway key is NOT
+    // fatal here — the service answers 503 per request with a readable message.
+    const aiCopilotConfig = (p1p2 as typeof p1p2 & { aiCopilot?: { enabled?: boolean } } | undefined)?.aiCopilot;
+    if (aiCopilotConfig?.enabled !== false) {
+      academicAiDeps = {
+        copilot: new ResearchCopilotService({
+          projects: academic,
+          literature: academic,
+          documents: academic,
+          screening: screeningStore,
+        }),
+      };
+    }
+    academicWritingDeps = {
+      academic: academicService,
+      figures: figuresStore,
+      compliance: complianceService,
+      reviewerSimulation: reviewerSimulationService,
+      languageCheck: languageCheckService,
+      pdfExport: pdfExportService,
+      ...(manuscriptDocxService ? { manuscriptDocx: manuscriptDocxService } : {}),
+      ...(quota ? { quota } : {}),
+    };
     log.info(`[BOOT] academic tools registered (store=${mongoAcademic ? "mongodb" : "memory"})`);
   } else {
     // Nothing is registered, so section 4 does not create the academic sub-agent
@@ -1024,7 +1299,7 @@ export async function bootstrap() {
   let userMcpService: UserMcpBridge | undefined;
   const userMcpToolNames: string[] = [];
   if (config.userMcp.enabled) {
-    userMcpService = new UserMcpBridge(new AppUserSettingsMcpClient());
+    userMcpService = new UserMcpBridge(createAppUserSettingsMcpClientFromConfig());
     registry.register(createUserMcpCallTool(userMcpService));
     userMcpToolNames.push("mcp_user_call");
     log.info("[BOOT] user MCP enabled (settings domain store; mcp_user_call)");
@@ -1041,8 +1316,8 @@ export async function bootstrap() {
   const compression = new ContextCompressionService(sessions, messages, prompts);
   let agentContext: AgentContextRepository = new MemoryAgentContextStore();
   let mongoAgentContexts: MongoAgentContextStore | null = null;
-  if (config.mongo.uri) {
-    mongoAgentContexts = await MongoAgentContextStore.connect();
+  if (mongo) {
+    mongoAgentContexts = await MongoAgentContextStore.connect(mongo);
     if (mongoAgentContexts) agentContext = mongoAgentContexts;
     else log.warn("[BOOT] agent contexts: memory fallback (mongodb unreachable)");
   } else {
@@ -1065,8 +1340,8 @@ export async function bootstrap() {
   // Planner/supervisor DAG: main agent can define custom ReAct agents and a
   // topological plan graph; each node executes through the same lifecycle.
   let planRuns: PlanRunRepository = new MemoryPlanRunRepository();
-  if (config.mongo.uri) {
-    const mongoPlanRuns = await MongoPlanRunRepository.connect();
+  if (mongo) {
+    const mongoPlanRuns = await MongoPlanRunRepository.connect(mongo);
     if (mongoPlanRuns) {
       planRuns = mongoPlanRuns;
       log.info("[BOOT] plan runs: mongodb");
@@ -1166,9 +1441,7 @@ export async function bootstrap() {
   log.info(
     `[BOOT] chat models: default=${chatModels.default} count=${chatModels.models.length} file=${CHAT_MODELS_FILE}`,
   );
-  const ocr: OcrClient = config.ocr.enabled
-    ? new GatewayVisionOcr(config.ocr.model, capabilities)
-    : new DisabledOcr();
+  const ocr: OcrClient = createOcrClientFromConfig(capabilities);
   log.info(`[BOOT] ocr: ${config.ocr.enabled ? `enabled model=${config.ocr.model}` : "disabled"}`);
   // Office reading pipeline: structure inspection for docx/xlsx/pptx plus visual
   // review (soffice -> PDF -> PNG -> vision model). Both degrade with an explicit
@@ -1237,8 +1510,8 @@ export async function bootstrap() {
   // repo is the offline/test fallback (same pattern as the other stores).
   if (config.aiTasks.enabled) {
     aiTaskRepository = new MemoryAiTaskRepository();
-    if (config.mongo.uri) {
-      mongoAiTasks = await MongoAiTaskRepository.connect();
+    if (mongo) {
+      mongoAiTasks = await MongoAiTaskRepository.connect(mongo);
       if (mongoAiTasks) aiTaskRepository = mongoAiTasks;
       else log.warn("[BOOT] ai tasks: memory fallback (mongodb unreachable)");
     } else {
@@ -1302,8 +1575,8 @@ export async function bootstrap() {
   // skills + ocr power 个性化出题（技能注入）与错题图片/文件出题（视觉转写）。
   // resume store = 断点续跑计划快照（自有库；Mongo 不可达降级进程内）。
   let quizResumeStore: QuizResumeStore = new MemoryQuizResumeStore();
-  if (config.mongo.uri) {
-    const mongoResume = await MongoQuizResumeStore.connect();
+  if (mongo) {
+    const mongoResume = await MongoQuizResumeStore.connect(mongo);
     if (mongoResume) quizResumeStore = mongoResume;
     else log.warn("[BOOT] quiz resume plans: memory fallback (mongodb unreachable)");
   }
@@ -1326,11 +1599,49 @@ export async function bootstrap() {
   });
   const quizGrade = new QuizGradingService({ appQuiz: appQuizClient, quota });
   const researchMetrics = new ResearchMetrics();
+  // Durable chat turns: background runner + replayable event log + completion
+  // notifications. Mongo is preferred; memory keeps offline boots/tests working.
+  let chatTurns: ChatTurnManager | undefined;
+  let chatTurnNotifications: ChatTurnNotificationRepository | null = null;
+  let chatTurnBus: TurnEventBus | null = null;
+  if (config.chatTurns.enabled) {
+    let turnRepo: ChatTurnRepository = new MemoryChatTurnRepository();
+    let eventRepo: ChatTurnEventRepository = new MemoryChatTurnEventRepository();
+    let notifRepo: ChatTurnNotificationRepository = new MemoryChatTurnNotificationRepository();
+    if (mongo) {
+      const [mongoTurns, mongoEvents, mongoNotifications] = await Promise.all([
+        MongoChatTurnRepository.connect(mongo),
+        MongoChatTurnEventRepository.connect(mongo, config.chatTurns.eventTtlHours),
+        MongoChatTurnNotificationRepository.connect(mongo, config.chatTurns.retentionHours),
+      ]);
+      if (mongoTurns && mongoEvents && mongoNotifications) {
+        turnRepo = mongoTurns;
+        eventRepo = mongoEvents;
+        notifRepo = mongoNotifications;
+      } else {
+        log.warn("[BOOT] chat turns: memory fallback (mongodb unreachable)");
+      }
+    } else {
+      log.warn("[BOOT] chat turns: memory fallback (MONGO__URI not set)");
+    }
+    // Redis Stream fan-out only shortens cross-instance live latency; Mongo remains
+    // the replay source of truth (null when Redis is unreachable).
+    chatTurnBus = redisPair ? new TurnEventBus(redisPair) : null;
+    chatTurns = new ChatTurnManager({ turns: turnRepo, events: eventRepo, notifications: notifRepo, chat, messages, bus: chatTurnBus });
+    chatTurns.startReaper();
+    chatTurnNotifications = notifRepo;
+    log.info("[BOOT] chat turns enabled (durable turn runner + notifications)");
+  } else {
+    log.info("[BOOT] chat turns disabled (legacy inline SSE)");
+  }
+
   const app = await buildServer({
     chat, harness, rag, sessionDocs, capabilities, chatModels, ocr,
     officeDocuments,
     chatStores: { sessions, messages },
     chatImages,
+    chatTurns,
+    chatTurnNotifications,
     quota,
     ledger: usageLedger,
     recon: reconJob,
@@ -1340,6 +1651,12 @@ export async function bootstrap() {
     quizGrade,
     skills: skillManager && skillStore ? { manager: skillManager, store: skillStore } : undefined,
     academic: academicService,
+    academicReview: academicReviewDeps,
+    researchCollab: researchCollabDeps,
+    academicLibrary: academicLibraryDeps,
+    academicWriting: academicWritingDeps,
+    academicAdvice: academicAdviceDeps,
+    academicAi: academicAiDeps,
     approvals: researchApprovals,
     manuscriptDocx: manuscriptDocxService,
     gates: researchGateService,
@@ -1398,27 +1715,14 @@ export async function bootstrap() {
     // Whole-program cleanup of scratch files (any turn still unwinding loses its
     // directory deliberately: the process is stopping).
     await tempWorkspaces.close();
-    await rag.cloudStore.close();
-    if (sessions instanceof MongoChatStore) {
-      await sessions.close();
-    }
-    await mongoSessionDocs?.close();
-    await mongoSummaries?.close();
-    await mongoAgentContexts?.close();
-    await (mongoSkillMeta instanceof MongoSkillMetaStore ? mongoSkillMeta.close() : Promise.resolve());
-    await redisQuotaCounter?.close();
-    await mongoUsageLedger?.close();
-    await mongoMemoryStore?.close();
-    // Release the academic Mongo client only when the durable store was actually
-    // used; the memory fallback leaves mongoAcademic null, so this is a no-op there.
-    await mongoAcademic?.close();
-    await mongoAcademicEvidence?.close();
-    await mongoNotifications?.close();
-    await mongoRevisions?.close();
-    aiTaskScheduler?.stop();
+    // Infra owns connection lifecycle: close the shared handles once.
+    await closeMilvus(milvus);
+    chatTurnBus?.close();
+    chatTurns?.stop();
     if (autopilotTimer) clearInterval(autopilotTimer);
-    await mongoAutopilot?.close();
-    await mongoAiTasks?.close();
+    await redis?.close();
+    await mongo?.close();
+    await orm?.close(true);
     reconJob.stop();
     await shutdownTracing();
     await closeLogger();

@@ -1,6 +1,6 @@
-import { MongoClient, type Collection, type Db, type Filter } from "mongodb";
-import { config } from "../../config/index.js";
+import { type Collection, type Filter } from "mongodb";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import {
   academicNotificationListLimit,
   type AcademicNotification,
@@ -18,37 +18,23 @@ const log = createLogger("MONGO");
  * filters use $exists:false and stay index-friendly; createdAt desc everywhere.
  */
 export class MongoAcademicNotificationRepository implements AcademicNotificationRepository {
-  private constructor(
-    private readonly client: MongoClient,
-    private readonly db: Db,
-    private readonly items: Collection<AcademicNotification>,
-  ) {}
+  private constructor(private readonly items: Collection<AcademicNotification>) {}
 
-  static async connect(): Promise<MongoAcademicNotificationRepository | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the notification indexes.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoAcademicNotificationRepository> {
+    const items = conn.db.collection<AcademicNotification>("academic_notifications");
     try {
-      await client.connect();
-      const db = client.db(database);
-      const items = db.collection<AcademicNotification>("academic_notifications");
       await items.createIndex({ id: 1 }, { unique: true });
       // Bell badge ("unread count") + unread-only list, newest first.
       await items.createIndex({ uid: 1, readAt: 1, createdAt: -1 });
       // Full per-user list, newest first (documented index).
       await items.createIndex({ uid: 1, createdAt: -1 });
-      return new MongoAcademicNotificationRepository(client, db, items);
     } catch (err) {
-      log.warn(
-        "[NOTIFICATION] Mongo academic_notifications connect failed: " +
-          (err instanceof Error ? err.message : String(err)),
-      );
-      await client.close().catch(() => {});
-      return null;
+      log.warn("[NOTIFICATION] Mongo academic_notifications index creation failed (queries stay correct): " + (err instanceof Error ? err.message : String(err)));
     }
+    return new MongoAcademicNotificationRepository(items);
   }
 
   async create(notification: AcademicNotification): Promise<void> {
@@ -90,9 +76,5 @@ export class MongoAcademicNotificationRepository implements AcademicNotification
   async removeByProject(uid: string, projectId: string): Promise<number> {
     const result = await this.items.deleteMany({ uid, projectId });
     return result.deletedCount;
-  }
-
-  async close(): Promise<void> {
-    await this.client.close();
   }
 }

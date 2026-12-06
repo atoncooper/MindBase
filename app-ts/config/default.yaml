@@ -55,6 +55,18 @@ aiTasks:
   leaseMs: 600000
   timeoutMs: 480000
 
+chatTurns:
+  # 对话轮次连续性：轮次与 SSE 连接解耦（断线续跑 / 刷新接管 / 完成通知）。
+  # 每个 SSE 帧落 chat_turn_events（按 seq 重放），完成/失败写 chat_turn_notifications。
+  enabled: true
+  eventTtlHours: 24        # 事件保留时长（可续跑窗口）
+  retentionHours: 168      # 轮次/通知保留 7 天
+  heartbeatMs: 15000       # 附着 SSE 心跳
+  staleMs: 900000          # 15min 无心跳的 running 轮次由 reaper 判失败
+  notify: true             # 轮次终止时写站内通知
+  chunkFlushMs: 120        # chunk/reasoning 合并落库间隔（事件合并，降低写放大）
+  maxBufferedFrames: 256   # 缓冲区上限，超限提前 flush（内存保护）
+
 minio:
   # 技能 zip 存储（skills/{uid}/{skill_id}.zip；空 endpoint = skills 关闭）
   endpoint: http://minio:9000
@@ -539,11 +551,43 @@ academic:
     crossrefBaseUrl: https://api.crossref.org
     openalexBaseUrl: https://api.openalex.org
     arxivBaseUrl: https://export.arxiv.org
+    # research P1（plan/1.0.25 item 8）：新增检索源
+    pubmedBaseUrl: https://eutils.ncbi.nlm.nih.gov
+    europePmcBaseUrl: https://www.ebi.ac.uk/europepmc/webservices/rest
+    semanticScholarBaseUrl: https://api.semanticscholar.org
+    # Semantic Scholar API key 只在 env（ACADEMIC__LITERATURE__SEMANTIC_SCHOLAR_API_KEY）；
+    # 空 = 匿名共享池（可用但限流更严格）
+    semanticScholarApiKey: ${ACADEMIC__LITERATURE__SEMANTIC_SCHOLAR_API_KEY:}
     timeoutMs: 15000
     # 礼貌池联系人（Crossref/OpenAlex 建议填写邮箱；空 = 不附加 mailto 参数）
     mailto: ${ACADEMIC__LITERATURE__MAILTO:}
     # 单次检索返回上限（客户端内部钳制 1-25）
     maxResults: 10
+    # 项目级多源检索未显式传 sources 时的默认源
+    defaultSources: [crossref, openalex]
+  # research P1/P2（plan/1.0.25）：新能力开关；关闭只影响新增端点，不影响 P0 工作台
+  p1p2:
+    # 多源文献检索默认源（GET /academic/projects/:id/literature/search 未带 sources 时）
+    sources: [crossref, openalex]
+    # 系统综述：纳排标准 / 双人筛选 / 质量评价 / PRISMA
+    screening: true
+    # 协作：成员角色 / 章节评论 / 只读分享链接（成员按 owner 反查后再鉴权）
+    collab: true
+    # 全局文献库：跨项目文献聚合去重 + BibTeX/RIS/CSL 导入导出 + 项目间复制
+    # （GET/POST /academic/library*）
+    globalLibrary: true
+    # LLM Autopilot：仅生成建议（永不自动执行实验、永不自动 approved）
+    llmAutopilot:
+      enabled: true
+      mode: suggest
+      # 每天最多生成建议的 tick 次数（1-100）
+      budget: 10
+      # 单次 tick 最多建议条数（1-5）
+      maxSuggestions: 5
+    # Research Copilot（plan/1.0.27）：只读 AI 副驾驶（检索式/文献速读/筛选建议/
+    # 章节审阅/引用推荐）。false = /academic/**/ai/* 不注册；网关缺失时端点返回 503。
+    aiCopilot:
+      enabled: true
 
 prompts:
   dir: prompts

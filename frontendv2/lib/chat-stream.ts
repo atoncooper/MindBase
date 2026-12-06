@@ -336,6 +336,15 @@ export interface StreamCallbacks {
   // Fired for every parsed SSE frame before dispatch. Used by the chat view's
   // idle watchdog (a stream that goes silent while no tool runs must error out).
   onFrame?: (frame: { type?: string }) => void;
+  /** First frame of a durable turn: server-side turn id + session. */
+  onTurn?: (info: { turnId: string; sessionId?: string }) => void;
+  /** Last SSE id seen. Used by reconnect to resume with after=<seq>. */
+  onSeq?: (seq: number) => void;
+  /**
+   * Stream ended without a terminal frame (network drop/proxy timeout). When
+   * provided, the resilient wrapper reconnects instead of surfacing an error.
+   */
+  onDisconnect?: (lastSeq: number) => void;
 }
 
 /**
@@ -395,6 +404,9 @@ export async function streamChat(
   let reasoningAccumulated = "";
   let buffer = "";
   let done = false;
+  // SSE id values are the durable turn event seq; reconnect uses the last one
+  // as after=<seq> so replay is gap-free and duplicate-free.
+  let lastSeq = 0;
   // Set when the server's terminal frames arrived (`done` / `[DONE]`). If
   // the loop exits without them the stream was cut mid-answer (proxy idle
   // timeout, network drop, server crash) — that must surface as an error,
@@ -416,9 +428,23 @@ export async function streamChat(
       buffer = frames.pop() ?? "";
 
       for (const frame of frames) {
-        const line = frame.trim();
-        if (!line.startsWith("data: ")) continue;
-        const dataStr = line.slice(6);
+        // One SSE frame can carry an id line plus one or more data lines.
+        let dataStr = "";
+        let frameSeq = 0;
+        for (const rawLine of frame.split("\n")) {
+          const line = rawLine.trim();
+          if (line.startsWith("id: ")) {
+            const parsed = Number.parseInt(line.slice(4), 10);
+            if (Number.isFinite(parsed) && parsed > 0) frameSeq = parsed;
+          } else if (line.startsWith("data: ")) {
+            dataStr = line.slice(6);
+          }
+        }
+        if (!dataStr) continue;
+        if (frameSeq > 0) {
+          lastSeq = frameSeq;
+          callbacks.onSeq?.(frameSeq);
+        }
         if (dataStr === "[DONE]") {
           completed = true;
           done = true;
@@ -428,7 +454,12 @@ export async function streamChat(
         try {
           const data = JSON.parse(dataStr);
           callbacks.onFrame?.(data as { type?: string });
-          if (data.type === "chunk") {
+          if (data.type === "turn") {
+            callbacks.onTurn?.({
+              turnId: typeof data.turn_id === "string" ? data.turn_id : "",
+              sessionId: typeof data.session_id === "string" ? data.session_id : undefined,
+            });
+          } else if (data.type === "chunk") {
             const delta = typeof data.content === "string" ? data.content : "";
             accumulated += delta;
             callbacks.onChunk(accumulated, delta);
@@ -494,7 +525,8 @@ export async function streamChat(
     }
 
     if (!completed && !errored && !signal?.aborted) {
-      callbacks.onError?.("回复流中断（连接提前断开），请重试");
+      if (callbacks.onDisconnect) callbacks.onDisconnect(lastSeq);
+      else callbacks.onError?.("回复流中断（连接提前断开），请重试");
     }
   } catch (e) {
     // Aborting the fetch rejects the pending reader.read() with an AbortError.
@@ -511,5 +543,99 @@ export async function streamChat(
     }
     reader.releaseLock();
     callbacks.onComplete?.();
+  }
+}
+
+export interface ResumeSource {
+  turnId: string;
+  /** GET /chat/turns/:id/stream?after=<seq> (same auth as the POST stream). */
+  resume: (afterSeq: number) => Promise<ReadableStream<Uint8Array>>;
+}
+
+export interface ResilientStreamOptions {
+  maxAttempts?: number;
+  baseDelayMs?: number;
+}
+
+/**
+ * Consume a turn stream and auto-resume on a mid-stream disconnect.
+ * The server appends every SSE frame to a durable event log, so reconnecting
+ * with the last seen seq yields exactly the missing frames (no gaps, no dupes).
+ * Content already rendered is kept as a prefix and new deltas are appended.
+ */
+export async function streamChatResilient(
+  initialStream: ReadableStream<Uint8Array>,
+  source: ResumeSource,
+  callbacks: StreamCallbacks,
+  signal?: AbortSignal,
+  options: ResilientStreamOptions = {},
+): Promise<{ reconnected: number }> {
+  const maxAttempts = options.maxAttempts ?? 6;
+  const baseDelay = options.baseDelayMs ?? 500;
+  let priorContent = "";
+  let priorReasoning = "";
+  let lastSeq = 0;
+  let reconnected = 0;
+  let stream = initialStream;
+
+  for (let attempt = 0; ; attempt += 1) {
+    let attemptContent = "";
+    let attemptReasoning = "";
+    let disconnected = false;
+    let terminal = false;
+    const wrapped: StreamCallbacks = {
+      ...callbacks,
+      onChunk: (acc, delta) => {
+        attemptContent = acc;
+        callbacks.onChunk(priorContent + acc, delta);
+      },
+      onReasoning: (acc, delta) => {
+        attemptReasoning = acc;
+        callbacks.onReasoning?.(priorReasoning + acc, delta);
+      },
+      onSeq: (seq) => {
+        lastSeq = seq;
+        callbacks.onSeq?.(seq);
+      },
+      onFrame: (frame) => {
+        callbacks.onFrame?.(frame);
+        if (frame.type === "done") terminal = true;
+      },
+      onError: (message, meta) => {
+        terminal = true;
+        callbacks.onError?.(message, meta);
+      },
+      onReset: () => {
+        priorContent = "";
+        priorReasoning = "";
+        callbacks.onReset?.();
+      },
+      onDisconnect: (seq) => {
+        lastSeq = Math.max(lastSeq, seq);
+        disconnected = true;
+      },
+      onComplete: () => undefined,
+    };
+    await streamChat(stream, wrapped, signal);
+    if (signal?.aborted || !disconnected || terminal) {
+      callbacks.onComplete?.();
+      return { reconnected };
+    }
+    if (attempt >= maxAttempts) {
+      callbacks.onError?.("连接中断且自动续传失败，请重试");
+      callbacks.onComplete?.();
+      return { reconnected };
+    }
+    priorContent += attemptContent;
+    priorReasoning += attemptReasoning;
+    await new Promise((resolve) => setTimeout(resolve, baseDelay * Math.pow(2, attempt)));
+    try {
+      stream = await source.resume(lastSeq);
+      reconnected += 1;
+    } catch {
+      callbacks.onError?.("断线重连失败，请重试");
+      callbacks.onComplete?.();
+      return { reconnected };
+    }
   }
 }

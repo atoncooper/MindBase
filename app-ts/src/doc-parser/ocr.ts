@@ -1,6 +1,5 @@
 import { generateText } from "ai";
 import { aiTelemetry } from "../llm/tracing.js";
-import { config } from "../config/index.js";
 import { createGatewayModel } from "../llm/provider.js";
 import { isVisionBlocked, type ModelCapabilityRegistry } from "../llm/model-capabilities.js";
 
@@ -9,6 +8,10 @@ import { isVisionBlocked, type ModelCapabilityRegistry } from "../llm/model-capa
  * (OpenAI-compatible message with a base64 data-URL image part).
  * The engine is pluggable (OcrClient port): swap GatewayVisionOcr for Paddle/
  * DashScope-OCR adapters without touching the parser or routes.
+ *
+ * Connection settings (model / prompt / timeout / size cap) are injected by the
+ * composition root through `infra/service-clients.ts` (createOcrClientFromConfig);
+ * this module never reads config.
  */
 
 /** kind drives the HTTP mapping in the upload route: disabled/config/upstream */
@@ -61,6 +64,25 @@ export class DisabledOcr implements OcrClient {
 }
 
 /**
+ * Vision-model OCR settings. Resolved from config by `infra/service-clients.ts`
+ * (ocrClientOptions) and injected — the class never reads config.
+ */
+export interface GatewayVisionOcrOptions {
+  /** gateway vision model id (config.ocr.model) */
+  model: string;
+  /** OCR system prompt (config.ocr.prompt) */
+  prompt: string;
+  /** per-call deadline in ms (config.ocr.timeoutMs) */
+  timeoutMs: number;
+  /** hard size cap for one image in bytes (config.ocr.maxImageBytes) */
+  maxImageBytes: number;
+  /** capability registry for the fail-fast vision check (optional) */
+  capabilities?: ModelCapabilityRegistry;
+  /** test seam: replace the gateway call (defaults to the real gateway call) */
+  generate?: (system: string, dataUrl: string) => Promise<string>;
+}
+
+/**
  * Vision-model OCR through the gateway. The configured model is validated against
  * the capability registry at call time — a text-only model fails fast with a clear
  * config error instead of a confusing upstream 400.
@@ -68,35 +90,47 @@ export class DisabledOcr implements OcrClient {
 export class GatewayVisionOcr implements OcrClient {
   readonly enabled = true;
 
-  constructor(
-    private readonly model: string = config.ocr.model,
-    private readonly capabilities?: ModelCapabilityRegistry,
-    private readonly generate: (system: string, dataUrl: string) => Promise<string> = async (system, dataUrl) => {
-      const result = await generateText({
-        // All model calls share the single gateway credential (AI_GATEWAY__API_KEY).
-        model: createGatewayModel("ocr", { model: config.ocr.model }),
-        ...aiTelemetry("ocr.recognize"),
-        messages: [
-          {
-            role: "user",
-            content: [
-              { type: "text", text: system },
-              { type: "image", image: dataUrl },
-            ],
-          },
-        ],
-        temperature: 0,
-        abortSignal: AbortSignal.timeout(config.ocr.timeoutMs),
-      });
-      return result.text.trim();
-    },
-  ) {}
+  private readonly model: string;
+  private readonly prompt: string;
+  private readonly timeoutMs: number;
+  private readonly maxImageBytes: number;
+  private readonly capabilities?: ModelCapabilityRegistry;
+  private readonly generate: (system: string, dataUrl: string) => Promise<string>;
+
+  constructor(opts: GatewayVisionOcrOptions) {
+    this.model = opts.model;
+    this.prompt = opts.prompt;
+    this.timeoutMs = opts.timeoutMs;
+    this.maxImageBytes = opts.maxImageBytes;
+    this.capabilities = opts.capabilities;
+    this.generate = opts.generate ?? ((system, dataUrl) => this.callGateway(system, dataUrl));
+  }
+
+  /** Real gateway call: the single model credential (AI_GATEWAY__API_KEY) is read by infra/ai-gateway. */
+  private async callGateway(system: string, dataUrl: string): Promise<string> {
+    const result = await generateText({
+      model: createGatewayModel("ocr", { model: this.model }),
+      ...aiTelemetry("ocr.recognize"),
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: system },
+            { type: "image", image: dataUrl },
+          ],
+        },
+      ],
+      temperature: 0,
+      abortSignal: AbortSignal.timeout(this.timeoutMs),
+    });
+    return result.text.trim();
+  }
 
   async recognize(filename: string, buffer: Buffer, mime: string): Promise<string> {
-    if (buffer.length > config.ocr.maxImageBytes) {
+    if (buffer.length > this.maxImageBytes) {
       throw new OcrError(
         "config",
-        `图片超过 OCR 大小上限（${Math.floor(config.ocr.maxImageBytes / 1024 / 1024)}MB）：${filename}`,
+        `图片超过 OCR 大小上限（${Math.floor(this.maxImageBytes / 1024 / 1024)}MB）：${filename}`,
       );
     }
     if (this.capabilities && isVisionBlocked(this.capabilities.get(this.model))) {
@@ -107,7 +141,7 @@ export class GatewayVisionOcr implements OcrClient {
     }
     const dataUrl = `data:${mime};base64,${buffer.toString("base64")}`;
     try {
-      const text = (await this.generate(config.ocr.prompt, dataUrl)).trim();
+      const text = (await this.generate(this.prompt, dataUrl)).trim();
       if (!text) {
         throw new OcrError("upstream", `OCR 模型未返回文字内容：${filename}`);
       }

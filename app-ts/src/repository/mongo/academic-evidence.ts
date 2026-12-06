@@ -2,25 +2,24 @@
  * MongoDB adapter for the academic execution-evidence repository (durable
  * counterpart of repository/memory/academic-evidence.ts).
  *
- * Storage: the app-ts-owned database (config.mongo.database, i.e. mind_base_ts).
+ * Storage: the app-ts-owned database (mind_base_ts).
  * Datasets and runs share ONE collection (academic_runs) discriminated by the
  * persisted kind field, evidence rows are append-only metadata
  * records with the same tenancy/ordering needs, so one collection keeps the
  * "recent evidence" queries and the index set small.
  *
- * Lifecycle: construct only through connect(), which pings the server and creates
- * the compound indexes idempotently; connect() returns null instead of throwing
- * when the URI is missing or the server is unreachable, so the composition root
- * falls back to the memory store with an explicit boot warning. close() releases
- * the client and the instance must not be used afterwards.
+ * Lifecycle: construct only through connect(conn), which binds the injected
+ * MongoConnection and creates the compound indexes idempotently (best-effort). The
+ * composition root owns connect/close via infra.connectMongo; this adapter never
+ * reads connection config and must not be used after the connection is closed.
  *
  * Tenancy: every filter carries uid AND projectId — a guessed dataset/run id from
  * another tenant or project matches nothing and returns null.
  */
-import { MongoClient, type Collection, type Document as MongoDoc } from "mongodb";
+import { type Collection, type Document as MongoDoc } from "mongodb";
 import { randomUUID } from "node:crypto";
-import { config } from "../../config/index.js";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import {
   buildAcademicDataset,
   buildAcademicRun,
@@ -166,45 +165,26 @@ export class MongoAcademicEvidenceStore implements AcademicEvidenceRepository {
   /** Monotonic fallback: same-millisecond writes still sort deterministically. */
   private lastCreatedAt = 0;
 
-  private constructor(
-    private readonly client: MongoClient,
-    private readonly collection: Collection<EvidenceDoc>,
-  ) {}
+  private constructor(private readonly collection: Collection<EvidenceDoc>) {}
 
   /**
-   * Opens the client, verifies connectivity and creates the compound indexes the
-   * queries rely on. Returns null (after closing the half-open client) when the
-   * URI is unset or the ping fails; callers treat null as "use the memory store".
+   * Binds the injected Mongo connection and creates the compound indexes the
+   * queries rely on (best-effort: connectivity is already verified by infra, and
+   * the queries stay correct without indexes).
    */
-  static async connect(): Promise<MongoAcademicEvidenceStore | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  static async connect(conn: MongoConnection): Promise<MongoAcademicEvidenceStore> {
+    const collection = conn.db.collection<EvidenceDoc>(COLLECTION);
     try {
-      await client.connect();
-      await client.db("admin").command({ ping: 1 });
-      const collection = client.db(database).collection<EvidenceDoc>(COLLECTION);
       await Promise.all([
         // Newest-first evidence feed of one project (datasets + runs interleaved).
         collection.createIndex({ uid: 1, projectId: 1, createdAt: -1 }),
         // Kind filter for listDatasets/listRuns inside one project.
         collection.createIndex({ uid: 1, projectId: 1, kind: 1 }),
       ]);
-      log.info(`[MONGO] academic evidence store ready db=${database}`);
-      return new MongoAcademicEvidenceStore(client, collection);
     } catch (err) {
-      log.warn(`[MONGO] academic evidence store connect failed: ${err instanceof Error ? err.message : err}`);
-      await client.close().catch(() => undefined);
-      return null;
+      log.warn(`[MONGO] academic evidence index creation failed (queries stay correct): ${err instanceof Error ? err.message : err}`);
     }
-  }
-
-  /** Closes the underlying client; called once during graceful shutdown. */
-  async close(): Promise<void> {
-    await this.client.close();
+    return new MongoAcademicEvidenceStore(collection);
   }
 
   /** Register a dataset for the project; inserts the builder-sanitized document. */

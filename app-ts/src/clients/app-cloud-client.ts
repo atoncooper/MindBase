@@ -1,5 +1,4 @@
-import { config } from "../config/index.js";
-import { InternalServiceClient } from "../transport/internal-client.js";
+import { InternalServiceClient, type InternalClientOptions } from "../infra/http.js";
 
 /**
  * Client for app-cloud's internal document-intelligence face
@@ -166,15 +165,9 @@ function normalizeSummary(raw: unknown): CloudDocumentSummary | null {
 }
 
 export class AppCloudClient extends InternalServiceClient {
-  constructor(opts?: { baseUrl?: string; apiKey?: string; timeoutMs?: number }) {
-    super(
-      {
-        baseUrl: opts?.baseUrl ?? config.appCloud.baseUrl,
-        apiKey: opts?.apiKey ?? config.appCloud.apiKey,
-        timeoutMs: opts?.timeoutMs ?? config.appCloud.timeoutMs,
-      },
-      "app-cloud",
-    );
+  /** Connection options are REQUIRED: the infra factory (infra/service-clients) injects them. */
+  constructor(opts: InternalClientOptions) {
+    super(opts, "app-cloud");
   }
 
   /** Both halves are required: an apikey-less call would only ever collect 401/503. */

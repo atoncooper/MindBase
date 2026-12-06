@@ -652,6 +652,17 @@ cd app-ts && npx vitest run test/academic-repository.test.ts
 
 ## 十、已知边界与 Phase 2 路线
 
+> ⚠️ **2026-12 现状更正（research P1/P2，plan/1.0.25）**：本节 10.1/10.2 写于 Phase 1.5（2026-11），下列边界已被后续迭代推翻或收窄，**只作历史记录**：
+>
+> - **已有学术专属前端**：frontendv2 `/research` 科研工作台（概览 / 文献库 / 写作 / 综述 / 协作 / 实验 / 证据 / 校验 / 分析 / 空间 / 计划 / 审批 / 动态），请求统一走 `lib/api/academic.ts`，不再只是聊天内可用；
+> - **导出不再只有 Markdown/LaTeX 文本**：已有 DOCX 导出、PDF 导出（DOCX → LibreOffice/Gotenberg）、Word 导入与投稿包；导出前校验门禁与 `force` 审计保留；
+> - **引用与图表**：正文引用渲染（plain/apa/ieee/gb7714，Markdown/LaTeX/DOCX 编号一致）、图表实体与 `[[fig:key]]` / `[[table:key]]` 交叉引用、期刊 LaTeX 模板（IEEE/ACM/Elsevier/Springer/generic）已落地；
+> - **文献与综述**：六源检索（Crossref/OpenAlex/arXiv/PubMed/Europe PMC/Semantic Scholar）、OpenAlex 引用图、保存检索式、系统综述（纳排标准/双人筛选/PRISMA/质量评价/数据提取）、叙述式综述、投稿合规检查、模拟审稿、语言检查与库内近似查重、跨项目全局文献库与 RIS/CSL/BibTeX 导入导出已落地；
+> - **协作与自动化**：项目成员角色（owner/editor/reviewer/viewer）、章节评论、只读分享链接；LLM Autopilot 建议模式（仅生成建议，**永不自动执行实验/永不自动 approved**）；
+> - **REST 硬化**：项目/章节写支持 If-Match 乐观并发，事件流支持分页与 SSE，项目删除进入回收站（可恢复）。
+>
+> 最新能力清单、配置开关（`academic.p1p2`）、端点与**已知限制**（无全文 / DOCX 图片未嵌 / Zotero API 未接 / 非 owner 筛选受限 / 公开页只读）以 [docs/research-agent.md](research-agent.md) 的「三·九、P1/P2 能力（2026-12）」为准；本节 10.1/10.2 保留为 Phase 1.5 历史边界，请勿据此判断当前能力。
+
 ### 10.1 已知边界（Phase 1.5）
 
 | 边界 | 说明 / 影响 |

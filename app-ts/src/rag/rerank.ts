@@ -1,4 +1,5 @@
 import { config } from "../config/index.js";
+import { resolveNativeGatewayConfig } from "../infra/ai-gateway.js";
 import { createLogger } from "../logger.js";
 import type { Document } from "./types.js";
 
@@ -25,12 +26,13 @@ export class Reranker {
   }
 
   private async rerankDashscope(query: string, docs: Document[], topK: number): Promise<Document[]> {
-    const url = `${config.aiGateway.nativeBaseUrl}/services/rerank/text-rerank/text-rerank`;
+    const gateway = resolveNativeGatewayConfig();
+    const url = `${gateway.baseUrl}/services/rerank/text-rerank/text-rerank`;
     const res = await fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${config.aiGateway.apiKey}`,
+        Authorization: `Bearer ${gateway.apiKey}`,
       },
       body: JSON.stringify({
         model: this.model,

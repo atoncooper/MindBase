@@ -3,11 +3,12 @@
  * repository/memory/academic.ts).
  *
  * Layer: repository implementation behind the repository/academic.ts contracts;
- * only the composition root (bootstrap/container.ts) instantiates it, falling
- * back to MemoryAcademicStore when connect() returns null. Tools, services and
- * HTTP routes import the contract, never this class.
+ * only the composition root (bootstrap/container.ts) instantiates it with the
+ * injected MongoConnection, falling back to MemoryAcademicStore when the Mongo
+ * connection is unavailable. Tools, services and HTTP routes import the
+ * contract, never this class.
  *
- * Storage: the app-ts-owned database (config.mongo.database, i.e. mind_base_ts;
+ * Storage: the app-ts-owned database (mind_base_ts;
  * the Python mind_base DB is not used). Collections are academic_* and _id
  * mirrors the entity id.
  *
@@ -23,10 +24,10 @@
  * which is acceptable because the academic agent serializes edits per project
  * per user; nothing here spans multiple documents.
  */
-import { MongoClient, type Collection, type Document as MongoDoc } from "mongodb";
+import { type Collection, type Document as MongoDoc } from "mongodb";
 import { randomUUID } from "node:crypto";
-import { config } from "../../config/index.js";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import {
   ACADEMIC_STAGES,
   citeKeyBase,
@@ -123,6 +124,18 @@ interface LiteratureDoc extends MongoDoc {
   notes?: string;
   readingStatus?: AcademicLiteratureEntry["readingStatus"];
   keywords?: string[];
+  /** screening outcome denormalized from the screening decisions (absent = never screened) */
+  screeningStatus?: AcademicLiteratureEntry["screeningStatus"];
+  /** exclusion reason; only meaningful with screeningStatus="excluded" */
+  exclusionReason?: string;
+  /** aggregate quality-appraisal score (0-5) */
+  qualityScore?: number;
+  /** structured data-extraction form: field name -> extracted value */
+  extraction?: Record<string, string>;
+  /** resolvable full-text URL */
+  fullTextUrl?: string;
+  /** citation count reported by the import source */
+  citationCount?: number;
   source: AcademicLiteratureEntry["source"];
   verified: boolean;
   verifiedAt?: number;
@@ -250,6 +263,12 @@ function toLiteratureDoc(entry: AcademicLiteratureEntry): LiteratureDoc {
     ...(entry.notes !== undefined ? { notes: entry.notes } : {}),
     ...(entry.readingStatus !== undefined ? { readingStatus: entry.readingStatus } : {}),
     ...(entry.keywords !== undefined ? { keywords: entry.keywords } : {}),
+    ...(entry.screeningStatus !== undefined ? { screeningStatus: entry.screeningStatus } : {}),
+    ...(entry.exclusionReason !== undefined ? { exclusionReason: entry.exclusionReason } : {}),
+    ...(entry.qualityScore !== undefined ? { qualityScore: entry.qualityScore } : {}),
+    ...(entry.extraction !== undefined ? { extraction: entry.extraction } : {}),
+    ...(entry.fullTextUrl !== undefined ? { fullTextUrl: entry.fullTextUrl } : {}),
+    ...(entry.citationCount !== undefined ? { citationCount: entry.citationCount } : {}),
     source: entry.source,
     verified: entry.verified,
     ...(entry.verifiedAt !== undefined ? { verifiedAt: entry.verifiedAt } : {}),
@@ -278,6 +297,12 @@ function toLiterature(doc: LiteratureDoc): AcademicLiteratureEntry {
     ...(doc.notes !== undefined ? { notes: doc.notes } : {}),
     ...(doc.readingStatus !== undefined ? { readingStatus: doc.readingStatus } : {}),
     ...(doc.keywords !== undefined ? { keywords: doc.keywords } : {}),
+    ...(doc.screeningStatus !== undefined ? { screeningStatus: doc.screeningStatus } : {}),
+    ...(doc.exclusionReason !== undefined ? { exclusionReason: doc.exclusionReason } : {}),
+    ...(doc.qualityScore !== undefined ? { qualityScore: doc.qualityScore } : {}),
+    ...(doc.extraction !== undefined ? { extraction: doc.extraction } : {}),
+    ...(doc.fullTextUrl !== undefined ? { fullTextUrl: doc.fullTextUrl } : {}),
+    ...(doc.citationCount !== undefined ? { citationCount: doc.citationCount } : {}),
     source: doc.source,
     verified: doc.verified ?? false,
     ...(doc.verifiedAt !== undefined ? { verifiedAt: doc.verifiedAt } : {}),
@@ -457,6 +482,12 @@ function newLiteratureEntry(
     ...(input.notes !== undefined ? { notes: input.notes } : {}),
     ...(input.readingStatus !== undefined ? { readingStatus: input.readingStatus } : {}),
     ...(input.keywords !== undefined ? { keywords: [...input.keywords] } : {}),
+    ...(input.screeningStatus !== undefined ? { screeningStatus: input.screeningStatus } : {}),
+    ...(input.exclusionReason !== undefined ? { exclusionReason: input.exclusionReason } : {}),
+    ...(input.qualityScore !== undefined ? { qualityScore: input.qualityScore } : {}),
+    ...(input.extraction !== undefined ? { extraction: { ...input.extraction } } : {}),
+    ...(input.fullTextUrl !== undefined ? { fullTextUrl: input.fullTextUrl } : {}),
+    ...(input.citationCount !== undefined ? { citationCount: input.citationCount } : {}),
     source: input.source ?? "manual",
     verified: false,
     importedAt: at,
@@ -528,11 +559,10 @@ function nextSectionOrder(sections: AcademicSection[]): number {
  * restarts and semantically identical to MemoryAcademicStore (same defaults, same
  * arity dispatch, same monotonic timestamps).
  *
- * Lifecycle: construct only through connect(), which pings the server and creates
- * the indexes idempotently; connect() returns null instead of throwing when the
- * URI is missing or the server is unreachable, so the composition root can fall
- * back to the memory store with an explicit boot warning. close() releases the
- * client and the instance must not be used afterwards.
+ * Lifecycle: construct only through connect(conn), which binds the injected
+ * MongoConnection and creates the indexes idempotently (best-effort). The
+ * composition root owns connect/close via infra.connectMongo; this adapter never
+ * reads connection config and must not be used after the connection is closed.
  *
  * Tenancy: every filter carries uid (see the file docblock). Reads map documents
  * to fresh entities, so callers never hold a Mongo document (with its _id) and
@@ -550,7 +580,6 @@ export class MongoAcademicStore
   private lastEventAt = 0;
 
   private constructor(
-    private readonly client: MongoClient,
     private readonly projects: Collection<ProjectDoc>,
     private readonly literature: Collection<LiteratureDoc>,
     private readonly documents: Collection<DocumentDoc>,
@@ -558,35 +587,17 @@ export class MongoAcademicStore
   ) {}
 
   /**
-   * Opens the client, verifies connectivity and creates the compound indexes the
-   * queries rely on. Returns null (after closing the half-open client) when the
-   * URI is unset or the ping fails — callers treat null as "use the memory store".
-   * Index creation is idempotent, so repeated boots are cheap.
+   * Binds the injected Mongo connection and creates the indexes the queries
+   * rely on. Index DDL is best-effort: the connection itself is already verified,
+   * and a failure here must NOT drop the durable data path (queries stay
+   * correct, just slower), so log loudly and keep Mongo.
    */
-  static async connect(): Promise<MongoAcademicStore | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
-    try {
-      await client.connect();
-      await client.db("admin").command({ ping: 1 });
-    } catch (err) {
-      // Connectivity failure = no durable store: close the half-open client and let the
-      // composition root degrade to MemoryAcademicStore (explicit warn; data is lost on restart).
-      log.warn(`[MONGO] academic store connect failed: ${err instanceof Error ? err.message : err}`);
-      await client.close().catch(() => undefined);
-      return null;
-    }
-    const db = client.db(database);
+  static async connect(conn: MongoConnection): Promise<MongoAcademicStore> {
+    const db = conn.db;
     const projects = db.collection<ProjectDoc>(PROJECTS);
     const literature = db.collection<LiteratureDoc>(LITERATURE);
     const documents = db.collection<DocumentDoc>(DOCUMENTS);
     const events = db.collection<EventDoc>(EVENTS);
-    // Index DDL is best-effort. A failure here must NOT downgrade to memory: the data is
-    // already persisted, queries stay correct (just slower), so log loudly and keep Mongo.
     try {
       await Promise.all([
         // list(uid): project feed, newest-first by updatedAt.
@@ -615,13 +626,7 @@ export class MongoAcademicStore
         }`,
       );
     }
-    log.info(`[MONGO] academic stores ready db=${database}`);
-    return new MongoAcademicStore(client, projects, literature, documents, events);
-  }
-
-  /** Closes the underlying client; called once during graceful shutdown. */
-  async close(): Promise<void> {
-    await this.client.close();
+    return new MongoAcademicStore(projects, literature, documents, events);
   }
 
   // ---- projects -----------------------------------------------------------
@@ -914,6 +919,12 @@ export class MongoAcademicStore
     if (patch.notes !== undefined) set.notes = patch.notes;
     if (patch.readingStatus !== undefined) set.readingStatus = patch.readingStatus;
     if (patch.keywords !== undefined) set.keywords = [...patch.keywords];
+    if (patch.screeningStatus !== undefined) set.screeningStatus = patch.screeningStatus;
+    if (patch.exclusionReason !== undefined) set.exclusionReason = patch.exclusionReason;
+    if (patch.qualityScore !== undefined) set.qualityScore = patch.qualityScore;
+    if (patch.extraction !== undefined) set.extraction = { ...patch.extraction };
+    if (patch.fullTextUrl !== undefined) set.fullTextUrl = patch.fullTextUrl;
+    if (patch.citationCount !== undefined) set.citationCount = patch.citationCount;
     if (Object.keys(set).length === 0) return toLiterature(doc);
     const updated = await this.literature.findOneAndUpdate(
       { _id: doc._id, uid, projectId },

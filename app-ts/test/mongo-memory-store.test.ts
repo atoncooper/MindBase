@@ -1,6 +1,7 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { MongoMemoryStore } from "../src/repository/mongo/memory-store.js";
+import type { MongoConnection } from "../src/infra/mongo.js";
 
 /**
  * Mongo long-term-memory store closed-loop test: runs real assertions when a local
@@ -13,18 +14,21 @@ process.env.MONGO__URI ||= "mongodb://127.0.0.1:27017";
 process.env.MONGO__DB ||= "mind_base_ts_test";
 
 let store: MongoMemoryStore | null = null;
+let conn: MongoConnection | null = null;
 
 function newUid(): string {
   return `u-${randomUUID()}`;
 }
 
 beforeAll(async () => {
+  const { connectMongo } = await import("../src/infra/mongo.js");
   const { MongoMemoryStore: Cls } = await import("../src/repository/mongo/memory-store.js");
-  store = await Cls.connect();
+  conn = await connectMongo();
+  store = conn ? await Cls.connect(conn) : null;
 }, 15_000);
 
 afterAll(async () => {
-  await store?.close();
+  await conn?.close();
 });
 
 describe("MongoMemoryStore", () => {

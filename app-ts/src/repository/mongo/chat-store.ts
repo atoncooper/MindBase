@@ -1,7 +1,7 @@
-import { MongoClient, type Db, type Collection } from "mongodb";
+import { type Collection } from "mongodb";
 import { randomUUID } from "node:crypto";
-import { config } from "../../config/index.js";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import type {
   ChatMessage,
   ChatSession,
@@ -13,6 +13,10 @@ import type {
 import type { Source } from "../../context/types.js";
 
 const log = createLogger("MONGO");
+
+/** Collection names (config values can be injected by the composition root). */
+const DEFAULT_SESSIONS_COLLECTION = "chat_sessions";
+const DEFAULT_MESSAGES_COLLECTION = "chat_messages";
 
 interface SessionDoc {
   _id: string;
@@ -85,47 +89,36 @@ function toMessage(doc: MessageDoc): ChatMessage {
  */
 export class MongoChatStore implements ChatSessionRepository, MessageRepository {
   private constructor(
-    private readonly client: MongoClient,
-    private readonly db: Db,
     private readonly sessions: Collection<SessionDoc>,
     private readonly messages: Collection<MessageDoc>,
   ) {}
 
   /** Connect + create indexes; returns null on failure (the caller falls back to the in-memory implementation). */
-  static async connect(): Promise<MongoChatStore | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the indexes (index DDL is
+   * best-effort; the connection itself is already verified).
+   */
+  static async connect(
+    conn: MongoConnection,
+    sessionsCollection: string = DEFAULT_SESSIONS_COLLECTION,
+    messagesCollection: string = DEFAULT_MESSAGES_COLLECTION,
+  ): Promise<MongoChatStore> {
+    const store = new MongoChatStore(
+      conn.db.collection<SessionDoc>(sessionsCollection),
+      conn.db.collection<MessageDoc>(messagesCollection),
+    );
     try {
-      await client.connect();
-      await client.db("admin").command({ ping: 1 });
-      const db = client.db(database);
-      const store = new MongoChatStore(
-        client,
-        db,
-        db.collection<SessionDoc>(config.mongo.sessionsCollection),
-        db.collection<MessageDoc>(config.mongo.messagesCollection),
-      );
       await store.ensureIndexes();
-      return store;
     } catch (err) {
-      log.warn(`[MONGO] connect failed, chat persistence falls back to memory: ${err instanceof Error ? err.message : err}`);
-      await client.close().catch(() => undefined);
-      return null;
+      log.warn(`[MONGO] chat persistence index creation failed (queries stay correct): ${err instanceof Error ? err.message : err}`);
     }
+    return store;
   }
 
   private async ensureIndexes(): Promise<void> {
     await this.sessions.createIndex({ uid: 1, updatedAt: -1 });
     await this.messages.createIndex({ sessionId: 1, createdAt: 1 });
     await this.messages.createIndex({ status: 1, createdAt: 1 }, { sparse: true });
-  }
-
-  async close(): Promise<void> {
-    await this.client.close();
   }
 
   // ---------- ChatSessionRepository ----------

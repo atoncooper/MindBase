@@ -9,6 +9,8 @@ import {
   type AcademicDocumentKind,
   type AcademicDocumentRepository,
   type AcademicDocumentSource,
+  type AcademicLiteratureEntry,
+  type AcademicProject,
   type AcademicProjectRepository,
   type AcademicSectionInput,
 } from "../../repository/academic.js";
@@ -16,7 +18,16 @@ import { AcademicError } from "./academic.js";
 import { describeValidationFailures, type ResearchValidationService } from "./research-validation.js";
 import { buildDocxBuffer } from "../docx-writer.js";
 import { DOCX_MIME, isDocxFile, parseDocxSections } from "../../doc-parser/docx.js";
-import { referencesDocxSection } from "./bibliography.js";
+import { REFERENCES_TITLE, citationReferenceLines } from "./bibliography.js";
+import {
+  citationNumbersOf,
+  numberCitations,
+  renderCitations,
+  toCitationRenderStyle,
+  type CitationNumbers,
+} from "./citation-render.js";
+import { renderFigureReferences, renderFiguresDocxSection } from "./figures.js";
+import type { ResearchFigure, ResearchFigureRepository } from "../../repository/research-artifacts.js";
 import type { ResearchFolderKind, ResearchWorkspaceService } from "./research-workspace.js";
 
 const log = createLogger("MANUSCRIPT-DOCX");
@@ -134,6 +145,8 @@ export interface ManuscriptDocxServiceDeps {
   validation?: Pick<ResearchValidationService, "validate">;
   /** Optional literature library: appends the 参考文献 section on export. */
   literature?: Pick<AcademicLiteratureRepository, "list">;
+  /** Optional figures/tables library: resolves [[fig:key]] and appends the 图表 section. */
+  figures?: Pick<ResearchFigureRepository, "list">;
 }
 
 /** Browser-sent file names may carry a path; keep a plain, safe file name. */
@@ -588,22 +601,72 @@ export class ManuscriptDocxService {
     return { workspace: workspaceInfo, files };
   }
 
-  /** 文档章节 + 按项目引用风格追加的参考文献章节。 */
+  /**
+   * Document sections prepared for Word authoring: [[@key]] citations are
+   * rendered to their numbered label (DOCX target), [[fig:key]]/[[table:key]]
+   * become 图 1/表 1, and the 图表 / 参考文献 sections are appended (when the
+   * corresponding library is assembled and the document does not already have
+   * such a section).
+   */
   private async sectionsWithReferences(
     uid: string,
     document: AcademicDocument,
   ): Promise<Array<{ title: string; content: string }>> {
-    const sections = document.sections.map((section) => ({ title: section.title, content: section.content }));
-    if (!this.deps.literature) return sections;
+    const base = [...document.sections].sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+    let entries: AcademicLiteratureEntry[] = [];
+    let project: AcademicProject | null = null;
+    if (this.deps.literature) {
+      try {
+        [entries, project] = await Promise.all([
+          this.deps.literature.list(uid, document.projectId),
+          this.deps.projects.get(uid, document.projectId),
+        ]);
+      } catch {
+        entries = [];
+        project = null;
+      }
+    } else {
+      project = await this.deps.projects.get(uid, document.projectId).catch(() => null);
+    }
+    const figures = await this.documentFigures(uid, document);
+    const style = toCitationRenderStyle(project?.citationStyle);
+    const numbering: CitationNumbers =
+      entries.length > 0
+        ? numberCitations(base.map((section) => section.content), entries)
+        : { order: [], byKey: new Map(), missing: [] };
+    const citations = citationNumbersOf(numbering);
+    const sections = base.map((section) => {
+      const cited =
+        entries.length > 0
+          ? renderCitations(section.content, entries, style, { target: "docx", numbers: numbering }).text
+          : section.content;
+      const referenced = figures.length > 0 ? renderFigureReferences(cited, figures, "docx").text : cited;
+      return { title: section.title, content: referenced };
+    });
+    const figureSection = renderFiguresDocxSection(figures);
+    if (figureSection && !sections.some((section) => section.title.trim() === figureSection.title)) {
+      sections.push(figureSection);
+    }
+    if (entries.length > 0 && !sections.some((section) => section.title.trim() === REFERENCES_TITLE)) {
+      const lines = citationReferenceLines(entries, style, citations);
+      if (lines.length > 0) sections.push({ title: REFERENCES_TITLE, content: lines.join("\n") });
+    }
+    return sections;
+  }
+
+  /** Figures visible to this document: its own rows plus project-level rows. */
+  private async documentFigures(uid: string, document: AcademicDocument): Promise<ResearchFigure[]> {
+    if (!this.deps.figures) return [];
     try {
-      const [entries, project] = await Promise.all([
-        this.deps.literature.list(uid, document.projectId),
-        this.deps.projects.get(uid, document.projectId),
-      ]);
-      const reference = referencesDocxSection(entries, project?.citationStyle, sections.map((section) => section.title));
-      return reference ? [...sections, reference] : sections;
-    } catch {
-      return sections;
+      const rows = await this.deps.figures.list(uid, document.projectId);
+      return rows.filter((figure) => figure.documentId === undefined || figure.documentId === document.id);
+    } catch (err) {
+      log.warn(
+        "[MANUSCRIPT-DOCX] figures listing failed (export continues without figures) document_id=%s: %s",
+        document.id,
+        err instanceof Error ? err.message : String(err),
+      );
+      return [];
     }
   }
 

@@ -1,6 +1,7 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { MongoChatStore } from "../src/repository/mongo/chat-store.js";
+import type { MongoConnection } from "../src/infra/mongo.js";
 
 /**
  * Mongo store closed-loop test: runs real assertions when a local MongoDB is listening on 27017 (docker compose),
@@ -11,14 +12,17 @@ process.env.MONGO__URI ||= "mongodb://127.0.0.1:27017";
 process.env.MONGO__DB ||= "mind_base_ts_test";
 
 let store: MongoChatStore | null = null;
+let conn: MongoConnection | null = null;
 
 beforeAll(async () => {
+  const { connectMongo } = await import("../src/infra/mongo.js");
   const { MongoChatStore: Cls } = await import("../src/repository/mongo/chat-store.js");
-  store = await Cls.connect();
+  conn = await connectMongo();
+  store = conn ? await Cls.connect(conn) : null;
 }, 15_000);
 
 afterAll(async () => {
-  await store?.close();
+  await conn?.close();
 });
 
 describe("MongoChatStore", () => {

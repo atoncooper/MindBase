@@ -1,7 +1,7 @@
-import { MongoClient, type Db, type Collection, type Document as MongoDoc } from "mongodb";
+import { type Collection, type Document as MongoDoc } from "mongodb";
 import { randomUUID } from "node:crypto";
-import { config } from "../../config/index.js";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import type { EmbeddingsClient } from "../../llm/embeddings.js";
 import type { StoredChatImage } from "../persistence.js";
 import type {
@@ -40,34 +40,23 @@ interface SessionDocMetaDoc extends MongoDoc {
  */
 export class MongoSessionDocumentStore implements SessionDocumentRepository {
   private constructor(
-    private readonly client: MongoClient,
     private readonly collection: Collection<SessionDocMetaDoc>,
     private readonly embeddings?: EmbeddingsClient,
   ) {}
 
-  static async connect(embeddings?: EmbeddingsClient): Promise<MongoSessionDocumentStore | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the session-document index.
+   * Original extra parameter order is preserved: embeddings comes after the
+   * injected connection.
+   */
+  static async connect(conn: MongoConnection, embeddings?: EmbeddingsClient): Promise<MongoSessionDocumentStore> {
+    const collection = conn.db.collection<SessionDocMetaDoc>("session_documents");
     try {
-      await client.connect();
-      await client.db("admin").command({ ping: 1 });
-      const collection = client.db(database).collection<SessionDocMetaDoc>("session_documents");
       await collection.createIndex({ sessionId: 1, createdAt: 1 });
-      log.info(`[MONGO] session_documents ready db=${database}`);
-      return new MongoSessionDocumentStore(client, collection, embeddings);
     } catch (err) {
-      log.warn(`[MONGO] session_documents connect failed: ${err instanceof Error ? err.message : err}`);
-      await client.close().catch(() => undefined);
-      return null;
+      log.warn(`[MONGO] session_documents index creation failed (queries stay correct): ${err instanceof Error ? err.message : err}`);
     }
-  }
-
-  async close(): Promise<void> {
-    await this.client.close();
+    return new MongoSessionDocumentStore(collection, embeddings);
   }
 
   async save(

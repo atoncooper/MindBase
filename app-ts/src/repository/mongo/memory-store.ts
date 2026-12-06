@@ -1,7 +1,7 @@
-import { MongoClient, type Collection } from "mongodb";
+import { type Collection } from "mongodb";
 import { randomUUID } from "node:crypto";
-import { config } from "../../config/index.js";
 import { createLogger } from "../../logger.js";
+import type { MongoConnection } from "../../infra/mongo.js";
 import { scoreMemoryText, type MemoryEntry, type MemoryRepository } from "../memory-store.js";
 
 const log = createLogger("MONGO");
@@ -38,40 +38,24 @@ function toEntry(doc: MemoryDoc): MemoryEntry {
 
 /**
  * MongoDB implementation of long-term memory (durable across restarts).
- * Contract + scoring are unchanged from the memory implementation; connect()
- * returns null on failure so the composition root falls back to memory.
+ * Contract + scoring are unchanged from the memory implementation; the
+ * composition root injects the Mongo connection and falls back to memory when
+ * that connection is unavailable.
  */
 export class MongoMemoryStore implements MemoryRepository {
-  private constructor(
-    private readonly client: MongoClient,
-    private readonly coll: Collection<MemoryDoc>,
-  ) {}
+  private constructor(private readonly coll: Collection<MemoryDoc>) {}
 
-  static async connect(): Promise<MongoMemoryStore | null> {
-    const { uri, database, timeoutMs } = config.mongo;
-    if (!uri) return null;
-    const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: timeoutMs,
-      connectTimeoutMS: timeoutMs,
-    });
+  /**
+   * Binds the injected Mongo connection and creates the memory index.
+   */
+  static async connect(conn: MongoConnection): Promise<MongoMemoryStore> {
+    const coll = conn.db.collection<MemoryDoc>(COLLECTION);
     try {
-      await client.connect();
-      await client.db("admin").command({ ping: 1 });
-      const coll = client.db(database).collection<MemoryDoc>(COLLECTION);
       await coll.createIndex({ uid: 1, createdAt: -1 });
-      return new MongoMemoryStore(client, coll);
     } catch (err) {
-      log.warn(
-        "[MONGO] memory store connect failed, memory fallback: " +
-          (err instanceof Error ? err.message : String(err)),
-      );
-      await client.close().catch(() => undefined);
-      return null;
+      log.warn(`[MONGO] memory store index creation failed (queries stay correct): ${err instanceof Error ? err.message : err}`);
     }
-  }
-
-  async close(): Promise<void> {
-    await this.client.close();
+    return new MongoMemoryStore(coll);
   }
 
   async add(uid: string, content: string, tags: string[] = []): Promise<MemoryEntry> {

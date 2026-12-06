@@ -6,8 +6,7 @@ import {
   type FunctionObject,
   type SearchResultData,
 } from "@zilliz/milvus2-sdk-node";
-import { createMilvusClient } from "../clients/milvus-client.js";
-import { config } from "../config/index.js";
+import type { MilvusConnection } from "../infra/milvus.js";
 import { createLogger } from "../logger.js";
 import { partitionNameForMonth } from "../utils/datetime.js";
 import { rrfMerge } from "./rrf.js";
@@ -38,6 +37,19 @@ export interface SearchOptions {
   queryText?: string;
 }
 
+/** Per-store view of the injected connection settings (constructor overrides applied). */
+interface MilvusStoreSettings {
+  collectionName: string;
+  dimension: number;
+  database: string;
+  hybridSearch: boolean;
+  indexType: string;
+  metricType: string;
+  nlist: number;
+  nprobe: number;
+  useMonthlyPartitions: boolean;
+}
+
 /**
  * Milvus vector store for the cloud-drive collection (standalone mind_base_ts database).
  * Degraded mode (empty results, never crash), delete-then-insert idempotency at the
@@ -46,15 +58,37 @@ export interface SearchOptions {
  * query text; dense + sparse results are fused with RRF. Requires Milvus 2.5+.
  */
 export class MilvusStore {
-  private client: MilvusClient | null = null;
+  private readonly client: MilvusClient | null;
+  private readonly collectionName: string;
+  private readonly dimension: number;
+  private readonly settings: MilvusStoreSettings;
   private _available = false;
   private _wasRecreated = false;
   private initPromise: Promise<void> | null = null;
 
-  constructor(
-    private readonly collectionName: string = config.milvus.cloudCollection,
-    private readonly dimension: number = config.milvus.dimension,
-  ) {}
+  /**
+   * The infra connection is injected (null = Milvus not configured → degraded
+   * mode: empty results, no ingestion). Overrides let the bootstrap recreate the
+   * store with the embedding dimension probed at startup; the dimension vs
+   * schema red-line guard still lives in initialize().
+   */
+  constructor(connection: MilvusConnection | null, overrides?: { collectionName?: string; dimension?: number }) {
+    const base = connection?.settings;
+    this.client = connection?.client ?? null;
+    this.settings = {
+      collectionName: overrides?.collectionName ?? base?.cloudCollection ?? "cloud_drive",
+      dimension: overrides?.dimension ?? base?.dimension ?? 0,
+      database: base?.database ?? "default",
+      hybridSearch: base?.hybridSearch ?? false,
+      indexType: base?.indexType ?? "IVF_FLAT",
+      metricType: base?.metricType ?? "COSINE",
+      nlist: base?.nlist ?? 1024,
+      nprobe: base?.nprobe ?? 16,
+      useMonthlyPartitions: base?.useMonthlyPartitions ?? false,
+    };
+    this.collectionName = this.settings.collectionName;
+    this.dimension = this.settings.dimension;
+  }
 
   get available(): boolean {
     return this._available;
@@ -71,7 +105,12 @@ export class MilvusStore {
 
   /** true when the collection schema carries the sparse BM25 field */
   get hybrid(): boolean {
-    return config.milvus.hybridSearch;
+    return this.settings.hybridSearch;
+  }
+
+  /** monthly partitioning for writes (searches scan every partition) */
+  get useMonthlyPartitions(): boolean {
+    return this.settings.useMonthlyPartitions;
   }
 
   /** Startup init: connect + create db/collection. Failed connect → degraded mode. */
@@ -81,11 +120,14 @@ export class MilvusStore {
   }
 
   private async doInitialize(): Promise<void> {
+    const client = this.client;
+    if (!client) {
+      log.warn("[MILVUS] no connection configured, degraded mode (empty results, ingestion skipped)");
+      return;
+    }
     try {
-      const client = createMilvusClient();
-      await client.createDatabase({ db_name: config.milvus.database }).catch(() => undefined);
-      await client.useDatabase({ db_name: config.milvus.database }).catch(() => undefined);
-      this.client = client;
+      await client.createDatabase({ db_name: this.settings.database }).catch(() => undefined);
+      await client.useDatabase({ db_name: this.settings.database }).catch(() => undefined);
 
       const has = await client.hasCollection({ collection_name: this.collectionName });
       if (!has.value) {
@@ -136,9 +178,9 @@ export class MilvusStore {
       index_params: [
         {
           field_name: "embedding",
-          index_type: config.milvus.indexType,
-          metric_type: config.milvus.metricType,
-          params: { nlist: config.milvus.nlist },
+          index_type: this.settings.indexType,
+          metric_type: this.settings.metricType,
+          params: { nlist: this.settings.nlist },
         },
         ...(this.hybrid
           ? [
@@ -251,8 +293,8 @@ export class MilvusStore {
         limit: opts.k,
         output_fields: fields,
         search_params: {
-          metric_type: config.milvus.metricType,
-          params: { nprobe: config.milvus.nprobe },
+          metric_type: this.settings.metricType,
+          params: { nprobe: this.settings.nprobe },
         },
       });
 
@@ -386,11 +428,6 @@ export class MilvusStore {
     } catch (err) {
       log.warn(`[MILVUS] ensure partition failed: ${err instanceof Error ? err.message : err}`);
     }
-  }
-
-  async close(): Promise<void> {
-    const client = this.client as unknown as { closeClient?: () => Promise<void>; close?: () => Promise<void> } | null;
-    await (client?.closeClient?.() ?? client?.close?.());
   }
 }
 
