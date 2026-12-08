@@ -25,6 +25,17 @@ export interface AgentInvokeInput {
   /** Turn-level cancellation (client disconnect / aborted turn). Forwarded to
    * streamText (abortSignal) and to every tool via ToolRunContext.signal. */
   signal?: AbortSignal;
+  /**
+   * Step-boundary checkpoint hook (durable-turn recovery): called synchronously
+   * after every completed ReAct step with a JSON-safe snapshot of the run so far.
+   * `messages` is the cumulative model-message array of COMPLETED steps
+   * (assistant/tool messages); a resume replays it after the base history, so a
+   * retried attempt never re-executes finished tool steps. `stepIndex` is 1-based
+   * and monotonic across provider retries; `savedAt` is epoch ms. The hook is
+   * fire-and-forget: the agent loop swallows any exception so a persistence
+   * failure can never abort generation.
+   */
+  onCheckpoint?: (checkpoint: { messages: unknown[]; stepIndex: number; savedAt: number }) => void;
   /** Turn-level reasoning effort (composer slider, continuous 0–100). */
   reasoningEffort?: number;
 }

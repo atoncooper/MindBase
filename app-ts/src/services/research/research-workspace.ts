@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AppCloudClient } from "../../clients/app-cloud-client.js";
+import { CloudFilePolicyError, assertCloudBytesAllowed } from "../cloud-file-policy.js";
 import type { ResearchWorkspace, ResearchWorkspaceRepository } from "../../repository/research-workspaces.js";
 
 export type ResearchFolderKind = "plan" | "literature" | "data" | "code" | "results" | "manuscript" | "submission";
@@ -135,6 +136,13 @@ export class ResearchWorkspaceService {
     data: Uint8Array,
     mimeType = "application/octet-stream",
   ): Promise<{ upload_uuid: string; name: string; size: number; sha256?: string; folderId: number }> {
+    try {
+      // Logs/executables are never allowed into the cloud drive, even through
+      // research workspace uploads (user policy, 2026-12).
+      assertCloudBytesAllowed(name, data, mimeType);
+    } catch (err) {
+      throw new ResearchWorkspaceError(err instanceof CloudFilePolicyError ? err.message : "文件不符合云盘保存策略");
+    }
     const workspace = await this.repo.getByProject(uid, projectId);
     const project = workspace?.projects.find((p) => p.projectId === projectId);
     if (!project) throw new ResearchWorkspaceError("项目还没有学术空间目录；请先 ensure_project。");

@@ -107,7 +107,14 @@ export class ChatTurnManager {
     return created ?? { ...turn, seq: 1 };
   }
 
-  /** Boot + periodic stale recovery (an in-flight run cannot survive a restart). */
+  /**
+   * Boot + periodic stale recovery (an in-flight run cannot survive a restart).
+   *
+   * Checkpoints persisted on a stale turn are intentionally NOT replayed here:
+   * this phase still fails the turn and lets the client retry. The snapshot is
+   * kept for future process-restart resume and, while a turn is alive, for
+   * provider-disconnect retries inside the agent loop.
+   */
   startReaper(): void {
     if (this.reaper) return;
     void this.recoverStale().catch((err) =>
@@ -267,6 +274,13 @@ export class ChatTurnManager {
       await runWithRequestContext(
         { requestId: input.requestId ?? randomUUID(), uid: input.uid, startedAt: Date.now() },
         async () => {
+          // Step-boundary checkpoint persistence: the agent loop emits a JSON-safe
+          // snapshot after every completed ReAct step. Store the latest one on the
+          // durable turn so a provider retry can resume mid-turn and a future
+          // process-restart resume has a starting point. Throttled to one write per
+          // step and strictly best-effort: a persistence failure (or a payload that
+          // cannot be JSON-serialized) must never abort generation.
+          let lastCheckpointStep = -1;
           const stream = this.options.chat.askStream({
             ...input,
             signal: controller.signal,
@@ -275,6 +289,32 @@ export class ChatTurnManager {
               void this.options.turns
                 .update(turnId, { userMessageId, assistantMessageId })
                 .catch(() => undefined);
+            },
+            onCheckpoint: (checkpoint) => {
+              if (checkpoint.stepIndex <= lastCheckpointStep) return;
+              lastCheckpointStep = checkpoint.stepIndex;
+              let safe: unknown;
+              try {
+                safe = JSON.parse(JSON.stringify(checkpoint));
+              } catch (err) {
+                log.warn(
+                  "[TURN] checkpoint dropped (not JSON-serializable) turn=" +
+                    turnId +
+                    ": " +
+                    (err instanceof Error ? err.message : String(err)),
+                );
+                return;
+              }
+              void this.options.turns
+                .update(turnId, { checkpoint: safe })
+                .catch((err) =>
+                  log.warn(
+                    "[TURN] checkpoint persist failed turn=" +
+                      turnId +
+                      ": " +
+                      (err instanceof Error ? err.message : String(err)),
+                  ),
+                );
             },
           });
           for await (const frame of stream) {

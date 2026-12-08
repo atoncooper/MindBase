@@ -213,6 +213,25 @@ export interface AcademicLiteratureEntry {
     abstract?: string;
     tags?: string[];
     notes?: string;
+    /** AI 生成并持久化的总结文本（plan/1.0.28；缺省 = 尚未总结） */
+    aiSummary?: string;
+    /** AI 总结的保存时间（毫秒）；存在即表示已持久化 */
+    aiSummaryAt?: number;
+    /**
+     * 开放获取全文正文（plan/1.0.29；最长约 200000 字符）。列表接口可能原样带回，
+     * 仅供判断「是否已有全文」，UI 不得把整段全文渲染进行内/弹窗。
+     */
+    fullText?: string;
+    /** 全文抓取时间（毫秒）；存在即表示曾抓到并持久化全文 */
+    fullTextAt?: number;
+    /** 全文来源（小写 id：unpaywall / openalex / semantic_scholar / europepmc / arxiv） */
+    fullTextSource?: string;
+    /** 全文来源 URL（开放获取地址） */
+    fullTextUrl?: string;
+    /** 后端轻量投影：是否已有全文（缺省时前端按 fullText 非空判断，便于后端瘦身） */
+    hasFullText?: boolean;
+    /** 后端轻量投影：已有全文的字符数（缺省时前端按 fullText.length 估算） */
+    fullTextChars?: number;
     readingStatus?: "unread" | "reading" | "read";
     keywords?: string[];
     source: string;
@@ -234,6 +253,11 @@ export interface AcademicLiteratureHit {
 }
 
 export interface AcademicLiteraturePage {
+    /**
+     * 列表行（plan/1.0.29 起为轻量投影）：不含 fullText 正文，仅带
+     * hasFullText / fullTextChars（以及 fullTextAt/fullTextSource 元数据）；
+     * 「抓取全文」入口用 hasLiteratureFullText() 判断。
+     */
     entries: AcademicLiteratureEntry[];
     total: number;
 }
@@ -692,6 +716,10 @@ export interface AcademicLiteraturePatchInput {
     notes?: string;
     readingStatus?: "unread" | "reading" | "read";
     keywords?: string[];
+    /** 手动补充/修正摘要（可用于 AI 补全失败的付费/未开放题录论文） */
+    abstract?: string;
+    /** 手动粘贴全文（付费墙论文自动抓取失败时；后端截断 200k 字符） */
+    fullText?: string;
 }
 
 /** 研究顾问的下一步建议。 */
@@ -1293,7 +1321,7 @@ export interface AcademicGlobalLibraryImportResult {
 // ---------------------------------------------------------------------------
 // AI 科研助手（plan/1.0.27 Research Copilot）
 //
-// AI 输出一律只读：检索式/速读/筛选建议/审阅/引用推荐都不会自动落库或改稿；
+// AI 输出一律只读：检索式/总结/筛选建议/审阅/引用推荐都不会自动落库或改稿；
 // 涉及写操作必须由用户点击（筛选建议「采纳」复用原 screening 端点，引用推荐
 // 「插入」复用编辑器的 [@key] 插入逻辑）。错误语义：项目/文档不存在 404、
 // AI 网关未配置 503、模型失败 502、请求体非法 400，见各 API 方法。
@@ -1318,7 +1346,7 @@ export interface AcademicAiSearchStrategy {
     notes?: string;
 }
 
-/** 单篇文献的结构化速读卡（基于标题/摘要/notes/标签，不读取全文）。 */
+/** 单篇文献的结构化 AI 总结（有全文时优先全文，否则标题/摘要/notes/标签）。 */
 export interface AcademicAiLiteratureSummary {
     citeKey: string;
     title: string;
@@ -1332,8 +1360,123 @@ export interface AcademicAiLiteratureSummary {
     limitations: string;
     /** 与本项目的相关性 */
     relevance: string;
-    /** true = 仅基于摘要（未读取全文），UI 必须显式提示 */
+    /** true = 仅基于标题/摘要（未读取全文），UI 必须显式提示；full_text 时为 false */
     basedOnAbstracts: boolean;
+    /**
+     * 信息充分度（plan/1.0.28 / 1.0.29；后端必返，旧后端缺省）：
+     * - full_text = 依据开放获取全文（plan/1.0.29）生成；
+     * - abstract = 依据摘要（可能为本次自动补全）生成；
+     * - metadata = 无摘要/全文，仅题录信息，结论可靠性较低，UI 必须提示并给补全入口。
+     */
+    informationLevel?: "abstract" | "metadata" | "full_text";
+    /**
+     * 本次生成时摘要的来源（小写 source id，如 openalex / crossref / europepmc /
+     * semantic_scholar；仅外部自动补全成功时出现，条目原本已有摘要时不带）。
+     */
+    abstractSource?: string;
+    /**
+     * 本次生成时采用的全文来源（plan/1.0.29；informationLevel="full_text" 时出现，
+     * 小写 source id：unpaywall / openalex / semantic_scholar / europepmc / arxiv）。
+     */
+    fullTextSource?: string;
+    /** 本次生成时使用的全文长度（字符数；informationLevel="full_text" 时出现） */
+    fullTextChars?: number;
+    /** 文献 id（批量/持久化接口返回；单篇旧接口可能缺省） */
+    literatureId?: string;
+    /** 生成时间（毫秒） */
+    generatedAt?: number;
+    /** 批量接口：true 表示复用了已保存的 AI 总结（未重新调用模型） */
+    cached?: boolean;
+    /** 批量/持久化接口：本次是否已写回文献（缺省 = 未声明） */
+    persisted?: boolean;
+}
+
+/** 批量生成总结的单篇成功项。 */
+export interface AcademicAiLiteratureSummaryBatchItem extends AcademicAiLiteratureSummary {
+    literatureId: string;
+}
+
+/** 批量生成总结的单篇失败项（后端返回 failed 列表）。 */
+export interface AcademicAiLiteratureSummaryFailure {
+    literatureId: string;
+    citeKey?: string;
+    title?: string;
+    /** 失败原因（后端 detail / error） */
+    error: string;
+}
+
+/** POST /academic/projects/:projectId/ai/literature-summaries 的返回。 */
+export interface AcademicAiLiteratureSummaryBatch {
+    projectId?: string;
+    /** 本轮成功并已写回文献的总结（含结构化字段） */
+    summaries: AcademicAiLiteratureSummaryBatchItem[];
+    /** 单篇失败不拖垮批次；这里列出失败原因，可重试 */
+    failed: AcademicAiLiteratureSummaryFailure[];
+    generatedAt?: number;
+}
+
+/**
+ * POST /academic/projects/:projectId/literature/:ref/enrich 的返回（plan/1.0.28）。
+ *
+ * 三种 200 情况：补全成功（enriched=true + abstract/source）；文献已有摘要
+ * （enriched=false + reason）；未找到摘要（enriched=false + reason，如缺 DOI /
+ * 来源未命中 / 未配置来源）。enriched=false 一律视为「未补全」，不得假装成功。
+ */
+export interface AcademicLiteratureEnrichResult {
+    literatureId?: string;
+    citeKey?: string;
+    title?: string;
+    /** 文献当前的摘要（补全成功时为新摘要；已存在摘要时也带回原摘要） */
+    abstract?: string;
+    /** 摘要来源（小写 source id：crossref/openalex/europepmc/semantic_scholar） */
+    source?: string;
+    /** true = 本次成功补全并写回文献；false = 未补全（看 reason） */
+    enriched: boolean;
+    /** enriched=false 时的原因（无 DOI / 未找到 / 已有摘要 / 未配置来源） */
+    reason?: string;
+}
+
+/**
+ * POST /academic/projects/:projectId/literature/:ref/fulltext 的返回（plan/1.0.29）。
+ *
+ * 三种 200 情况：抓取成功（enriched=true + source/url/chars，并已写回文献）；
+ * 已有全文（enriched=false + reason + 可能带 source/chars）；未找到（enriched=false
+ * + reason，如无 DOI / 未配置来源 / 无开放获取全文）。enriched=false 一律不得
+ * 当作成功展示。项目/文献不存在 → 404。
+ */
+export interface AcademicLiteratureFullTextResult {
+    literatureId?: string;
+    citeKey?: string;
+    title?: string;
+    /** true = 本次成功抓取开放获取全文并写回文献；false = 未抓取（看 reason） */
+    enriched: boolean;
+    /** 全文来源（小写 id：unpaywall / openalex / semantic_scholar / europepmc / arxiv） */
+    source?: string;
+    /** 开放获取全文地址（https） */
+    url?: string;
+    /** 抓取到的正文字符数 */
+    chars?: number;
+    /** enriched=false 时的原因（已有全文 / 缺少 DOI / 未配置来源 / 未找到开放获取全文） */
+    reason?: string;
+}
+
+/**
+ * 文献是否已有可用的开放获取全文（plan/1.0.29）。
+ *
+ * 列表接口返回轻量投影 hasFullText / fullTextChars，优先用这两个字段判断；
+ * 单篇读取（verify/update 返回的 entry）或旧后端只带 fullText 正文时，才按
+ * 正文非空回退。UI 只用它决定是否显示「抓取全文」入口，绝不把全文正文渲染进列表。
+ */
+export function hasLiteratureFullText(
+    entry:
+        | Pick<AcademicLiteratureEntry, "fullText" | "hasFullText" | "fullTextChars">
+        | null
+        | undefined,
+): boolean {
+    if (!entry) return false;
+    if (entry.hasFullText === true) return true;
+    if (typeof entry.fullTextChars === "number" && entry.fullTextChars > 0) return true;
+    return typeof entry.fullText === "string" && entry.fullText.trim() !== "";
 }
 
 /** AI 批量筛选建议；仍由用户点「采纳」后调用原 screening 端点落库。 */
@@ -1503,6 +1646,55 @@ export function aiFailureMessage(error: unknown, fallback: string): string {
     return fallback;
 }
 
+/**
+ * 归一化单篇 AI 总结（兼容后端直出 / {summary:...} 包装与字段别名）。
+ * reference 提供 literatureId/citeKey 兜底，供批量结果逐篇对齐。
+ */
+function normalizeAiLiteratureSummary(
+    value: unknown,
+    reference: { literatureId?: string; citeKey?: string } = {},
+): AcademicAiLiteratureSummary {
+    const record = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+    const result: AcademicAiLiteratureSummary = {
+        citeKey: typeof record.citeKey === "string" ? record.citeKey : (reference.citeKey ?? ""),
+        title: typeof record.title === "string" ? record.title : "",
+        problem: typeof record.problem === "string" ? record.problem : "",
+        method: typeof record.method === "string" ? record.method : "",
+        findings: typeof record.findings === "string" ? record.findings : "",
+        limitations: typeof record.limitations === "string" ? record.limitations : "",
+        relevance: typeof record.relevance === "string" ? record.relevance : "",
+        basedOnAbstracts: Boolean(record.basedOnAbstracts ?? record.basedOnAbstract ?? false),
+    };
+    // plan/1.0.28/1.0.29：信息充分度 + 摘要/全文来源（兼容 snake_case）。
+    const level = record.informationLevel ?? record.information_level;
+    if (level === "abstract" || level === "metadata" || level === "full_text") {
+        result.informationLevel = level;
+    }
+    const abstractSource = record.abstractSource ?? record.abstract_source;
+    if (typeof abstractSource === "string" && abstractSource.trim() !== "") {
+        result.abstractSource = abstractSource.trim();
+    }
+    const fullTextSource = record.fullTextSource ?? record.full_text_source;
+    if (typeof fullTextSource === "string" && fullTextSource.trim() !== "") {
+        result.fullTextSource = fullTextSource.trim();
+    }
+    const fullTextChars = finiteNumber(record.fullTextChars ?? record.full_text_chars);
+    if (fullTextChars !== undefined && fullTextChars > 0) {
+        result.fullTextChars = Math.trunc(fullTextChars);
+    }
+    const literatureId =
+        typeof record.literatureId === "string" && record.literatureId !== ""
+            ? record.literatureId
+            : reference.literatureId;
+    if (literatureId) result.literatureId = literatureId;
+    const generatedAt = finiteNumber(record.generatedAt ?? record.generated_at);
+    if (generatedAt !== undefined) result.generatedAt = generatedAt;
+    if (typeof record.cached === "boolean") result.cached = record.cached;
+    const persisted = record.persisted ?? record.saved;
+    if (typeof persisted === "boolean") result.persisted = persisted;
+    return result;
+}
+
 /** 有限数字；后端/旧数据可能给字符串，无法解析返回 undefined。 */
 function finiteNumber(value: unknown): number | undefined {
     const num =
@@ -1564,6 +1756,9 @@ function normalizeGlobalLibraryEntry(value: unknown): AcademicGlobalLibraryEntry
     if (typeof record.url === "string") entry.url = record.url;
     if (typeof record.abstract === "string") entry.abstract = record.abstract;
     if (typeof record.notes === "string") entry.notes = record.notes;
+    if (typeof record.aiSummary === "string") entry.aiSummary = record.aiSummary;
+    const aiSummaryAt = finiteNumber(record.aiSummaryAt ?? record.ai_summary_at);
+    if (aiSummaryAt !== undefined) entry.aiSummaryAt = aiSummaryAt;
     if (Array.isArray(record.tags)) entry.tags = stringList(record.tags);
     if (Array.isArray(record.keywords)) entry.keywords = stringList(record.keywords);
     if (typeof record.readingStatus === "string") {
@@ -1826,6 +2021,23 @@ export const academicApi = {
             projectPath(projectId, `/literature${query({ limit: params.limit, offset: params.offset })}`),
             { headers: getAuthHeaders() },
         ),
+
+    /**
+     * 单篇文献详情（plan/1.0.29）：GET /academic/projects/:projectId/literature/:ref。
+     * 与列表的轻量投影不同，本条读到的是完整 entry（含 fullText 正文），供阅读弹窗
+     * 只读展示；ref = literatureId / citeKey / DOI。项目/文献不存在 → 404。
+     */
+    getLiterature: async (projectId: string, ref: string): Promise<AcademicLiteratureEntry> => {
+        const reference = ref.trim();
+        if (reference === "") throw new Error("缺少文献标识（literatureId / citeKey / DOI）");
+        const raw = await request<Record<string, unknown>>(
+            projectPath(projectId, `/literature/${seg(reference)}`),
+            { headers: getAuthHeaders() },
+        );
+        const record = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+        // 后端返回 { entry }；兼容裸 entry（旧实现）。
+        return (record.entry ?? record) as AcademicLiteratureEntry;
+    },
 
     addLiterature: (projectId: string, input: AcademicLiteratureInput) =>
         request<AcademicLiteratureAddResult>(projectPath(projectId, "/literature"), {
@@ -2948,12 +3160,14 @@ export const academicApi = {
     },
 
     /**
-     * 单篇文献 AI 速读卡（基于标题/摘要/notes/标签；basedOnAbstracts=true 时
-     * UI 必须提示「基于摘要」）。不写入文献 notes。
+     * 单篇文献 AI 总结（有全文时优先基于全文，否则标题/摘要/notes/标签；
+     * basedOnAbstracts=true 时 UI 必须提示「基于摘要」）。默认只生成不落库；
+     * persist=true 时后端把总结写回文献的 aiSummary/aiSummaryAt（plan/1.0.28）。
      */
     summarizeLiterature: async (
         projectId: string,
         reference: { literatureId?: string; citeKey?: string },
+        options: { persist?: boolean } = {},
     ): Promise<AcademicAiLiteratureSummary> => {
         const raw = await request<Record<string, unknown>>(
             projectPath(projectId, "/ai/literature-summary"),
@@ -2963,20 +3177,174 @@ export const academicApi = {
                 body: JSON.stringify({
                     ...(reference.literatureId ? { literatureId: reference.literatureId } : {}),
                     ...(reference.citeKey ? { citeKey: reference.citeKey } : {}),
+                    ...(options.persist ? { persist: true } : {}),
                 }),
             },
         );
         const inner = unwrapItem<Record<string, unknown>>(raw, "summary");
-        return {
-            citeKey: String(inner.citeKey ?? reference.citeKey ?? ""),
-            title: String(inner.title ?? ""),
-            problem: String(inner.problem ?? ""),
-            method: String(inner.method ?? ""),
-            findings: String(inner.findings ?? ""),
-            limitations: String(inner.limitations ?? ""),
-            relevance: String(inner.relevance ?? ""),
-            basedOnAbstracts: Boolean(inner.basedOnAbstracts ?? inner.basedOnAbstract ?? false),
+        const result = normalizeAiLiteratureSummary(inner, reference);
+        if (options.persist && result.persisted === undefined) {
+            // 后端未显式声明 persisted 时，HTTP 成功即视为已保存（plan 契约）。
+            result.persisted = true;
+        }
+        return result;
+    },
+
+    /**
+     * 批量生成并持久化文献总结（plan/1.0.28）。
+     * - 默认选取项目内尚未总结的文献，最多 limit 篇（后端默认 5，1-10）；
+     * - literatureIds 指定时最多 10 篇；force=true 时重新生成已有总结；
+     * - 单篇失败不拖垮批次，失败项在 failed 中返回（调用方可重试）；
+     * - 错误语义：项目/文献不存在 404、无候选 400、AI 网关未配置 503、全部失败 502。
+     */
+    summarizeLiteratureBatch: async (
+        projectId: string,
+        options: { literatureIds?: string[]; limit?: number; force?: boolean } = {},
+    ): Promise<AcademicAiLiteratureSummaryBatch> => {
+        const literatureIds = (options.literatureIds ?? [])
+            .map((item) => item.trim())
+            .filter((item) => item !== "");
+        const raw = await request<Record<string, unknown>>(
+            projectPath(projectId, "/ai/literature-summaries"),
+            {
+                method: "POST",
+                headers: { ...getAuthHeaders(), ...JSON_HEADERS },
+                body: JSON.stringify({
+                    ...(literatureIds.length > 0 ? { literatureIds } : {}),
+                    ...(options.limit !== undefined ? { limit: options.limit } : {}),
+                    ...(options.force ? { force: true } : {}),
+                }),
+            },
+        );
+        const inner = unwrapItem<Record<string, unknown>>(raw, "result");
+        const summaries = unwrapList<Record<string, unknown>>(inner, "summaries").map(
+            (item): AcademicAiLiteratureSummaryBatchItem => {
+                const record = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+                const summary = normalizeAiLiteratureSummary(record);
+                return {
+                    ...summary,
+                    literatureId:
+                        summary.literatureId ??
+                        (typeof record.literatureId === "string" ? record.literatureId : ""),
+                };
+            },
+        );
+        const failed = unwrapList<Record<string, unknown>>(inner, "failed").map(
+            (item): AcademicAiLiteratureSummaryFailure => {
+                const record = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+                const errorText =
+                    typeof record.error === "string" && record.error.trim() !== ""
+                        ? record.error
+                        : typeof record.message === "string" && record.message.trim() !== ""
+                          ? record.message
+                          : "AI 总结失败";
+                const failure: AcademicAiLiteratureSummaryFailure = {
+                    literatureId:
+                        typeof record.literatureId === "string"
+                            ? record.literatureId
+                            : typeof record.id === "string"
+                              ? record.id
+                              : "",
+                    error: errorText,
+                };
+                if (typeof record.citeKey === "string") failure.citeKey = record.citeKey;
+                if (typeof record.title === "string") failure.title = record.title;
+                return failure;
+            },
+        );
+        const record = (inner && typeof inner === "object" ? inner : raw) as Record<string, unknown>;
+        const projectIdValue =
+            typeof record.projectId === "string" ? record.projectId : projectId;
+        const generatedAt = finiteNumber(record.generatedAt ?? record.generated_at);
+        const result: AcademicAiLiteratureSummaryBatch = {
+            projectId: projectIdValue,
+            summaries,
+            failed,
         };
+        if (generatedAt !== undefined) result.generatedAt = generatedAt;
+        return result;
+    },
+
+    /**
+     * 补全文献摘要（plan/1.0.28）：按 literatureId / citeKey / DOI 从外部来源
+     * （Crossref / OpenAlex / Europe PMC / Semantic Scholar）抓取摘要并写回文献。
+     *
+     * 后端 200 恒返回 enriched 标志：true = 本次补全成功；false = 未补全（已有摘要 /
+     * 无 DOI / 来源未命中 / 未配置来源），reason 给出原因。调用方必须把 false 当作
+     * 「未找到摘要」展示，绝不能谎报成功。项目/文献不存在 → 404。
+     */
+    enrichLiterature: async (
+        projectId: string,
+        ref: string,
+    ): Promise<AcademicLiteratureEnrichResult> => {
+        const reference = ref.trim();
+        if (reference === "") throw new Error("缺少文献标识（literatureId / citeKey / DOI），无法补全摘要");
+        const raw = await request<Record<string, unknown>>(
+            projectPath(projectId, `/literature/${seg(reference)}/enrich`),
+            {
+                method: "POST",
+                headers: { ...getAuthHeaders(), ...JSON_HEADERS },
+                body: JSON.stringify({}),
+            },
+        );
+        const record = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+        const result: AcademicLiteratureEnrichResult = {
+            enriched: record.enriched === true,
+        };
+        if (typeof record.literatureId === "string") result.literatureId = record.literatureId;
+        if (typeof record.citeKey === "string") result.citeKey = record.citeKey;
+        if (typeof record.title === "string") result.title = record.title;
+        if (typeof record.abstract === "string") result.abstract = record.abstract;
+        const source = record.source ?? record.abstractSource;
+        if (typeof source === "string" && source.trim() !== "") result.source = source.trim();
+        const reason = record.reason ?? record.message ?? record.detail;
+        if (typeof reason === "string" && reason.trim() !== "") result.reason = reason.trim();
+        return result;
+    },
+
+    /**
+     * 抓取开放获取全文（plan/1.0.29）：按 DOI 依次尝试 Unpaywall / OpenAlex /
+     * Semantic Scholar / Europe PMC / arXiv，PDF 解析为文本后写回文献（不绕过
+     * 付费墙，只抓 https 开放获取来源）。
+     *
+     * 后端 200 恒返回 enriched 标志：true = 本次抓取成功并已写库；false = 未抓取
+     * （已有全文 / 无 DOI / 未配置来源 / 未找到开放获取全文），reason 给出原因。
+     * 调用方必须把 false 当作「未抓到」展示，绝不能谎报成功。
+     */
+    fetchLiteratureFullText: async (
+        projectId: string,
+        ref: string,
+    ): Promise<AcademicLiteratureFullTextResult> => {
+        const reference = ref.trim();
+        if (reference === "") {
+            throw new Error("缺少文献标识（literatureId / citeKey / DOI），无法抓取全文");
+        }
+        const raw = await request<Record<string, unknown>>(
+            projectPath(projectId, `/literature/${seg(reference)}/fulltext`),
+            {
+                method: "POST",
+                headers: { ...getAuthHeaders(), ...JSON_HEADERS },
+                body: JSON.stringify({}),
+            },
+        );
+        const record = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+        const result: AcademicLiteratureFullTextResult = {
+            enriched: record.enriched === true,
+        };
+        if (typeof record.literatureId === "string") result.literatureId = record.literatureId;
+        if (typeof record.citeKey === "string") result.citeKey = record.citeKey;
+        if (typeof record.title === "string") result.title = record.title;
+        if (typeof record.source === "string" && record.source.trim() !== "") {
+            result.source = record.source.trim();
+        }
+        if (typeof record.url === "string" && record.url.trim() !== "") {
+            result.url = record.url.trim();
+        }
+        const chars = finiteNumber(record.chars);
+        if (chars !== undefined && chars > 0) result.chars = Math.trunc(chars);
+        const reason = record.reason ?? record.message ?? record.detail;
+        if (typeof reason === "string" && reason.trim() !== "") result.reason = reason.trim();
+        return result;
     },
 
     /**

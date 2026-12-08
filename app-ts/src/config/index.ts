@@ -292,6 +292,8 @@ export interface AppConfig {
     userAgent: string;
     /** politeness: min gap between requests to the same host */
     perHostIntervalMs: number;
+    /** fetch_webpage 额外信任的域名（用户消息里出现的 URL/域名始终允许）。 */
+    allowedFetchHosts: string[];
     /** 联网搜索源（引擎链按序：deepseek → tavily → searxng → baidu → bing）。无任何配置时只剩爬虫兜底（质量不可靠） */
     searchTavilyApiKey: string;
     searchSearxngUrl: string;
@@ -328,6 +330,23 @@ export interface AppConfig {
     circuitCooldownMs: number;
     /** turn-level retries for retryable failures (reset + fresh attempt) */
     turnRetries: number;
+    /**
+     * Long-horizon provider-disconnect retry (network / connection / rate-limit /
+     * 5xx): bounded exponential backoff, resuming from the last completed ReAct
+     * step (checkpoint messages) instead of replaying the whole turn. A failed
+     * attempt is retried with a `retry` SSE frame; the optional LLM judge may
+     * abort early when the provider looks persistently unavailable.
+     */
+    providerRetry: {
+      /** total attempts allowed, including the initial one (16 = initial + 15 retries) */
+      maxAttempts: number;
+      /** backoff base (ms): delay = min(maxDelayMs, baseDelayMs * 2^(attempt-1)) */
+      baseDelayMs: number;
+      /** backoff ceiling (ms) */
+      maxDelayMs: number;
+      /** ask the platform gateway model (5s budget) whether retrying is worthwhile */
+      judge: boolean;
+    };
     /** same tool + same args rejected on the Nth identical call within one turn */
     toolRepeatLimit: number;
     /** whole-turn deadline (ms): a stalled LLM stream can never keep a turn alive forever */

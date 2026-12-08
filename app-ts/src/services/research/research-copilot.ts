@@ -3,9 +3,15 @@
  * workbench.
  *
  * Five structured-output operations share one safety contract:
- * - READ-ONLY: nothing is persisted — no draft is written, no screening decision
- *   is recorded, no project/manuscript state changes. The workbench applies an
- *   accepted suggestion through the existing, explicitly-confirmed endpoints.
+ * - ADVISORY: suggestions are never applied automatically — no draft is written,
+ *   no screening decision is recorded, no project/manuscript state changes. The
+ *   workbench applies an accepted suggestion through the existing,
+ *   explicitly-confirmed endpoints. The opt-in writes are plan/1.0.28
+ *   literature-summary bookkeeping (single endpoint persists only when
+ *   body.persist=true; the batch endpoint stores every generated card on its
+ *   entry as aiSummary/aiSummaryAt) and the abstract auto-complete performed
+ *   before summarizing (a blank entry.abstract with a DOI is filled from an
+ *   external lookup and written back).
  * - GROUNDED: prompts are built solely from stored project / literature /
  *   manuscript data; the system prompt forbids inventing literature, data,
  *   results or citations.
@@ -29,8 +35,12 @@ import { createGatewayModel } from "../../llm/provider.js";
 import { aiTelemetry } from "../../llm/tracing.js";
 import {
   normalizeLiteratureSources,
+  type LiteratureAbstractSource,
+  type LiteratureClient,
   type LiteratureSource,
+  type LiteratureWorkFullText,
 } from "../../clients/literature-client.js";
+import { createLogger } from "../../logger.js";
 import {
   normalizeDoi,
   type AcademicDocument,
@@ -43,6 +53,8 @@ import {
 } from "../../repository/academic.js";
 import type { ScreeningDecisionValue, ScreeningRepository } from "../../repository/research-screening.js";
 import { AcademicError } from "./academic.js";
+
+const log = createLogger("COPILOT");
 
 // ---------------------------------------------------------------------------
 // Result contracts (the UI types mirror these shapes)
@@ -68,6 +80,13 @@ export interface SearchStrategyResult {
   generatedAt: number;
 }
 
+/**
+ * How much source text the summary card was actually based on (plan/1.0.28):
+ * "abstract" = the entry had (or just auto-completed) an abstract, "metadata" =
+ * title/venue/notes only. The UI must flag the latter as less reliable.
+ */
+export type LiteratureInformationLevel = "full_text" | "abstract" | "metadata";
+
 /** POST /academic/projects/:projectId/ai/literature-summary result. */
 export interface LiteratureSummaryResult {
   literatureId: string;
@@ -82,7 +101,103 @@ export interface LiteratureSummaryResult {
   relevance: string;
   /** true when only metadata/abstract were available (no full text in the library) */
   basedOnAbstracts: boolean;
+  /** abstract vs metadata-only source material (always present) */
+  informationLevel: LiteratureInformationLevel;
+  /**
+   * Set only when THIS call recovered the abstract from an external source and
+   * wrote it back; an entry that already carried an abstract reports nothing.
+   */
+  abstractSource?: LiteratureAbstractSource;
+  /**
+   * Open-access source of the full text this card was based on (plan/1.0.29);
+   * present only with informationLevel="full_text".
+   */
+  fullTextSource?: string;
+  /** Chars of full text used for the prompt (only with informationLevel="full_text"). */
+  fullTextChars?: number;
   generatedAt: number;
+}
+
+/**
+ * One row of the batch summary (plan/1.0.28): the single-paper result plus
+ * `cached`, which is true when the entry already carried a persisted aiSummary
+ * and was returned without an LLM call (force=true always regenerates).
+ */
+export interface LiteratureBatchSummaryItem extends LiteratureSummaryResult {
+  /** true = reconstructed from entry.aiSummary instead of calling the model */
+  cached: boolean;
+}
+
+/**
+ * One paper the batch could not summarize. The batch keeps going; the endpoint
+ * only answers 502 when every attempted paper failed.
+ */
+export interface LiteratureBatchSummaryFailure {
+  literatureId: string;
+  citeKey: string;
+  /** human-readable failure reason (model error / empty answer / save failure) */
+  error: string;
+}
+
+/** POST /academic/projects/:projectId/ai/literature-summaries result. */
+export interface LiteratureBatchSummaryResult {
+  projectId: string;
+  summaries: LiteratureBatchSummaryItem[];
+  failed: LiteratureBatchSummaryFailure[];
+  generatedAt: number;
+}
+
+/**
+ * POST /academic/projects/:projectId/literature/:ref/enrich result
+ * (plan/1.0.28, no LLM): the entry after a best-effort abstract completion.
+ *
+ * - enriched=true: an external source answered and the abstract was written
+ *   back to the library (abstract/source present);
+ * - enriched=false + reason: nothing was written ("已有摘要" / missing DOI /
+ *   no source carried one / no literature client configured).
+ * The entry itself is always identified by literatureId/citeKey/title so the UI
+ * can patch its list row without a second GET.
+ */
+export interface LiteratureAbstractEnrichResult {
+  literatureId: string;
+  citeKey: string;
+  title: string;
+  /** current abstract (the enriched one on success, the stored one when already present) */
+  abstract?: string;
+  /** source of the newly recovered abstract (only with enriched=true) */
+  source?: LiteratureAbstractSource;
+  /** true = this call fetched AND wrote a new abstract */
+  enriched: boolean;
+  /** why enriched=false (human-readable, Chinese) */
+  reason?: string;
+}
+
+/**
+ * POST /academic/projects/:projectId/literature/:ref/fulltext result
+ * (plan/1.0.29, no LLM): the entry after a best-effort open-access full-text
+ * fetch.
+ *
+ * - enriched=true: an OA source answered and the text was written back to the
+ *   library (source/url/chars present);
+ * - enriched=false + reason: nothing was written ("该文献已有全文" / missing DOI /
+ *   no literature client / no OA copy found). The entry itself is always
+ *   identified by literatureId/citeKey/title so the UI can patch its row without
+ *   a second GET; for an already-present full text its chars/source are returned.
+ */
+export interface LiteratureFullTextEnrichResult {
+  literatureId: string;
+  citeKey: string;
+  title: string;
+  /** true = this call fetched AND wrote a new full text */
+  enriched: boolean;
+  /** which OA source supplied the new full text (only with enriched=true) */
+  source?: string;
+  /** https URL the text was downloaded from (only with enriched=true) */
+  url?: string;
+  /** persisted full-text length in chars (present when a full text exists) */
+  chars?: number;
+  /** why enriched=false (human-readable, Chinese) */
+  reason?: string;
 }
 
 /** One suggested screening decision (never persisted by this service). */
@@ -311,10 +426,18 @@ const defaultGenerator: ResearchCopilotGenerator = async (args) => {
 /** Injected ports; the composition root also decides whether the copilot is enabled. */
 export interface ResearchCopilotDeps {
   projects: Pick<AcademicProjectRepository, "get">;
-  literature: Pick<AcademicLiteratureRepository, "list" | "get">;
+  /** `update` is only used by the opt-in literature-summary persist path */
+  literature: Pick<AcademicLiteratureRepository, "list" | "get" | "update">;
   documents: Pick<AcademicDocumentRepository, "getDocument">;
   /** optional read-only screening criteria (criteria are read, never written) */
   screening?: Pick<ScreeningRepository, "getCriteria">;
+  /**
+   * Literature network client used for open-access full-text fetch (plan/1.0.29)
+   * and abstract auto-completion (plan/1.0.28). Optional so summary-only test
+   * doubles stay valid; without it the summary path degrades to the stored
+   * abstract, then metadata (no lookup, no write).
+   */
+  client?: Pick<LiteratureClient, "lookupDoi" | "lookupWorkAbstract" | "lookupWorkFullText">;
   /** injectable for tests; default = gateway generateObject */
   generate?: ResearchCopilotGenerator;
   /** injectable model (tests); default = gateway model */
@@ -337,12 +460,20 @@ const MAX_STRATEGY_LITERATURE = 30;
 const MAX_CITATION_LITERATURE = 40;
 /** Default (and max) literature entries scored in one screening batch. */
 export const MAX_SCREENING_ITEMS = 20;
+/** Maximum literature entries summarized in one batch request (plan/1.0.28). */
+export const MAX_LITERATURE_SUMMARY_ITEMS = 10;
+/** Batch size assumed when the caller omits limit (plan/1.0.28: 5, range 1-10). */
+export const DEFAULT_LITERATURE_SUMMARY_LIMIT = 5;
+/** Persisted aiSummary length cap (product rule: <= 8000 chars). */
+export const MAX_PERSISTED_SUMMARY_CHARS = 8000;
 /** Section / document budgets for review prompts. */
 const MAX_REVIEW_SECTION_CHARS = 8000;
 const MAX_REVIEW_TOTAL_CHARS = 24000;
 /** Abstract budget inside prompts (chars). */
 const ABSTRACT_STRATEGY_CHARS = 200;
 const ABSTRACT_SUMMARY_CHARS = 2000;
+/** Full-text budget inside the summary prompt (plan/1.0.29: max 40000 chars). */
+const FULL_TEXT_SUMMARY_CHARS = 40_000;
 const ABSTRACT_SCREENING_CHARS = 700;
 const ABSTRACT_CITATION_CHARS = 300;
 /** Output budgets. */
@@ -525,7 +656,12 @@ export function buildSearchStrategyPrompt(
   return lines.join("\n");
 }
 
-/** Builds the single-paper structured summary prompt (metadata + abstract + notes). */
+/**
+ * Builds the single-paper structured summary prompt. Stored open-access full text
+ * takes priority (plan/1.0.29): it is clipped to FULL_TEXT_SUMMARY_CHARS and the
+ * task explicitly asks for a full-text-grounded card; otherwise the prompt keeps
+ * the plan/1.0.28 abstract/metadata shape.
+ */
 export function buildLiteratureSummaryPrompt(
   project: AcademicProject,
   entry: AcademicLiteratureEntry,
@@ -539,14 +675,33 @@ export function buildLiteratureSummaryPrompt(
   if (entry.doi) lines.push("DOI：" + entry.doi);
   if (entry.tags && entry.tags.length > 0) lines.push("标签：" + entry.tags.join("、"));
   if (entry.keywords && entry.keywords.length > 0) lines.push("关键词：" + entry.keywords.join("、"));
-  lines.push("摘要：" + (entry.abstract && entry.abstract.trim() !== "" ? clip(entry.abstract, ABSTRACT_SUMMARY_CHARS) : "（无摘要）"));
+  const fullText = (entry.fullText ?? "").trim();
+  if (fullText !== "") {
+    // The full text already contains the abstract; spending the prompt budget on
+    // both would only shrink the evidence window.
+    lines.push("", "【文献全文（开放获取，已清洗并截断）】");
+    lines.push(clip(fullText, FULL_TEXT_SUMMARY_CHARS));
+  } else {
+    lines.push("摘要：" + (entry.abstract && entry.abstract.trim() !== "" ? clip(entry.abstract, ABSTRACT_SUMMARY_CHARS) : "（无摘要）"));
+  }
   if (entry.notes && entry.notes.trim() !== "") lines.push("阅读笔记：" + clip(entry.notes, 2000));
-  lines.push(
-    "",
-    "【任务】请仅基于以上信息输出结构化速读卡：",
-    "problem（研究问题）、method（方法）、findings（主要发现）、limitations（局限）、relevance（与本项目研究问题/目标的相关性）。",
-    "若只有摘要没有全文，请在 limitations 中明确写“仅基于摘要判断”；不得编造摘要中没有的数据、样本量、结论、作者或引用。",
-  );
+  if (fullText !== "") {
+    lines.push(
+      "",
+      "【任务】请仅基于以上全文输出结构化速读卡：",
+      "problem（研究问题）、method（方法）、findings（主要发现）、limitations（局限）、relevance（与本项目研究问题/目标的相关性）。",
+      "必须基于全文总结，不得编造全文中不存在的数据、样本量、结论、作者或引用；全文已截断，若关键信息不在已给部分请在 limitations 中注明。",
+      "禁止使用省略号（…）或占位符代替正文；若全文关键信息不足，请如实写明“全文未提供/信息不足”，但仍必须给出可读内容。",
+    );
+  } else {
+    lines.push(
+      "",
+      "【任务】请仅基于以上信息输出结构化速读卡：",
+      "problem（研究问题）、method（方法）、findings（主要发现）、limitations（局限）、relevance（与本项目研究问题/目标的相关性）。",
+      "若只有摘要没有全文，请在 limitations 中明确写“仅基于摘要判断”；不得编造摘要中没有的数据、样本量、结论、作者或引用。",
+      "禁止使用省略号（…）或占位符代替正文；若只有题录信息（无摘要/笔记），请基于标题做保守推断，并在每节注明“信息不足/需人工确认”，但仍必须给出可读内容。",
+    );
+  }
   return lines.join("\n");
 }
 
@@ -771,14 +926,206 @@ export function normalizeCitationSuggestionsOutput(
 }
 
 // ---------------------------------------------------------------------------
+// Persisted literature summary text (entry.aiSummary, plan/1.0.28)
+// ---------------------------------------------------------------------------
+
+/** One structured summary field of the persisted card. */
+type LiteratureSummaryFields = Pick<
+  LiteratureSummaryResult,
+  "problem" | "method" | "findings" | "limitations" | "relevance"
+>;
+
+/**
+ * Fixed label -> field mapping of the persisted aiSummary text. The UI shows it
+ * pre-wrap as plain text (one labelled block per non-empty section); parsing it
+ * back lets the batch endpoint answer already-summarized entries from the store
+ * (cached=true) without an LLM call. Writer and parser must stay in sync.
+ */
+const SUMMARY_TEXT_SECTIONS: ReadonlyArray<readonly [string, keyof LiteratureSummaryFields]> = [
+  ["研究问题", "problem"],
+  ["方法", "method"],
+  ["主要发现", "findings"],
+  ["局限", "limitations"],
+  ["与本项目相关性", "relevance"],
+];
+
+/**
+ * Renders the structured card as the persisted aiSummary text: one labelled
+ * block per non-empty section, no Markdown headings, capped at
+ * MAX_PERSISTED_SUMMARY_CHARS. Inverse of parseLiteratureSummaryText.
+ */
+export function renderLiteratureSummaryText(summary: LiteratureSummaryFields): string {
+  const lines: string[] = [];
+  for (const [label, field] of SUMMARY_TEXT_SECTIONS) {
+    const value = (summary[field] ?? "").trim();
+    if (value !== "") lines.push(label + "：" + value);
+  }
+  const text = lines.join("\n").trim();
+  return text.length <= MAX_PERSISTED_SUMMARY_CHARS
+    ? text
+    : text.slice(0, MAX_PERSISTED_SUMMARY_CHARS);
+}
+
+/**
+ * Parses a persisted aiSummary back into the structured fields. Lines that do
+ * not start with a known label continue the current section (multi-line values
+ * survive); text before the first label is ignored.
+ */
+export function parseLiteratureSummaryText(text: string): LiteratureSummaryFields {
+  const buffers: Record<keyof LiteratureSummaryFields, string[]> = {
+    problem: [],
+    method: [],
+    findings: [],
+    limitations: [],
+    relevance: [],
+  };
+  let current: keyof LiteratureSummaryFields | undefined;
+  for (const raw of (text ?? "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "") continue;
+    let matched = false;
+    for (const [label, field] of SUMMARY_TEXT_SECTIONS) {
+      if (line.startsWith(label + "：") || line.startsWith(label + ":")) {
+        current = field;
+        const value = line.slice(label.length + 1).trim();
+        if (value !== "") buffers[field].push(value);
+        matched = true;
+        break;
+      }
+    }
+    if (!matched && current !== undefined) buffers[current].push(line);
+  }
+  return {
+    problem: buffers.problem.join("\n").trim(),
+    method: buffers.method.join("\n").trim(),
+    findings: buffers.findings.join("\n").trim(),
+    limitations: buffers.limitations.join("\n").trim(),
+    relevance: buffers.relevance.join("\n").trim(),
+  };
+}
+
+/** Placeholder-only values the model sometimes returns instead of a real card. */
+const PLACEHOLDER_SUMMARY_RE = /^[……\.。·\-\s]+$/;
+
+/** Trim a model field and drop pure placeholders ("…", "...", "。"). */
+function normalizeSummaryField(value: string): string {
+  const text = (value ?? "").trim();
+  return PLACEHOLDER_SUMMARY_RE.test(text) ? "" : text;
+}
+
+/** A card is meaningful only when at least one section carries real prose. */
+function summaryFieldsAreMeaningful(fields: LiteratureSummaryFields): boolean {
+  return Object.values(fields).some(
+    (value) => !PLACEHOLDER_SUMMARY_RE.test(value.trim()) && value.trim().length > 0,
+  );
+}
+
+/** Parse a persisted aiSummary and decide whether it is a real summary. */
+export function parsedSummaryIsMeaningful(text: string | undefined): boolean {
+  if (text === undefined || text.trim() === "") return false;
+  return summaryFieldsAreMeaningful(parseLiteratureSummaryText(text));
+}
+
+/** True when the entry already carries a meaningful persisted AI summary. */
+export function hasPersistedSummary(entry: Pick<AcademicLiteratureEntry, "aiSummary">): boolean {
+  return parsedSummaryIsMeaningful(entry.aiSummary);
+}
+
+/** True when the entry carries usable abstract text (blank counts as absent). */
+function hasAbstractText(entry: Pick<AcademicLiteratureEntry, "abstract">): boolean {
+  return typeof entry.abstract === "string" && entry.abstract.trim() !== "";
+}
+
+/**
+ * True when a stored entry (fullText body) or a list row (hasFullText flag, plan
+ * 1.0.29 list projection omits the body) carries an open-access full text.
+ */
+function hasFullText(entry: { fullText?: string; hasFullText?: boolean }): boolean {
+  if (typeof entry.fullText === "string" && entry.fullText.trim() !== "") return true;
+  return entry.hasFullText === true;
+}
+
+/** Full-text body when present; list rows omit it and only carry the flags. */
+function fullTextBodyOf(entry: { fullText?: string }): string {
+  return typeof entry.fullText === "string" ? entry.fullText.trim() : "";
+}
+
+/** Full-text char count: body length when available, else the list-row metadata. */
+function fullTextCharsOf(entry: { fullText?: string; fullTextChars?: number }): number | undefined {
+  const body = fullTextBodyOf(entry);
+  if (body !== "") return body.length;
+  return typeof entry.fullTextChars === "number" ? entry.fullTextChars : undefined;
+}
+
+/** Information level derivable from stored data alone (no lookup). */
+function informationLevelOf(entry: {
+  abstract?: string;
+  fullText?: string;
+  hasFullText?: boolean;
+}): LiteratureInformationLevel {
+  if (hasFullText(entry)) return "full_text";
+  return hasAbstractText(entry) ? "abstract" : "metadata";
+}
+
+/** Cached batch row: reconstructed from entry.aiSummary, no model call. */
+function cachedSummaryItem(entry: AcademicLiteratureEntry): LiteratureBatchSummaryItem {
+  const fullTextChars = fullTextCharsOf(entry);
+  return {
+    literatureId: entry.id,
+    citeKey: entry.citeKey,
+    title: entry.title,
+    ...parseLiteratureSummaryText(entry.aiSummary ?? ""),
+    // basedOnAbstracts is false exactly when the card was grounded in full text.
+    basedOnAbstracts: !hasFullText(entry),
+    // The source that originally supplied the source material is only persisted
+    // for full texts (entry.fullTextSource); the level otherwise derives from the
+    // entry itself.
+    informationLevel: informationLevelOf(entry),
+    ...(fullTextChars !== undefined ? { fullTextChars } : {}),
+    ...(fullTextChars !== undefined &&
+    entry.fullTextSource !== undefined &&
+    entry.fullTextSource !== ""
+      ? { fullTextSource: entry.fullTextSource }
+      : {}),
+    generatedAt: entry.aiSummaryAt ?? Date.now(),
+    cached: true,
+  };
+}
+
+/** Batch limit guard (the route also validates this; direct service calls stay safe). */
+function normalizeBatchLimit(limit: number | undefined): number {
+  if (limit === undefined) return DEFAULT_LITERATURE_SUMMARY_LIMIT;
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LITERATURE_SUMMARY_ITEMS) {
+    throw new AcademicError(400, "limit 必须是 1-" + MAX_LITERATURE_SUMMARY_ITEMS + " 的整数");
+  }
+  return limit;
+}
+
+/**
+ * One entry just before summarization: the prepared entry (possibly enriched
+ * with an auto-completed abstract) plus the provenance the result must report.
+ */
+interface PreparedLiteratureEntry {
+  entry: AcademicLiteratureEntry;
+  informationLevel: LiteratureInformationLevel;
+  /** set only when this preparation call recovered + stored the abstract */
+  abstractSource?: LiteratureAbstractSource;
+  /** set when the summary is grounded in full text (stored or just fetched) */
+  fullTextSource?: string;
+  /** chars of the full text used for the prompt (only with full_text) */
+  fullTextChars?: number;
+}
+
+// ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
 
 /**
- * Read-only Research Copilot service: five advisory operations over injected
+ * Research Copilot service: five advisory operations over injected
  * project/literature/document ports. Every method loads stored data first
  * (404), then checks the LLM availability (503), then validates the request
- * semantics (400), then calls the model (502 on failure/empty output).
+ * semantics (400), then calls the model (502 on failure/empty output). The only
+ * writes are the opt-in literature-summary persistence (plan/1.0.28).
  */
 export class ResearchCopilotService {
   constructor(private readonly deps: ResearchCopilotDeps) {}
@@ -812,39 +1159,223 @@ export class ResearchCopilotService {
     };
   }
 
-  /** POST /academic/projects/:projectId/ai/literature-summary */
-  async literatureSummary(uid: string, projectId: string, ref: string): Promise<LiteratureSummaryResult> {
+  /**
+   * POST /academic/projects/:projectId/ai/literature-summary
+   *
+   * Options.persist defaults to false, keeping the original read-only behaviour:
+   * with persist=true the card is written back as entry.aiSummary/aiSummaryAt.
+   * Before generating, an entry with no abstract but with a DOI gets one
+   * best-effort abstract lookup (plan/1.0.28) — a successful hit is written to
+   * the library and the result reports abstractSource/informationLevel.
+   */
+  async literatureSummary(
+    uid: string,
+    projectId: string,
+    ref: string,
+    options: { persist?: boolean } = {},
+  ): Promise<LiteratureSummaryResult> {
     const project = await this.requireProject(uid, projectId);
     const reference = requireRef(ref);
     const entry = await this.requireLiterature(uid, project.id, reference);
     this.ensureEnabled("literature-summary");
-    const output = await this.generateStructured(
-      "literature-summary",
-      literatureSummarySchema,
-      uid,
-      buildLiteratureSummaryPrompt(project, entry),
-    );
-    const result = {
-      problem: clip(output.problem, MAX_SUMMARY_FIELD_CHARS),
-      method: clip(output.method, MAX_SUMMARY_FIELD_CHARS),
-      findings: clip(output.findings, MAX_SUMMARY_FIELD_CHARS),
-      limitations: clip(output.limitations, MAX_SUMMARY_FIELD_CHARS),
-      relevance: clip(output.relevance, MAX_SUMMARY_FIELD_CHARS),
-    };
-    const empty = Object.values(result).every((value) => value === "");
-    if (empty) {
-      throw new AcademicError(502, OPERATION_LABEL("literature-summary") + "失败：模型返回为空。");
+    const prepared = await this.prepareLiteratureEntry(uid, project.id, entry);
+    const result = await this.generateLiteratureSummary(uid, project, prepared);
+    if (options.persist === true) {
+      await this.persistLiteratureSummary(uid, project.id, prepared.entry, result);
     }
+    return result;
+  }
+
+  /**
+   * POST /academic/projects/:projectId/literature/:ref/enrich (plan/1.0.28)
+   *
+   * Non-LLM abstract completion. Only an entry with a blank abstract AND a DOI
+   * is looked up; a hit is written back to the library (entry.abstract) and
+   * answered as enriched=true. Everything else is a 200 with enriched=false and
+   * a readable reason, so the UI can distinguish "already has an abstract" from
+   * "source missed" without guessing. Unknown project/literature → 404.
+   */
+  async enrichLiteratureAbstract(
+    uid: string,
+    projectId: string,
+    ref: string,
+  ): Promise<LiteratureAbstractEnrichResult> {
+    const project = await this.requireProject(uid, projectId);
+    const reference = requireRef(ref);
+    const entry = await this.requireLiterature(uid, project.id, reference);
+    const identity = { literatureId: entry.id, citeKey: entry.citeKey, title: entry.title };
+    if (hasAbstractText(entry)) {
+      return { ...identity, abstract: entry.abstract, enriched: false, reason: "已有摘要" };
+    }
+    const doi = normalizeDoi(entry.doi);
+    if (!doi) {
+      return { ...identity, enriched: false, reason: "文献缺少 DOI，无法补全摘要" };
+    }
+    const client = this.deps.client;
+    if (!client?.lookupWorkAbstract) {
+      return { ...identity, enriched: false, reason: "未配置文献摘要来源" };
+    }
+    const found = await this.lookupAbstract(doi);
+    if (!found) {
+      return { ...identity, enriched: false, reason: "未能从外部来源补全摘要" };
+    }
+    const updated = await this.deps.literature.update(uid, project.id, entry.id, {
+      abstract: found.abstract,
+    });
+    if (!updated) throw new AcademicError(404, "文献不存在或无权访问");
     return {
-      literatureId: entry.id,
-      citeKey: entry.citeKey,
-      title: entry.title,
-      ...result,
-      // The library stores metadata + abstract (+ user notes), never a full-text
-      // body, so the summary is derived from abstracts by construction.
-      basedOnAbstracts: true,
-      generatedAt: Date.now(),
+      ...identity,
+      abstract: found.abstract,
+      source: found.source,
+      enriched: true,
     };
+  }
+
+  /**
+   * POST /academic/projects/:projectId/literature/:ref/fulltext (plan/1.0.29)
+   *
+   * Non-LLM open-access full-text fetch. An entry that already carries full text
+   * answers enriched=false ("该文献已有全文") with its chars/source; otherwise a
+   * DOI is fetched through the layered client and the text is written back
+   * (fullText/fullTextAt/fullTextSource/fullTextUrl). Every no-op is a 200 with a
+   * readable reason; unknown project/literature → 404.
+   */
+  async enrichLiteratureFullText(
+    uid: string,
+    projectId: string,
+    ref: string,
+  ): Promise<LiteratureFullTextEnrichResult> {
+    const project = await this.requireProject(uid, projectId);
+    const reference = requireRef(ref);
+    const entry = await this.requireLiterature(uid, project.id, reference);
+    const identity = { literatureId: entry.id, citeKey: entry.citeKey, title: entry.title };
+    if (hasFullText(entry)) {
+      return {
+        ...identity,
+        enriched: false,
+        reason: "该文献已有全文",
+        chars: fullTextBodyOf(entry).length,
+        ...(entry.fullTextSource !== undefined && entry.fullTextSource !== ""
+          ? { source: entry.fullTextSource }
+          : {}),
+        ...(entry.fullTextUrl !== undefined && entry.fullTextUrl !== ""
+          ? { url: entry.fullTextUrl }
+          : {}),
+      };
+    }
+    const doi = normalizeDoi(entry.doi);
+    if (!doi) return { ...identity, enriched: false, reason: "文献缺少 DOI，无法抓取全文" };
+    const client = this.deps.client;
+    if (!client?.lookupWorkFullText) {
+      return { ...identity, enriched: false, reason: "未配置文献全文来源" };
+    }
+    const found = await this.lookupFullText(doi);
+    if (!found) return { ...identity, enriched: false, reason: "未找到可用的开放获取全文" };
+    const updated = await this.deps.literature.update(uid, project.id, entry.id, {
+      fullText: found.text,
+      fullTextAt: Date.now(),
+      fullTextSource: found.source,
+      fullTextUrl: found.url,
+    });
+    if (!updated) throw new AcademicError(404, "文献不存在或无权访问");
+    return {
+      ...identity,
+      enriched: true,
+      source: found.source,
+      url: found.url,
+      chars: found.text.length,
+    };
+  }
+
+  /**
+   * POST /academic/projects/:projectId/ai/literature-summaries (plan/1.0.28)
+   *
+   * Batch over the project library. Selection:
+   * - explicit literatureIds (max 10, unknown -> 404) keep their order; entries
+   *   that already carry a persisted summary are returned as cached unless
+   *   force=true regenerates them;
+   * - no ids: the default scope is the unsummarized entries, at most `limit`
+   *   (default 5); force=true widens it to the whole library so a bulk
+   *   regeneration is possible.
+   *
+   * Every generated card is persisted onto the entry. A single-paper failure is
+   * collected in `failed` and never aborts the batch; the request only fails
+   * with 502 when nothing could be produced at all.
+   */
+  async summarizeLiteratureBatch(
+    uid: string,
+    projectId: string,
+    input: { literatureIds?: readonly string[]; limit?: number; force?: boolean } = {},
+  ): Promise<LiteratureBatchSummaryResult> {
+    const project = await this.requireProject(uid, projectId);
+    const requested = (input.literatureIds ?? []).map((item) => item.trim()).filter((item) => item !== "");
+    if (requested.length > MAX_LITERATURE_SUMMARY_ITEMS) {
+      throw new AcademicError(400, "一次最多总结 " + MAX_LITERATURE_SUMMARY_ITEMS + " 篇文献");
+    }
+    const limit = normalizeBatchLimit(input.limit);
+    const force = input.force === true;
+    let candidates: AcademicLiteratureEntry[];
+    if (requested.length > 0) {
+      const entries = await this.deps.literature.list(uid, project.id);
+      const resolved: AcademicLiteratureEntry[] = [];
+      const missing: string[] = [];
+      for (const reference of requested) {
+        const entry = findEntryIn(entries, reference);
+        if (entry) resolved.push(entry);
+        else missing.push(reference);
+      }
+      if (missing.length > 0) {
+        throw new AcademicError(404, "文献不存在或无权访问：" + missing.slice(0, 5).join("、"));
+      }
+      candidates = dedupeEntries(resolved);
+    } else {
+      const entries = await this.deps.literature.list(uid, project.id);
+      const pool = force ? entries : entries.filter((entry) => !hasPersistedSummary(entry));
+      candidates = pool.slice(0, limit);
+    }
+    if (candidates.length === 0) {
+      throw new AcademicError(
+        400,
+        force
+          ? "没有可总结的文献：项目文献库为空，请先导入文献或指定 literatureIds。"
+          : "没有可总结的文献：项目内文献均已生成摘要，可用 force=true 重新总结。",
+      );
+    }
+    // An all-cached batch answers without a model call, so a missing gateway only
+    // matters when at least one entry actually has to be generated.
+    const needsGeneration = candidates.some((entry) => force || !hasPersistedSummary(entry));
+    if (needsGeneration) this.ensureEnabled("literature-summary");
+    const summaries: LiteratureBatchSummaryItem[] = [];
+    const failed: LiteratureBatchSummaryFailure[] = [];
+    for (const entry of candidates) {
+      if (!force && hasPersistedSummary(entry)) {
+        summaries.push(cachedSummaryItem(entry));
+        continue;
+      }
+      try {
+        // prepareLiteratureEntry + generateLiteratureSummary +
+        // persistLiteratureSummary is exactly the single-paper path: one prompt
+        // builder, one schema, one write shape (and one abstract auto-complete).
+        const prepared = await this.prepareLiteratureEntry(uid, project.id, entry);
+        const result = await this.generateLiteratureSummary(uid, project, prepared);
+        await this.persistLiteratureSummary(uid, project.id, prepared.entry, result);
+        summaries.push({ ...result, cached: false });
+      } catch (err) {
+        failed.push({ literatureId: entry.id, citeKey: entry.citeKey, error: errorMessage(err) });
+      }
+    }
+    if (summaries.length === 0 && failed.length > 0) {
+      throw new AcademicError(
+        502,
+        OPERATION_LABEL("literature-summary") +
+          "失败：本批 " +
+          failed.length +
+          " 篇文献均未生成摘要（" +
+          failed[0]!.error +
+          "）。",
+      );
+    }
+    return { projectId: project.id, summaries, failed, generatedAt: Date.now() };
   }
 
   /** POST /academic/projects/:projectId/ai/screening-suggestions */
@@ -968,6 +1499,213 @@ export class ResearchCopilotService {
 
   // ---- internals ----------------------------------------------------------
 
+  /**
+   * Best-effort source-material preparation for one library entry.
+   *
+   * Layering (plan/1.0.29 + 1.0.28):
+   * - stored open-access full text wins (informationLevel="full_text");
+   * - otherwise a DOI triggers an OA full-text fetch; a hit is written back to the
+   *   library so later summaries/batches reuse it;
+   * - otherwise an abstract is auto-completed (plan/1.0.28) and written back;
+   * - otherwise the entry is summarized at informationLevel="metadata".
+   *
+   * Failures (network, write, no source) NEVER abort the summary: the next layer
+   * is tried and the result reports the level actually used. The full-text client
+   * bounds each paper's lookup internally (12s per source, 40s total), so one
+   * stuck open-access source cannot stall a single or batch summary past the
+   * gateway read timeout.
+   */
+  private async prepareLiteratureEntry(
+    uid: string,
+    projectId: string,
+    entry: AcademicLiteratureEntry,
+  ): Promise<PreparedLiteratureEntry> {
+    let current = entry;
+    // List rows omit the fullText body (plan/1.0.29 projection) and only carry
+    // hasFullText/fullTextChars; load the single entry when the prompt needs the
+    // actual text. A failed load falls through to the DOI/abstract layers.
+    if (hasFullText(entry) && fullTextBodyOf(entry) === "") {
+      try {
+        const loaded = await this.deps.literature.get(uid, projectId, entry.id);
+        if (loaded && fullTextBodyOf(loaded) !== "") current = loaded;
+      } catch (err) {
+        log.warn("[COPILOT] full-text load failed entry=" + entry.id + ": " + errorMessage(err));
+      }
+    }
+    const fullText = fullTextBodyOf(current);
+    if (fullText !== "") {
+      return {
+        entry: current,
+        informationLevel: "full_text",
+        ...(current.fullTextSource !== undefined && current.fullTextSource !== ""
+          ? { fullTextSource: current.fullTextSource }
+          : {}),
+        fullTextChars: fullText.length,
+      };
+    }
+    const doi = normalizeDoi(current.doi);
+    if (doi) {
+      const fetchedFullText = await this.lookupFullText(doi);
+      if (fetchedFullText) {
+        return this.writeBackFullText(uid, projectId, current, fetchedFullText);
+      }
+    }
+    if (hasAbstractText(current)) return { entry: current, informationLevel: "abstract" };
+    if (!doi) return { entry: current, informationLevel: "metadata" };
+    const found = await this.lookupAbstract(doi);
+    if (!found) return { entry: current, informationLevel: "metadata" };
+    try {
+      const updated = await this.deps.literature.update(uid, projectId, current.id, {
+        abstract: found.abstract,
+      });
+      return {
+        entry: updated ?? { ...current, abstract: found.abstract },
+        informationLevel: "abstract",
+        abstractSource: found.source,
+      };
+    } catch (err) {
+      // The write failed but the recovered text is still valid input; summarize
+      // from it and report the source (the next call will retry the write).
+      log.warn(
+        "[COPILOT] abstract write-back failed entry=" + current.id + ": " + errorMessage(err),
+      );
+      return {
+        entry: { ...current, abstract: found.abstract },
+        informationLevel: "abstract",
+        abstractSource: found.source,
+      };
+    }
+  }
+
+  /**
+   * Persists a fetched open-access full text on the entry (plan/1.0.29) and
+   * returns the prepared entry. A failed write still uses the fetched text for
+   * this summary (the next call retries the write) — same rule as abstracts.
+   */
+  private async writeBackFullText(
+    uid: string,
+    projectId: string,
+    entry: AcademicLiteratureEntry,
+    found: LiteratureWorkFullText,
+  ): Promise<PreparedLiteratureEntry> {
+    const patch = {
+      fullText: found.text,
+      fullTextAt: Date.now(),
+      fullTextSource: found.source,
+      fullTextUrl: found.url,
+    };
+    const prepared = (target: AcademicLiteratureEntry): PreparedLiteratureEntry => ({
+      entry: target,
+      informationLevel: "full_text",
+      fullTextSource: found.source,
+      fullTextChars: found.text.length,
+    });
+    try {
+      const updated = await this.deps.literature.update(uid, projectId, entry.id, patch);
+      return prepared(updated ?? { ...entry, ...patch });
+    } catch (err) {
+      log.warn("[COPILOT] full-text write-back failed entry=" + entry.id + ": " + errorMessage(err));
+      return prepared({ ...entry, ...patch });
+    }
+  }
+
+  /** DOI → open-access full text through the optional injected client; null on absence/miss/failure (never throws). */
+  private async lookupFullText(doi: string): Promise<LiteratureWorkFullText | null> {
+    const client = this.deps.client;
+    const lookup = client?.lookupWorkFullText;
+    if (!client || !lookup) return null;
+    try {
+      const found = await lookup.call(client, doi);
+      const text = found?.text?.trim() ?? "";
+      if (!found || text === "") return null;
+      return { ...found, text };
+    } catch (err) {
+      log.warn("[COPILOT] full-text lookup failed doi=" + doi + ": " + errorMessage(err));
+      return null;
+    }
+  }
+
+  /** DOI → abstract through the optional injected client; null on absence/miss/failure (never throws). */
+  private async lookupAbstract(
+    doi: string,
+  ): Promise<{ abstract: string; source: LiteratureAbstractSource } | null> {
+    const client = this.deps.client;
+    const lookup = client?.lookupWorkAbstract;
+    if (!client || !lookup) return null;
+    try {
+      const found = await lookup.call(client, doi);
+      const abstract = found?.abstract?.trim() ?? "";
+      if (!found || abstract === "") return null;
+      return { abstract, source: found.source };
+    } catch (err) {
+      log.warn("[COPILOT] abstract lookup failed doi=" + doi + ": " + errorMessage(err));
+      return null;
+    }
+  }
+
+  /**
+   * Shared single-paper generation: the one prompt builder + schema + empty-answer
+   * guard used by both the single endpoint and the batch loop (no duplicated
+   * prompt/parsing code). Takes the prepared entry so the prompt sees an
+   * auto-completed abstract and the result reports its provenance.
+   */
+  private async generateLiteratureSummary(
+    uid: string,
+    project: AcademicProject,
+    prepared: PreparedLiteratureEntry,
+  ): Promise<LiteratureSummaryResult> {
+    const entry = prepared.entry;
+    const output = await this.generateStructured(
+      "literature-summary",
+      literatureSummarySchema,
+      uid,
+      buildLiteratureSummaryPrompt(project, entry),
+    );
+    const fields: LiteratureSummaryFields = {
+      problem: normalizeSummaryField(clip(output.problem, MAX_SUMMARY_FIELD_CHARS)),
+      method: normalizeSummaryField(clip(output.method, MAX_SUMMARY_FIELD_CHARS)),
+      findings: normalizeSummaryField(clip(output.findings, MAX_SUMMARY_FIELD_CHARS)),
+      limitations: normalizeSummaryField(clip(output.limitations, MAX_SUMMARY_FIELD_CHARS)),
+      relevance: normalizeSummaryField(clip(output.relevance, MAX_SUMMARY_FIELD_CHARS)),
+    };
+    if (!summaryFieldsAreMeaningful(fields)) {
+      throw new AcademicError(
+        502,
+        OPERATION_LABEL("literature-summary") +
+          "失败：模型只返回了占位符/空内容，未生成有效总结。请补充摘要或阅读笔记后重试。",
+      );
+    }
+    return {
+      literatureId: entry.id,
+      citeKey: entry.citeKey,
+      title: entry.title,
+      ...fields,
+      // false exactly when the card was grounded in the stored/fetched full text.
+      basedOnAbstracts: prepared.informationLevel !== "full_text",
+      informationLevel: prepared.informationLevel,
+      ...(prepared.abstractSource !== undefined ? { abstractSource: prepared.abstractSource } : {}),
+      ...(prepared.fullTextSource !== undefined
+        ? { fullTextSource: prepared.fullTextSource }
+        : {}),
+      ...(prepared.fullTextChars !== undefined ? { fullTextChars: prepared.fullTextChars } : {}),
+      generatedAt: Date.now(),
+    };
+  }
+
+  /** Writes the card back as entry.aiSummary/aiSummaryAt (the only copilot write). */
+  private async persistLiteratureSummary(
+    uid: string,
+    projectId: string,
+    entry: AcademicLiteratureEntry,
+    summary: LiteratureSummaryResult,
+  ): Promise<void> {
+    const updated = await this.deps.literature.update(uid, projectId, entry.id, {
+      aiSummary: renderLiteratureSummaryText(summary),
+      aiSummaryAt: summary.generatedAt,
+    });
+    if (!updated) throw new AcademicError(404, "文献不存在或无权访问");
+  }
+
   /** Throws the shared 503 when the copilot cannot call an LLM. */
   private ensureEnabled(operation: ResearchCopilotOperation): void {
     if (this.enabled) return;
@@ -1037,7 +1775,10 @@ export class ResearchCopilotService {
     const entries = await this.deps.literature.list(uid, projectId);
     const entry = findEntryIn(entries, reference);
     if (!entry) throw new AcademicError(404, "文献不存在或无权访问");
-    return entry;
+    // List rows omit the fullText body (plan/1.0.29 projection); the single-entry
+    // path needs it for "already has full text" checks and the summary prompt.
+    const full = await this.deps.literature.get(uid, projectId, entry.id);
+    return full ?? entry;
   }
 
   /** Read-only screening criteria; a store failure must not break the copilot. */

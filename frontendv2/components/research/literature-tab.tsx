@@ -6,26 +6,29 @@
  * - 项目文献：关键词/核验/阅读状态/筛选状态过滤 + 排序 + 分页；行内聚合操作
  *   （核验 / 引用图 / 质量 / 筛选 / 删除）与状态徽标。
  * - 在线检索：六源多选检索、候选入库、手动添加、保存检索式。
- * - 综述筛选：纳排标准 + 双人 reviewer + PRISMA 计数（每条文献判定在「项目文献」行内）。
+ * - 综述筛选：纳排标准 + 双人 reviewer + PRISMA 计数（每条文献判定在「项目文献」行「更多 → 筛选」）。
  * - 全局文献库：跨项目复用 / 导出 / 粘贴导入（GlobalLibraryPanel）。
  *
  * 引用纪律与后端一致：检索命中的候选一律未核验，只有「核验」成功
  * （Crossref 命中且标题一致）才显示已核验；正文只应引用库内 citeKey。
  * 项目文献库一次最多加载 1000 篇用于本地筛选/统计；超过时提示并仍可按服务端分页浏览。
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
+    AlertCircle,
     BookOpen,
-    BookOpenCheck,
     Check,
+    ChevronDown,
     ChevronLeft,
     ChevronRight,
     ClipboardList,
     Copy,
     Download,
     ExternalLink,
+    FileText,
     Filter,
     Gauge,
+    Globe,
     Library,
     Loader2,
     Network,
@@ -39,6 +42,9 @@ import {
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
     academicApi,
+    aiFailureMessage,
+    aiUnavailableMessage,
+    hasLiteratureFullText,
     isEndpointUnavailable,
     type AcademicLiteratureEntry,
     type AcademicLiteratureHit,
@@ -65,9 +71,15 @@ import { CitationGraphDialog } from "./citation-graph-dialog";
 import { GlobalLibraryPanel } from "./global-library-panel";
 import {
     AiLiteratureSummaryDialog,
+    abstractSourceLabel,
+    fullTextFetchedHint,
+    hasMeaningfulAiSummaryText,
+    AiSavedLiteratureSummaryDialog,
     AiScreeningSuggestionsDialog,
     AiSearchStrategyDialog,
 } from "./ai-literature-dialogs";
+import { AiLiteratureBatchSummaryDialog } from "./ai-literature-summary-batch-dialog";
+import { LiteratureReaderDialog } from "./literature-reader-dialog";
 
 const PAGE_SIZE = 20;
 /** 项目文献本地筛选/统计一次最多加载的条数（每请求 100，最多 10 次）。 */
@@ -147,6 +159,8 @@ export function LiteratureTab({
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
+    /** 顶部提示条语义：success = 成功；warning = 未补全 / 未找到等非成功结果 */
+    const [noticeTone, setNoticeTone] = useState<"success" | "warning">("success");
     const [busy, setBusy] = useState<string | null>(null);
 
     // 内部子 Tab
@@ -185,11 +199,17 @@ export function LiteratureTab({
     const [citationEntry, setCitationEntry] = useState<AcademicLiteratureEntry | null>(null);
     const [citationOpen, setCitationOpen] = useState(false);
 
-    // AI 科研助手（plan/1.0.27）：检索式 / 速读 / 筛选建议（输出只读，采纳才落库）
+    // AI 科研助手（plan/1.0.27）：检索式 / 总结 / 筛选建议（输出只读，采纳才落库）
     const [aiStrategyOpen, setAiStrategyOpen] = useState(false);
     const [aiSummaryEntry, setAiSummaryEntry] = useState<AcademicLiteratureEntry | null>(null);
     const [aiSummaryOpen, setAiSummaryOpen] = useState(false);
     const [aiScreeningOpen, setAiScreeningOpen] = useState(false);
+    // AI 总结持久化（plan/1.0.28）：批量总结未总结文献 + 已保存总结查看
+    const [aiBatchOpen, setAiBatchOpen] = useState(false);
+    const [savedSummaryEntry, setSavedSummaryEntry] = useState<AcademicLiteratureEntry | null>(null);
+    // 阅读弹窗（plan/1.0.29）：行主操作「阅读」按 id 拉取单篇详情（含全文正文）
+    const [readerEntry, setReaderEntry] = useState<AcademicLiteratureEntry | null>(null);
+    const [readerOpen, setReaderOpen] = useState(false);
 
     // 手动添加
     const [manualOpen, setManualOpen] = useState(false);
@@ -260,6 +280,7 @@ export function LiteratureTab({
         setSources(DEFAULT_SEARCH_SOURCES);
         setManualOpen(false);
         setNotice(null);
+        setNoticeTone("success");
         setSearchError(null);
         setError(null);
         setDecisionEntry(null);
@@ -276,6 +297,8 @@ export function LiteratureTab({
         setAiSummaryEntry(null);
         setAiSummaryOpen(false);
         setAiScreeningOpen(false);
+        setAiBatchOpen(false);
+        setSavedSummaryEntry(null);
         /* eslint-enable react-hooks/set-state-in-effect */
     }, [projectId]);
 
@@ -342,10 +365,127 @@ export function LiteratureTab({
         setCitationOpen(true);
     }
 
-    /** 打开单篇文献的 AI 速读卡（只读，不写入 notes）。 */
+    /**
+     * 行主操作「总结」：打开 AI 总结弹窗（打开即自动生成并保存；有全文优先全文）。
+     * 已保存的总结仍可在行内预览点击查看。
+     */
     function openAiSummary(entry: AcademicLiteratureEntry) {
         setAiSummaryEntry(entry);
         setAiSummaryOpen(true);
+    }
+
+    /** 行主操作「阅读」：打开阅读弹窗（按 id 拉取单篇详情，含全文正文）。 */
+    function openReader(entry: AcademicLiteratureEntry) {
+        setReaderEntry(entry);
+        setReaderOpen(true);
+    }
+
+    /** 打开已保存的完整 AI 总结（行内摘要预览点击）。 */
+    function openSavedSummary(entry: AcademicLiteratureEntry) {
+        setSavedSummaryEntry(entry);
+    }
+
+    /** 关闭行内「更多」菜单（原生 details，无受控状态）。 */
+    function closeRowMenu(event: ReactMouseEvent<HTMLElement>) {
+        event.currentTarget.closest("details")?.removeAttribute("open");
+    }
+
+    // Close the row menus only on an outside click / another menu opening — never
+    // on hover or scroll (the old onMouseLeave handler closed the menu as soon as
+    // the list moved under the cursor).
+    useEffect(() => {
+        function onPointerDown(event: PointerEvent) {
+            const target = event.target as Node | null;
+            if (!target) return;
+            document.querySelectorAll<HTMLDetailsElement>("details[data-row-menu]").forEach((menu) => {
+                if (menu.open && !menu.contains(target)) menu.removeAttribute("open");
+            });
+        }
+        document.addEventListener("pointerdown", onPointerDown);
+        return () => document.removeEventListener("pointerdown", onPointerDown);
+    }, []);
+
+    /**
+     * 「补全摘要」（plan/1.0.28）：调用 enrich 端点按 DOI/题录信息从外部来源
+     * （Crossref / OpenAlex / Europe PMC / Semantic Scholar）抓取摘要并写回文献。
+     * enriched=false 表示未补全（无 DOI / 来源未命中等），按后端 reason 提示
+     * 「未找到摘要」，绝不显示成成功。
+     */
+    async function enrichEntry(entry: AcademicLiteratureEntry) {
+        setBusy(`enrich-${entry.id}`);
+        setNotice(null);
+        setError(null);
+        try {
+            const result = await academicApi.enrichLiterature(
+                projectId,
+                entry.id || entry.citeKey,
+            );
+            if (!result.enriched) {
+                const reason = result.reason?.trim() ?? "";
+                if (reason.includes("已有摘要")) {
+                    // 后端已有摘要（本地列表未及时刷新）：刷新列表即可，不提示「未找到」。
+                    flash(`《${entry.title}》已有摘要，无需补全。`, "warning");
+                    await refreshAfterWrite();
+                    return;
+                }
+                flash(
+                    `未找到摘要：《${entry.title}》${reason ? `（${reason}）` : "（无 DOI 或外部来源未收录）"}`,
+                    "warning",
+                );
+                return;
+            }
+            const source = abstractSourceLabel(result.source);
+            flash(`已补全摘要：《${entry.title}》${source ? `（来源：${source}）` : ""}`);
+            await refreshAfterWrite();
+        } catch (e) {
+            const reason = aiUnavailableMessage(e);
+            if (reason) setError(reason);
+            else setError(aiFailureMessage(e, "补全摘要失败"));
+        } finally {
+            setBusy(null);
+        }
+    }
+
+    /**
+     * 「抓取全文」（plan/1.0.29）：按 DOI 从开放获取来源（Unpaywall / OpenAlex /
+     * Semantic Scholar / Europe PMC / arXiv）抓取 PDF/XML 并解析为文本写回文献。
+     * enriched=false 表示未抓到（无 DOI / 无开放获取全文 / 解析失败），按后端 reason
+     * 以黄色提示展示，绝不显示成成功。
+     */
+    async function fetchFullText(entry: AcademicLiteratureEntry) {
+        setBusy(`fulltext-${entry.id}`);
+        setNotice(null);
+        setError(null);
+        try {
+            const result = await academicApi.fetchLiteratureFullText(
+                projectId,
+                entry.id || entry.citeKey,
+            );
+            if (!result.enriched) {
+                const reason = result.reason?.trim() ?? "";
+                if (reason.includes("已有全文")) {
+                    // 后端已有全文（本地列表未及时刷新）：刷新列表即可，不提示「未找到」。
+                    flash(`《${entry.title}》已有开放获取全文，无需再次抓取。`, "warning");
+                    await refreshAfterWrite();
+                    return;
+                }
+                flash(
+                    `未抓取到全文：《${entry.title}》${reason ? `（${reason}）` : "（无 DOI / 无开放获取来源 / 解析失败）"}`,
+                    "warning",
+                );
+                return;
+            }
+            flash(`${fullTextFetchedHint(result.chars, result.source)}：《${entry.title}》`);
+            await refreshAfterWrite();
+        } catch (e) {
+            if (isEndpointUnavailable(e)) {
+                setError("抓取全文接口未启用：后端可能尚未部署最新 app-ts，请稍后重试。");
+            } else {
+                setError(aiFailureMessage(e, "抓取全文失败"));
+            }
+        } finally {
+            setBusy(null);
+        }
     }
 
     /**
@@ -366,8 +506,9 @@ export function LiteratureTab({
         );
     }
 
-    function flash(message: string) {
+    function flash(message: string, tone: "success" | "warning" = "success") {
         setNotice(message);
+        setNoticeTone(tone);
     }
 
     async function refreshAfterWrite() {
@@ -419,35 +560,6 @@ export function LiteratureTab({
             }
         } finally {
             setSearching(false);
-        }
-    }
-
-    /** 快捷判定（标题摘要阶段）；排除需在弹窗中填写原因。 */
-    async function quickDecide(entry: AcademicLiteratureEntry, decision: AcademicScreeningDecisionValue) {
-        if (decision === "exclude") {
-            setDecisionEntry(entry);
-            setDecisionDialogOpen(true);
-            return;
-        }
-        setBusy(`decide-${entry.id}`);
-        setError(null);
-        setNotice(null);
-        try {
-            const saved = await academicApi.decideScreening(projectId, entry.id, {
-                stage: "title_abstract",
-                decision,
-            });
-            setDecisions((current) => upsertDecision(current, saved));
-            setScreeningRefreshToken((token) => token + 1);
-            flash(`《${entry.title}》已标记「${DECISION_LABELS[decision]}」（标题摘要阶段）`);
-        } catch (e) {
-            if (isEndpointUnavailable(e)) {
-                setDecisionsUnavailable(true);
-            } else {
-                setError(e instanceof Error ? e.message : "保存筛选判定失败");
-            }
-        } finally {
-            setBusy(null);
         }
     }
 
@@ -567,6 +679,11 @@ export function LiteratureTab({
     );
     const unreadCount = useMemo(
         () => allEntries.filter((entry) => readingStatusOf(entry) === "unread").length,
+        [allEntries],
+    );
+    /** 尚未生成 AI 总结的文献数（批量总结按钮提示用；plan/1.0.28）。 */
+    const unsummarizedCount = useMemo(
+        () => allEntries.filter((entry) => (entry.aiSummary ?? "").trim() === "").length,
         [allEntries],
     );
     const screeningStats = useMemo(() => {
@@ -721,8 +838,18 @@ export function LiteratureTab({
         <div className="space-y-3">
             {error && <ErrorBanner message={error} onRetry={() => void load()} />}
             {notice && (
-                <div className="flex items-start gap-2 rounded-lg border-l-2 border-success bg-success/5 px-3 py-2.5 text-[12px] text-success">
-                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div
+                    className={`flex items-start gap-2 rounded-lg border-l-2 px-3 py-2.5 text-[12px] ${
+                        noticeTone === "warning"
+                            ? "border-warning bg-warning/10 text-warning"
+                            : "border-success bg-success/5 text-success"
+                    }`}
+                >
+                    {noticeTone === "warning" ? (
+                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    )}
                     <span className="min-w-0 flex-1 break-words">{notice}</span>
                 </div>
             )}
@@ -829,15 +956,15 @@ export function LiteratureTab({
                                     value={libraryQuery}
                                     onChange={(e) => setLibraryQuery(e.target.value)}
                                     placeholder="搜索标题 / 作者 / citeKey / DOI / 关键词"
-                                    className="field h-9 w-full py-0 pl-8 text-[12px]"
+                                    className="field h-9 w-full py-0 pl-8 text-[12px] lg:max-w-[520px]"
                                 />
                             </div>
-                            <div className="flex flex-wrap items-center gap-1.5">
+                            <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:items-center">
                                 <select
                                     value={verifiedFilter}
                                     onChange={(e) => setVerifiedFilter(e.target.value as VerifiedFilter)}
                                     aria-label="核验状态过滤"
-                                    className="field h-8 min-w-[104px] flex-1 py-0 text-[11px] sm:flex-none"
+                                    className="field h-8 w-full min-w-0 py-0 text-[11px] sm:w-[136px]"
                                 >
                                     <option value="all">核验：全部</option>
                                     <option value="verified">已核验</option>
@@ -847,7 +974,7 @@ export function LiteratureTab({
                                     value={readingFilter}
                                     onChange={(e) => setReadingFilter(e.target.value as ReadingFilter)}
                                     aria-label="阅读状态过滤"
-                                    className="field h-8 min-w-[104px] flex-1 py-0 text-[11px] sm:flex-none"
+                                    className="field h-8 w-full min-w-0 py-0 text-[11px] sm:w-[136px]"
                                 >
                                     <option value="all">阅读：全部</option>
                                     <option value="unread">未读</option>
@@ -859,7 +986,7 @@ export function LiteratureTab({
                                     onChange={(e) => setScreeningFilter(e.target.value as ScreeningFilter)}
                                     disabled={decisionsUnavailable}
                                     aria-label="筛选状态过滤"
-                                    className="field h-8 min-w-[104px] flex-1 py-0 text-[11px] sm:flex-none disabled:opacity-40"
+                                    className="field h-8 w-full min-w-0 py-0 text-[11px] sm:w-[136px] disabled:opacity-40"
                                 >
                                     <option value="all">筛选：全部</option>
                                     <option value="include">纳入</option>
@@ -871,7 +998,7 @@ export function LiteratureTab({
                                     value={sortBy}
                                     onChange={(e) => setSortBy(e.target.value as SortBy)}
                                     aria-label="排序"
-                                    className="field h-8 min-w-[104px] flex-1 py-0 text-[11px] sm:flex-none"
+                                    className="field h-8 w-full min-w-0 py-0 text-[11px] sm:w-[136px]"
                                 >
                                     <option value="recent">排序：最近加入</option>
                                     <option value="year">排序：年份</option>
@@ -880,21 +1007,38 @@ export function LiteratureTab({
                                     <button
                                         type="button"
                                         onClick={clearFilters}
-                                        className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-border px-2.5 text-[11px] font-medium text-secondary transition-colors hover:bg-border-subtle hover:text-foreground"
+                                        className="col-span-2 inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border border-border px-2.5 text-[11px] font-medium text-secondary transition-colors hover:bg-border-subtle hover:text-foreground sm:col-span-1"
                                     >
                                         清除筛选
                                     </button>
                                 )}
                             </div>
                         </div>
-                        <p className="text-[11px] text-tertiary">
-                            {filtersActive
-                                ? `筛选后 ${filteredTotal} / 共 ${total} 篇`
-                                : `共 ${total} 篇`}
-                            {" · 每页 "}
-                            {PAGE_SIZE}
-                            {" 篇"}
-                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <p className="text-[11px] text-tertiary">
+                                {filtersActive
+                                    ? `筛选后 ${filteredTotal} / 共 ${total} 篇`
+                                    : `共 ${total} 篇`}
+                                {" · 每页 "}
+                                {PAGE_SIZE}
+                                {" 篇"}
+                            </p>
+                            <button
+                                type="button"
+                                onClick={() => setAiBatchOpen(true)}
+                                disabled={loading || total === 0}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/40 bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent transition-opacity hover:opacity-90 disabled:opacity-40"
+                                title="为项目中尚未总结的文献分批生成 AI 总结并保存到文献库"
+                            >
+                                <Sparkles className="h-3 w-3" />
+                                AI 总结未总结文献
+                                {unsummarizedCount > 0 && (
+                                    <span className="rounded bg-accent/15 px-1 text-[10px]">
+                                        {unsummarizedCount}
+                                    </span>
+                                )}
+                            </button>
+                        </div>
                     </div>
 
                     {loading ? (
@@ -931,6 +1075,11 @@ export function LiteratureTab({
                                 const entryQuality = qualityByLiterature.get(entry.id) ?? [];
                                 const latestQuality = latestQualityByLiterature.get(entry.id);
                                 const reading = readingStatusOf(entry);
+                                // 「更多」菜单里的补充入口（plan/1.0.28/1.0.29）：补全摘要 / 抓取全文
+                                const canEnrich =
+                                    (entry.abstract ?? "").trim() === "" &&
+                                    !hasMeaningfulAiSummaryText(entry.aiSummary);
+                                const canFetchFullText = !hasLiteratureFullText(entry);
                                 return (
                                     <li
                                         key={entry.id}
@@ -991,122 +1140,175 @@ export function LiteratureTab({
                                                                 : "已评"}
                                                         </Pill>
                                                     )}
-                                                    {!decisionsUnavailable && (
-                                                        <span className="ml-0.5 inline-flex items-center gap-0.5">
-                                                            {(["include", "maybe", "exclude"] as const).map(
-                                                                (decisionValue) => {
-                                                                    const active =
-                                                                        titleDecision?.decision === decisionValue;
-                                                                    const styles =
-                                                                        decisionValue === "include"
-                                                                            ? active
-                                                                                ? "bg-success text-white border-success"
-                                                                                : "border-border text-success hover:bg-success/10"
-                                                                            : decisionValue === "exclude"
-                                                                              ? active
-                                                                                  ? "bg-danger text-white border-danger"
-                                                                                  : "border-border text-danger hover:bg-danger/10"
-                                                                              : active
-                                                                                ? "bg-warning text-white border-warning"
-                                                                                : "border-border text-warning hover:bg-warning/10";
-                                                                    return (
-                                                                        <button
-                                                                            key={decisionValue}
-                                                                            type="button"
-                                                                            onClick={() =>
-                                                                                void quickDecide(entry, decisionValue)
-                                                                            }
-                                                                            disabled={busy !== null}
-                                                                            className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:opacity-40 ${styles}`}
-                                                                            title={
-                                                                                decisionValue === "exclude"
-                                                                                    ? "排除需要填写原因（打开判定弹窗）"
-                                                                                    : `标记「${DECISION_LABELS[decisionValue]}」`
-                                                                            }
-                                                                        >
-                                                                            {DECISION_LABELS[decisionValue]}
-                                                                        </button>
-                                                                    );
-                                                                },
-                                                            )}
-                                                        </span>
-                                                    )}
                                                 </div>
+                                                {/* 已保存的 AI 总结：一行预览，点击打开完整摘要 */}
+                                                {hasMeaningfulAiSummaryText(entry.aiSummary) && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openSavedSummary(entry)}
+                                                        className="mt-1 flex w-full items-center gap-1 rounded-lg bg-border-subtle/40 px-2 py-1 text-left transition-colors hover:bg-border-subtle"
+                                                        title="查看完整 AI 总结（已保存到文献）"
+                                                    >
+                                                        <Sparkles className="h-3 w-3 shrink-0 text-accent" />
+                                                        <span className="min-w-0 flex-1 truncate text-[11px] leading-relaxed text-secondary">
+                                                            AI 总结：{entry.aiSummary}
+                                                        </span>
+                                                    </button>
+                                                )}
                                             </div>
 
-                                            {/* 操作聚合：AI 速读 / 核验 / 引用图 / 质量 / 筛选 / 删除 */}
+                                            {/* 主操作只有「阅读」「总结」；核验 / 引用图 / 质量 / 筛选 / 补全摘要 / 抓取全文 / 删除收进「更多」菜单（plan/1.0.29） */}
                                             <div className="flex shrink-0 flex-wrap items-center gap-1">
                                                 <button
                                                     type="button"
-                                                    onClick={() => openAiSummary(entry)}
+                                                    onClick={() => openReader(entry)}
                                                     className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-border-subtle"
-                                                    title="AI 速读：基于标题 / 摘要 / notes 生成结构化速读卡（只读，不改文献）"
+                                                    title="阅读：查看题录 / 摘要 / 全文（无全文时可抓取）"
                                                 >
-                                                    <BookOpenCheck className="h-3 w-3" />
-                                                    AI 速读
+                                                    <BookOpen className="h-3 w-3" />
+                                                    阅读
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    onClick={() => void verify(entry)}
-                                                    disabled={busy !== null}
-                                                    className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-border-subtle disabled:opacity-40"
-                                                    title="Crossref DOI 核验"
+                                                    onClick={() => openAiSummary(entry)}
+                                                    className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent-soft px-2 py-1 text-[11px] font-medium text-accent transition-opacity hover:opacity-90"
+                                                    title="AI 总结：打开弹窗并自动生成（有全文时优先基于全文）；已保存的总结可在行内预览"
                                                 >
-                                                    {busy === `verify-${entry.id}` ? (
-                                                        <Loader2 className="h-3 w-3 animate-spin" />
-                                                    ) : (
-                                                        <ShieldCheck className="h-3 w-3" />
-                                                    )}
-                                                    核验
+                                                    <Sparkles className="h-3 w-3" />
+                                                    总结
                                                 </button>
-                                                {entry.doi && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => openCitationGraph(entry)}
-                                                        className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-border-subtle"
-                                                        title="打开 OpenAlex 引用图（被引 / 参考文献 / 相关工作）"
+                                                <details
+                                                    className="relative"
+                                                    name="literature-more"
+                                                    data-row-menu="true"
+                                                >
+                                                    <summary
+                                                        className="inline-flex cursor-pointer list-none items-center gap-1 rounded-full border border-border px-2 py-1 text-[11px] font-medium text-secondary transition-colors hover:bg-border-subtle hover:text-foreground [&::-webkit-details-marker]:hidden"
+                                                        title="更多操作：核验 / 引用图 / 质量 / 筛选 / 补全摘要 / 抓取全文 / 删除"
                                                     >
-                                                        <Network className="h-3 w-3" />
-                                                        引用图
-                                                    </button>
-                                                )}
-                                                {qualityUnavailable ? null : (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => openQualityDialog(entry)}
-                                                        className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-border-subtle"
-                                                        title="质量评价：自定义维度 0-5 分 + 总评 + 备注"
-                                                    >
-                                                        <Gauge className="h-3 w-3" />
-                                                        质量
-                                                        {entryQuality.length > 0 && (
-                                                            <span className="rounded bg-border-subtle px-1 text-[10px] text-secondary">
-                                                                {entryQuality.length}
-                                                            </span>
+                                                        更多
+                                                        <ChevronDown className="h-3 w-3" />
+                                                    </summary>
+                                                    <div className="absolute right-0 z-20 mt-1 w-48 rounded-lg border border-border bg-surface p-1 shadow-lg">
+                                                        <button
+                                                            type="button"
+                                                            onClick={(event) => {
+                                                                closeRowMenu(event);
+                                                                void verify(entry);
+                                                            }}
+                                                            disabled={busy !== null}
+                                                            className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] font-medium text-foreground transition-colors hover:bg-border-subtle disabled:opacity-40"
+                                                            title="Crossref DOI 核验"
+                                                        >
+                                                            {busy === `verify-${entry.id}` ? (
+                                                                <Loader2 className="h-3 w-3 animate-spin" />
+                                                            ) : (
+                                                                <ShieldCheck className="h-3 w-3" />
+                                                            )}
+                                                            核验
+                                                        </button>
+                                                        {entry.doi && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={(event) => {
+                                                                    closeRowMenu(event);
+                                                                    openCitationGraph(entry);
+                                                                }}
+                                                                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] font-medium text-foreground transition-colors hover:bg-border-subtle disabled:opacity-40"
+                                                                title="打开 OpenAlex 引用图（被引 / 参考文献 / 相关工作）"
+                                                            >
+                                                                <Network className="h-3 w-3" />
+                                                                引用图
+                                                            </button>
                                                         )}
-                                                    </button>
-                                                )}
-                                                {decisionsUnavailable ? null : (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => void openDecisionDialog(entry)}
-                                                        disabled={busy !== null}
-                                                        className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-1 text-[11px] font-medium text-secondary transition-colors hover:bg-border-subtle hover:text-foreground disabled:opacity-40"
-                                                        title="选择阶段（标题摘要/全文）并填写排除原因"
-                                                    >
-                                                        <Filter className="h-3 w-3" />
-                                                        筛选
-                                                    </button>
-                                                )}
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setPendingDelete(entry)}
-                                                    disabled={busy !== null}
-                                                    aria-label="删除文献"
-                                                    className="grid h-7 w-7 place-items-center rounded-full text-tertiary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-40"
-                                                >
-                                                    <Trash2 className="h-3.5 w-3.5" />
-                                                </button>
+                                                        {qualityUnavailable ? null : (
+                                                            <button
+                                                                type="button"
+                                                                onClick={(event) => {
+                                                                    closeRowMenu(event);
+                                                                    openQualityDialog(entry);
+                                                                }}
+                                                                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] font-medium text-foreground transition-colors hover:bg-border-subtle disabled:opacity-40"
+                                                                title="质量评价：自定义维度 0-5 分 + 总评 + 备注"
+                                                            >
+                                                                <Gauge className="h-3 w-3" />
+                                                                质量
+                                                                {entryQuality.length > 0 && (
+                                                                    <span className="rounded bg-border-subtle px-1 text-[10px] text-secondary">
+                                                                        {entryQuality.length}
+                                                                    </span>
+                                                                )}
+                                                            </button>
+                                                        )}
+                                                        {decisionsUnavailable ? null : (
+                                                            <button
+                                                                type="button"
+                                                                onClick={(event) => {
+                                                                    closeRowMenu(event);
+                                                                    void openDecisionDialog(entry);
+                                                                }}
+                                                                disabled={busy !== null}
+                                                                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] font-medium text-foreground transition-colors hover:bg-border-subtle disabled:opacity-40"
+                                                                title="筛选：选择阶段（标题摘要/全文）并填写排除原因"
+                                                            >
+                                                                <Filter className="h-3 w-3" />
+                                                                筛选
+                                                            </button>
+                                                        )}
+                                                        {canEnrich && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={(event) => {
+                                                                    closeRowMenu(event);
+                                                                    void enrichEntry(entry);
+                                                                }}
+                                                                disabled={busy !== null}
+                                                                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] font-medium text-foreground transition-colors hover:bg-border-subtle disabled:opacity-40"
+                                                                title="从 Crossref / OpenAlex / Europe PMC / Semantic Scholar 抓取摘要并写回文献（需要 DOI）"
+                                                            >
+                                                                {busy === `enrich-${entry.id}` ? (
+                                                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                                                ) : (
+                                                                    <FileText className="h-3 w-3" />
+                                                                )}
+                                                                补全摘要
+                                                            </button>
+                                                        )}
+                                                        {canFetchFullText && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={(event) => {
+                                                                    closeRowMenu(event);
+                                                                    void fetchFullText(entry);
+                                                                }}
+                                                                disabled={busy !== null}
+                                                                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] font-medium text-foreground transition-colors hover:bg-border-subtle disabled:opacity-40"
+                                                                title="按 DOI 从 Unpaywall / OpenAlex / Semantic Scholar / Europe PMC / arXiv 抓取开放获取全文（不绕过付费墙）"
+                                                            >
+                                                                {busy === `fulltext-${entry.id}` ? (
+                                                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                                                ) : (
+                                                                    <Globe className="h-3 w-3" />
+                                                                )}
+                                                                抓取全文
+                                                            </button>
+                                                        )}
+                                                        <div className="my-1 h-px bg-border-subtle" />
+                                                        <button
+                                                            type="button"
+                                                            onClick={(event) => {
+                                                                closeRowMenu(event);
+                                                                setPendingDelete(entry);
+                                                            }}
+                                                            disabled={busy !== null}
+                                                            className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[11px] font-medium text-danger transition-colors hover:bg-danger/10 disabled:opacity-40"
+                                                            title="从项目文献库移除"
+                                                        >
+                                                            <Trash2 className="h-3 w-3" />
+                                                            删除
+                                                        </button>
+                                                    </div>
+                                                </details>
                                             </div>
                                         </div>
                                     </li>
@@ -1393,8 +1595,8 @@ export function LiteratureTab({
                 <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface px-3.5 py-2.5">
                         <p className="min-w-0 text-[11px] leading-relaxed text-secondary">
-                            系统综述流程：先维护纳排标准与 reviewer，再到「项目文献」列表逐条标记
-                            纳入 / 待定 / 排除（排除必填原因）；PRISMA 计数会随判定更新。
+                            系统综述流程：先维护纳排标准与 reviewer，再到「项目文献」列表的行「更多 → 筛选」
+                            逐条标记 纳入 / 待定 / 排除（排除必填原因）；PRISMA 计数会随判定更新。
                         </p>
                         <button
                             type="button"
@@ -1526,6 +1728,21 @@ export function LiteratureTab({
                 onClose={() => setCitationOpen(false)}
             />
 
+            {/* 阅读弹窗（plan/1.0.29）：行主操作「阅读」；弹窗内可抓取全文或跳到 AI 总结 */}
+            <LiteratureReaderDialog
+                open={readerOpen && readerEntry !== null}
+                projectId={projectId}
+                reference={readerEntry ? readerEntry.id || readerEntry.citeKey : ""}
+                onClose={() => setReaderOpen(false)}
+                onRequestSummary={(entry) => {
+                    setReaderOpen(false);
+                    openAiSummary(entry);
+                }}
+                onChanged={async () => {
+                    await load();
+                }}
+            />
+
             {/* AI 科研助手（plan/1.0.27）：输出只读；「使用」「采纳」显式触发 */}
             <AiSearchStrategyDialog
                 open={aiStrategyOpen}
@@ -1539,6 +1756,27 @@ export function LiteratureTab({
                 projectId={projectId}
                 entry={aiSummaryEntry}
                 onClose={() => setAiSummaryOpen(false)}
+                onSaved={async () => {
+                    await load();
+                }}
+            />
+
+            <AiSavedLiteratureSummaryDialog
+                open={savedSummaryEntry !== null}
+                entry={savedSummaryEntry}
+                onClose={() => setSavedSummaryEntry(null)}
+            />
+
+            {/* AI 批量总结未总结文献（plan/1.0.28）：完成后刷新列表 */}
+            <AiLiteratureBatchSummaryDialog
+                open={aiBatchOpen}
+                projectId={projectId}
+                entries={allEntries}
+                total={total}
+                onClose={() => setAiBatchOpen(false)}
+                onCompleted={async () => {
+                    await load();
+                }}
             />
 
             <AiScreeningSuggestionsDialog

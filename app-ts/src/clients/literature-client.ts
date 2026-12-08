@@ -34,8 +34,12 @@
  * Crossref and OpenAlex are polite pools — we send a readable User-Agent and,
  * when a contact is configured, a `mailto` query parameter.
  */
+import { parseDocument } from "../doc-parser/index.js";
 import { createLogger } from "../logger.js";
-import { normalizeDoi } from "../repository/academic.js";
+import {
+  MAX_ACADEMIC_LITERATURE_FULL_TEXT_CHARS,
+  normalizeDoi,
+} from "../repository/academic.js";
 
 const log = createLogger("LITERATURE");
 
@@ -103,6 +107,48 @@ export interface LiteratureCitationGraphOptions {
 }
 
 /**
+ * Source of an auto-completed abstract. Deliberately a subset of
+ * LiteratureSource: arXiv/PubMed are discovery sources, not DOI-addressed
+ * abstract authorities, so an enrich attempt never queries them.
+ */
+export type LiteratureAbstractSource = "crossref" | "openalex" | "europepmc" | "semantic_scholar";
+
+/** Abstract recovered for a DOI by `lookupWorkAbstract` (cleaned JATS/HTML/whitespace). */
+export interface LiteratureWorkAbstract {
+  /** plain-text abstract (markup stripped, whitespace collapsed) */
+  abstract: string;
+  /** which layered source supplied it */
+  source: LiteratureAbstractSource;
+}
+
+/**
+ * Which open-access source supplied a full text (plan/1.0.29), in the order the
+ * client probes them. Europe PMC serves JATS XML (converted to plain text); every
+ * other source serves a PDF.
+ */
+export type LiteratureFullTextSource =
+  | "unpaywall"
+  | "openalex"
+  | "plos"
+  | "semantic_scholar"
+  | "europepmc"
+  | "arxiv";
+
+/**
+ * Open-access full text recovered for a DOI by `lookupWorkFullText`.
+ *
+ * `text` is plain text (PDF text layer / JATS XML converted), whitespace-cleaned
+ * and capped at MAX_ACADEMIC_LITERATURE_FULL_TEXT_CHARS (~200k), which is also
+ * the persistence cap of the literature library. `url` is the https resource the
+ * text came from (the Europe PMC fullTextXML endpoint for that source).
+ */
+export interface LiteratureWorkFullText {
+  text: string;
+  source: LiteratureFullTextSource;
+  url: string;
+}
+
+/**
  * OpenAlex citation graph of one DOI/work. Each section degrades to an empty
  * array when that edge cannot be fetched (e.g. an unsupported filter); only a
  * failure to resolve the root work rejects.
@@ -155,6 +201,35 @@ export interface LiteratureClient {
    */
   lookupDoi(doi: string): Promise<LiteratureHit | null>;
   /**
+   * DOI → abstract, layered Crossref → OpenAlex → Europe PMC → Semantic
+   * Scholar (plan/1.0.28). Optional so existing test doubles implementing only
+   * search/lookupDoi stay valid; callers must guard for absence.
+   *
+   * Contract: best-effort enrichment, never a network rejection — a malformed
+   * DOI answers null without a request, a failing source is skipped and the next
+   * one is tried, and null means "no source had an abstract" (not "lookup
+   * broken"). The returned text is plain (JATS/HTML tags stripped, entities
+   * decoded, whitespace collapsed) and non-empty.
+   */
+  lookupWorkAbstract?(doi: string): Promise<LiteratureWorkAbstract | null>;
+  /**
+   * DOI → open-access full text (plan/1.0.29), layered Unpaywall → OpenAlex →
+   * Semantic Scholar → Europe PMC (OA fullTextXML) → arXiv (PDF). Optional so
+   * existing test doubles implementing only search/lookupDoi stay valid; callers
+   * must guard for absence.
+   *
+   * Contract: best-effort enrichment, never a network rejection — a malformed DOI
+   * answers null without a request, a failing source is skipped and the next one
+   * is tried, and null means "no open-access full text was obtained" (not "lookup
+   * broken"). Unpaywall is skipped entirely when no polite-pool contact email is
+   * configured (its API requires one). Downloads must be https, are capped at
+   * 20MB and 12s per source with a 40s whole-lookup budget (APISIX's academic
+   * route read timeout is ~60s), and only direct PDF/XML resources are read
+   * (never a publisher HTML landing page). The returned text is plain, cleaned
+   * and capped at ~200k chars.
+   */
+  lookupWorkFullText?(doi: string): Promise<LiteratureWorkFullText | null>;
+  /**
    * OpenAlex citation graph (cited-by / references / related) of one DOI.
    * Optional so existing test doubles implementing only search/lookupDoi stay
    * valid; callers must guard for absence. A blank/invalid DOI rejects.
@@ -201,6 +276,14 @@ export interface LiteratureClientDeps {
   timeoutMs?: number;
   /** clock injection for TTL tests; defaults to Date.now */
   now?: () => number;
+  /** overrides the 12s per-source open-access full-text download deadline (tests only) */
+  fullTextTimeoutMs?: number;
+  /** overrides the 40s whole-lookup full-text budget (tests only) */
+  fullTextTotalBudgetMs?: number;
+  /** overrides the 20MB open-access full-text download cap (tests only) */
+  fullTextMaxBytes?: number;
+  /** PDF text extraction seam for tests; default = doc-parser parseDocument("paper.pdf") */
+  parsePdf?: (buffer: Buffer) => Promise<string>;
 }
 
 /**
@@ -226,7 +309,34 @@ export function createLiteratureClientWithEndpoints(
     typeof deps.timeoutMs === "number" && Number.isFinite(deps.timeoutMs) && deps.timeoutMs > 0
       ? deps.timeoutMs
       : configured;
-  const inner = new HttpLiteratureClient(deps.fetchImpl ?? fetch, timeoutMs, endpoints);
+  // Same "invalid test knob is ignored" rule for the full-text budgets, so a bad
+  // injection can never disable the deadline or the 20MB guard.
+  const fullTextTimeoutMs =
+    typeof deps.fullTextTimeoutMs === "number" &&
+    Number.isFinite(deps.fullTextTimeoutMs) &&
+    deps.fullTextTimeoutMs > 0
+      ? deps.fullTextTimeoutMs
+      : FULL_TEXT_TIMEOUT_MS;
+  const fullTextTotalBudgetMs =
+    typeof deps.fullTextTotalBudgetMs === "number" &&
+    Number.isFinite(deps.fullTextTotalBudgetMs) &&
+    deps.fullTextTotalBudgetMs > 0
+      ? deps.fullTextTotalBudgetMs
+      : FULL_TEXT_TOTAL_BUDGET_MS;
+  const fullTextMaxBytes =
+    typeof deps.fullTextMaxBytes === "number" &&
+    Number.isFinite(deps.fullTextMaxBytes) &&
+    deps.fullTextMaxBytes > 0
+      ? Math.trunc(deps.fullTextMaxBytes)
+      : FULL_TEXT_MAX_BYTES;
+  const parsePdf =
+    deps.parsePdf ?? (async (buffer: Buffer) => (await parseDocument("paper.pdf", buffer)).text);
+  const inner = new HttpLiteratureClient(deps.fetchImpl ?? fetch, timeoutMs, endpoints, {
+    fullTextTimeoutMs,
+    fullTextTotalBudgetMs,
+    fullTextMaxBytes,
+    parsePdf,
+  });
   return new CachingLiteratureClient(inner, deps.now ?? Date.now);
 }
 
@@ -248,6 +358,25 @@ const MAX_RESULTS = 25;
 const FALLBACK_RESULTS = 10;
 /** Project homepage embedded in the polite-pool User-Agent. */
 const SITE_URL = "https://mindbase.app";
+/**
+ * Per-source open-access full-text deadline (plan/1.0.29). Kept at 12s (well
+ * inside the 10-15s target) so no single source can consume the whole budget.
+ */
+const FULL_TEXT_TIMEOUT_MS = 12_000;
+/**
+ * Whole-lookup deadline across every layered source (plan/1.0.29). APISIX's
+ * academic route read timeout is ~60s, so the full-text lookup must answer within
+ * this budget even if several sources hang; sources not reached are skipped.
+ */
+const FULL_TEXT_TOTAL_BUDGET_MS = 40_000;
+/** Open-access full-text download cap per source (plan/1.0.29: 20MB). */
+const FULL_TEXT_MAX_BYTES = 20 * 1024 * 1024;
+/** Unpaywall REST base — its API requires the polite-pool contact email. */
+const UNPAYWALL_BASE_URL = "https://api.unpaywall.org";
+/** arXiv PDF host (the Atom API host is configurable; downloads live on arxiv.org). */
+const ARXIV_PDF_BASE_URL = "https://arxiv.org/pdf/";
+/** Sentinel of the whole-lookup budget race; the caller answers null immediately. */
+const FULL_TEXT_BUDGET_EXCEEDED = Symbol("full-text-budget-exceeded");
 /** Crossref fields requested by `select` (order matters only for URL assertions). */
 const CROSSREF_SELECT = "DOI,title,author,issued,container-title,URL,abstract,is-referenced-by-count";
 
@@ -317,6 +446,29 @@ function stripMarkup(raw: string): string {
   return cleanInlineText(raw.replace(/<[^>]*>/g, " "));
 }
 
+/**
+ * OpenAlex stores abstracts as an inverted index (word -> positions) to save
+ * space; rebuilding the text means sorting every (position, word) pair and
+ * joining in order. Malformed entries (non-numeric positions, non-array value)
+ * are dropped rather than throwing, and the result goes through stripMarkup so
+ * the caller sees the same cleaned text shape as every other source.
+ */
+function abstractFromInvertedIndex(value: unknown): string {
+  const index = asObject(value);
+  if (!index) return "";
+  const positioned: Array<{ position: number; word: string }> = [];
+  for (const [word, rawPositions] of Object.entries(index)) {
+    if (!word) continue;
+    for (const rawPosition of asArray(rawPositions)) {
+      const position = asNumber(rawPosition);
+      if (position !== undefined) positioned.push({ position, word });
+    }
+  }
+  if (positioned.length === 0) return "";
+  positioned.sort((left, right) => left.position - right.position);
+  return stripMarkup(positioned.map((entry) => entry.word).join(" "));
+}
+
 /** Normalizes any thrown value into error text (non-Error values are stringified); never throws itself. */
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -346,6 +498,90 @@ function resolveLimit(limit: number | undefined, maxResults: number | undefined)
   const configured = asNumber(maxResults) ?? FALLBACK_RESULTS;
   const requested = asNumber(limit) ?? configured;
   return Math.min(MAX_RESULTS, Math.max(MIN_RESULTS, Math.trunc(requested)));
+}
+
+/** True when the value is an absolute https URL (full text is only fetched over TLS). */
+function isHttpsUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!/^https:\/\//i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" && parsed.hostname !== "";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when a URL points straight at a PDF resource. Used for landing-page-style
+ * OA links (Unpaywall `url`, OpenAlex `open_access.oa_url`): those are only
+ * fetched when they look like a PDF, so a publisher HTML page is never scraped.
+ */
+function looksLikePdfUrl(value: string): boolean {
+  if (!isHttpsUrl(value)) return false;
+  try {
+    const parsed = new URL(value.trim());
+    const path = parsed.pathname.toLowerCase();
+    return (
+      path.endsWith(".pdf") ||
+      /\/pdf(\/|$)/.test(path) ||
+      /(?:^|&)(?:format|type|download)=pdf(?:&|$)/.test(parsed.search.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** arXiv Atom `<id>` ("http://arxiv.org/abs/2401.12345v2") → PDF path segment ("2401.12345v2"). */
+function arxivIdFromAbsUrl(value: string): string {
+  const match = /arxiv\.org\/abs\/(.+)$/i.exec(value.trim());
+  return match?.[1]?.replace(/[?#].*$/, "") ?? "";
+}
+
+/** Title comparison key for arXiv position (case/punctuation/whitespace insensitive). */
+function normalizeArxivTitle(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFKC")
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ")
+    .trim();
+}
+
+/** Normalizes extracted full text: line endings, blank runs and spaces around line breaks. */
+function cleanFullText(raw: string): string {
+  return raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u0000/g, "")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Caps extracted text at the library persistence limit (~200k chars). */
+function clipFullText(text: string): string {
+  return text.length <= MAX_ACADEMIC_LITERATURE_FULL_TEXT_CHARS
+    ? text
+    : text.slice(0, MAX_ACADEMIC_LITERATURE_FULL_TEXT_CHARS);
+}
+
+/**
+ * Europe PMC fullTextXML → plain text. Element boundaries become newlines before
+ * tags are stripped so headings/paragraphs stay separated; then the shared entity
+ * decoding + whitespace cleanup runs.
+ */
+function xmlFullTextToPlainText(xml: string): string {
+  const withBreaks = xml
+    .replace(/<\?xml[\s\S]*?\?>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(
+      /<\/(p|title|sec|abstract|fig|caption|table-wrap|list-item|article-title|journal-title|label|aff)>/gi,
+      "\n",
+    )
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]*>/g, " ");
+  return cleanFullText(decodeEntities(withBreaks));
 }
 
 // ---------------------------------------------------------------------------
@@ -668,6 +904,22 @@ export function dedupeLiteratureHits(hits: readonly LiteratureHit[], limit: numb
 // HTTP implementation
 // ---------------------------------------------------------------------------
 
+/** One downloaded full-text candidate: cleaned plain text plus its https source URL. */
+interface FullTextCandidate {
+  url: string;
+  text: string;
+}
+
+/** Resolved full-text budgets + the PDF extraction seam handed to the HTTP client. */
+interface HttpFullTextOptions {
+  /** per-source download deadline (ms) */
+  fullTextTimeoutMs: number;
+  /** whole-lookup deadline across all sources (ms) */
+  fullTextTotalBudgetMs: number;
+  fullTextMaxBytes: number;
+  parsePdf: (buffer: Buffer) => Promise<string>;
+}
+
 /**
  * Live implementation of the port, on top of `fetch` + `AbortController`.
  *
@@ -675,11 +927,32 @@ export function dedupeLiteratureHits(hits: readonly LiteratureHit[], limit: numb
  * settings, so one instance can be shared by every tool invocation. Nothing is
  * read from config here: `infra/literature.ts` resolves the endpoints once.
  */
+/** Extract the citation_pdf_url meta tag from an HTML landing page (absolute https URL only). */
+function extractCitationPdfUrl(html: string, baseUrl: string): string | null {
+  const lower = html.toLowerCase();
+  const index = lower.indexOf("citation_pdf_url");
+  if (index < 0) return null;
+  const start = lower.lastIndexOf("<meta", index);
+  const end = lower.indexOf(">", index);
+  if (start < 0 || end < 0) return null;
+  const tag = html.slice(start, end + 1);
+  const match = /content=["']([^"']+)["']/i.exec(tag);
+  if (!match) return null;
+  try {
+    const resolved = new URL(match[1], baseUrl);
+    return resolved.protocol === "https:" ? resolved.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 class HttpLiteratureClient implements LiteratureClient {
   constructor(
     private readonly fetchImpl: typeof fetch,
     private readonly timeoutMs: number,
     private readonly endpoints: LiteratureEndpoints,
+    /** Open-access full-text budgets + PDF extraction seam (plan/1.0.29). */
+    private readonly fullText: HttpFullTextOptions,
   ) {}
 
   /**
@@ -747,6 +1020,428 @@ class HttpLiteratureClient implements LiteratureClient {
     const message = asObject(asObject(this.parseJson(res.text))?.message);
     if (!message) throw new Error(`[LITERATURE] Crossref DOI 响应缺少 message：${doi}`);
     return mapCrossrefItem(message);
+  }
+
+  // ---------- abstract enrichment (plan/1.0.28) ----------
+
+  /**
+   * Layered DOI -> abstract lookup used by the literature-summary auto-complete
+   * path (Crossref first = metadata of record, then the broader indexes).
+   *
+   * A source that has no abstract OR fails is skipped, and the whole lookup
+   * answers null instead of rejecting: enrichment is best-effort and a network
+   * outage must never turn into a failed summary. Malformed/blank DOI → null
+   * without any request.
+   */
+  async lookupWorkAbstract(doi: string): Promise<LiteratureWorkAbstract | null> {
+    const normalized = normalizeDoi(doi);
+    if (!normalized) return null;
+    const attempts: ReadonlyArray<readonly [LiteratureAbstractSource, () => Promise<string>]> = [
+      ["crossref", () => this.crossrefAbstract(normalized)],
+      ["openalex", () => this.openAlexAbstract(normalized)],
+      ["europepmc", () => this.europePmcAbstract(normalized)],
+      ["semantic_scholar", () => this.semanticScholarAbstract(normalized)],
+    ];
+    for (const [source, attempt] of attempts) {
+      try {
+        const abstract = (await attempt()).trim();
+        if (abstract !== "") {
+          log.info("[LITERATURE] abstract source=" + source + " doi=" + normalized + " chars=" + abstract.length);
+          return { abstract, source };
+        }
+      } catch (err) {
+        log.warn(
+          "[LITERATURE] abstract source=" + source + " failed doi=" + normalized + ": " + errorMessage(err),
+        );
+      }
+    }
+    log.info("[LITERATURE] abstract source=none doi=" + normalized);
+    return null;
+  }
+
+  /** Crossref work record -> abstract (mapCrossrefItem already strips JATS). */
+  private async crossrefAbstract(doi: string): Promise<string> {
+    const hit = await this.lookupDoi(doi);
+    return hit?.abstract ?? "";
+  }
+
+  /** OpenAlex `/works/doi:{doi}` -> rebuilt abstract_inverted_index. */
+  private async openAlexAbstract(doi: string): Promise<string> {
+    const base = trimBaseUrl(this.endpoints.openalexBaseUrl);
+    // Keep the DOI slash literal: OpenAlex routes by path and does not uniformly
+    // decode an escaped %2F (same rule as citationGraph).
+    const doiPath = encodeURIComponent(doi).replace(/%2F/gi, "/");
+    const url = base + "/works/doi:" + doiPath + "?" + this.openAlexParams("");
+    const body = await this.fetchJson(url, "OpenAlex");
+    return abstractFromInvertedIndex(asObject(body)?.abstract_inverted_index);
+  }
+
+  /** Europe PMC search by DOI (resultType=core carries abstractText). */
+  private async europePmcAbstract(doi: string): Promise<string> {
+    const base = trimBaseUrl(this.endpoints.europePmcBaseUrl);
+    const mailto = this.endpoints.mailto.trim();
+    const params = [
+      "query=" + encodeURIComponent('DOI:"' + doi + '"'),
+      "format=json",
+      "pageSize=1",
+      "resultType=core",
+    ];
+    if (mailto) params.push("email=" + encodeURIComponent(mailto));
+    const body = await this.fetchJson(base + "/search?" + params.join("&"), "Europe PMC");
+    for (const item of asArray(asObject(asObject(body)?.resultList)?.result)) {
+      const record = asObject(item);
+      if (!record) continue;
+      // A fuzzy search result with a different DOI is not our paper.
+      const recordDoi = normalizeDoi(asString(record.doi));
+      if (recordDoi !== "" && recordDoi !== doi) continue;
+      const abstract = stripMarkup(asString(record.abstractText));
+      if (abstract !== "") return abstract;
+    }
+    return "";
+  }
+
+  /** Semantic Scholar Graph API paper by DOI (`fields=abstract,externalIds`). */
+  private async semanticScholarAbstract(doi: string): Promise<string> {
+    const base = trimBaseUrl(this.endpoints.semanticScholarBaseUrl);
+    const doiPath = encodeURIComponent(doi).replace(/%2F/gi, "/");
+    const url = base + "/graph/v1/paper/DOI:" + doiPath + "?fields=abstract,externalIds";
+    const apiKey = this.endpoints.semanticScholarApiKey.trim();
+    const body = await this.fetchJson(url, "Semantic Scholar", apiKey ? { "x-api-key": apiKey } : undefined);
+    const record = asObject(body);
+    // Reject a mismatched paper (the DOI-addressed route should never do this,
+    // but an upstream redirect/proxy must not silently attach a wrong abstract).
+    const recordDoi = normalizeDoi(asString(asObject(record?.externalIds)?.DOI));
+    if (recordDoi !== "" && recordDoi !== doi) return "";
+    return stripMarkup(asString(record?.abstract));
+  }
+
+  // ---------- open-access full text (plan/1.0.29) ----------
+
+  /**
+   * Layered DOI -> open-access full text: Unpaywall -> OpenAlex -> Semantic
+   * Scholar -> Europe PMC (OA fullTextXML) -> arXiv (preprint PDF).
+   *
+   * Best-effort like lookupWorkAbstract: a malformed DOI answers null without a
+   * request, a source with no OA copy OR a failing source is skipped and the next
+   * one is tried, and null (never a throw) means "no OA full text was obtained".
+   * A source is only used when its resource is https and is a direct PDF/XML —
+   * publisher HTML landing pages are never scraped. Each download is bounded by
+   * FULL_TEXT_TIMEOUT_MS / FULL_TEXT_MAX_BYTES and the whole lookup by
+   * FULL_TEXT_TOTAL_BUDGET_MS: when the budget expires the lookup answers null
+   * immediately instead of letting later sources run past the gateway timeout.
+   */
+  async lookupWorkFullText(doi: string): Promise<LiteratureWorkFullText | null> {
+    const normalized = normalizeDoi(doi);
+    if (!normalized) return null;
+    const attempts: ReadonlyArray<
+      readonly [LiteratureFullTextSource, () => Promise<FullTextCandidate | null>]
+    > = [
+      ["unpaywall", () => this.unpaywallFullText(normalized)],
+      ["openalex", () => this.openAlexFullText(normalized)],
+      ["plos", () => this.plosFullText(normalized)],
+      ["semantic_scholar", () => this.semanticScholarFullText(normalized)],
+      ["europepmc", () => this.europePmcFullText(normalized)],
+      ["arxiv", () => this.arxivFullText(normalized)],
+    ];
+    const deadline = Date.now() + this.fullText.fullTextTotalBudgetMs;
+    for (const [source, attempt] of attempts) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        log.warn("[LITERATURE] full-text total budget exceeded doi=" + normalized);
+        return null;
+      }
+      try {
+        // Never let one source run past the remaining whole-lookup budget: the
+        // per-source download deadline is bounded by the same remaining window.
+        const outcome = await this.withFullTextBudget(attempt(), remaining);
+        if (outcome === FULL_TEXT_BUDGET_EXCEEDED) {
+          log.warn("[LITERATURE] full-text total budget exceeded doi=" + normalized);
+          return null;
+        }
+        const candidate = outcome;
+        const text = candidate?.text.trim() ?? "";
+        if (!candidate || text === "") continue;
+        const clipped = clipFullText(text);
+        log.info(
+          "[LITERATURE] full-text source=" + source + " doi=" + normalized + " chars=" + clipped.length,
+        );
+        return { text: clipped, source, url: candidate.url };
+      } catch (err) {
+        // Best-effort layering: one broken source must never abort the lookup.
+        log.warn(
+          "[LITERATURE] full-text source=" +
+            source +
+            " failed doi=" +
+            normalized +
+            ": " +
+            errorMessage(err),
+        );
+      }
+    }
+    log.info("[LITERATURE] full-text source=none doi=" + normalized);
+    return null;
+  }
+
+  /**
+   * Races one source attempt against the remaining whole-lookup budget. The
+   * losing attempt is pre-caught so a late rejection can never surface as an
+   * unhandled rejection; the timer is always cleared.
+   */
+  private async withFullTextBudget<T>(
+    work: Promise<T>,
+    remainingMs: number,
+  ): Promise<T | typeof FULL_TEXT_BUDGET_EXCEEDED> {
+    if (remainingMs <= 0) return FULL_TEXT_BUDGET_EXCEEDED;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const budget = new Promise<typeof FULL_TEXT_BUDGET_EXCEEDED>((resolve) => {
+      timer = setTimeout(() => resolve(FULL_TEXT_BUDGET_EXCEEDED), remainingMs);
+    });
+    work.catch(() => undefined);
+    try {
+      return await Promise.race([work, budget]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Unpaywall: needs the polite-pool contact email. Without one the source is
+   * skipped BEFORE any request (the API requires the email parameter).
+   */
+  private async unpaywallFullText(doi: string): Promise<FullTextCandidate | null> {
+    const email = this.endpoints.mailto.trim();
+    if (!email) return null;
+    const url =
+      UNPAYWALL_BASE_URL + "/v2/" + encodeURIComponent(doi) + "?email=" + encodeURIComponent(email);
+    const body = await this.fetchJson(url, "Unpaywall");
+    const best = asObject(asObject(body)?.best_oa_location);
+    const declaredPdf = asString(best?.url_for_pdf).trim();
+    if (isHttpsUrl(declaredPdf)) return this.downloadPdfFullText(declaredPdf, "Unpaywall");
+    // best_oa_location.url is a landing page by default: only use it when it is
+    // itself a PDF, otherwise scan the remaining OA locations for a PDF copy.
+    const landing = asString(best?.url).trim();
+    if (looksLikePdfUrl(landing)) return this.downloadPdfFullText(landing, "Unpaywall");
+    for (const item of asArray(asObject(body)?.oa_locations)) {
+      const pdfUrl = asString(asObject(item)?.url_for_pdf).trim();
+      if (isHttpsUrl(pdfUrl)) return this.downloadPdfFullText(pdfUrl, "Unpaywall");
+    }
+    return null;
+  }
+
+  /** OpenAlex best_oa_location.pdf_url, then open_access.oa_url when it is a direct PDF. */
+  private async openAlexFullText(doi: string): Promise<FullTextCandidate | null> {
+    const base = trimBaseUrl(this.endpoints.openalexBaseUrl);
+    // DOI slash stays literal: OpenAlex routes /works/doi:{doi} by path.
+    const doiPath = encodeURIComponent(doi).replace(/%2F/gi, "/");
+    const url =
+      base + "/works/doi:" + doiPath + "?" + this.openAlexParams("select=id,doi,best_oa_location,open_access");
+    const body = await this.fetchJson(url, "OpenAlex");
+    const pdfUrl = asString(asObject(asObject(body)?.best_oa_location)?.pdf_url).trim();
+    if (isHttpsUrl(pdfUrl)) return this.downloadPdfFullText(pdfUrl, "OpenAlex");
+    const oaUrl = asString(asObject(asObject(body)?.open_access)?.oa_url).trim();
+    if (looksLikePdfUrl(oaUrl)) return this.downloadPdfFullText(oaUrl, "OpenAlex");
+    return null;
+  }
+
+  /**
+   * PLOS open access: its article file endpoint always serves the printable PDF.
+   * Other 10.1371 journals use per-journal paths, so a 404 simply falls through
+   * to the remaining sources (the attempts loop catches each source error).
+   */
+  private async plosFullText(doi: string): Promise<FullTextCandidate | null> {
+    if (!doi.toLowerCase().startsWith("10.1371/")) return null;
+    const url =
+      "https://journals.plos.org/plosone/article/file?id=" + encodeURIComponent(doi) + "&type=printable";
+    return this.downloadPdfFullText(url, "PLOS");
+  }
+
+  /** Semantic Scholar openAccessPdf.url (paper record verified against the DOI). */
+  private async semanticScholarFullText(doi: string): Promise<FullTextCandidate | null> {
+    const base = trimBaseUrl(this.endpoints.semanticScholarBaseUrl);
+    const doiPath = encodeURIComponent(doi).replace(/%2F/gi, "/");
+    const url = base + "/graph/v1/paper/DOI:" + doiPath + "?fields=externalIds,openAccessPdf";
+    const apiKey = this.endpoints.semanticScholarApiKey.trim();
+    const body = await this.fetchJson(url, "Semantic Scholar", apiKey ? { "x-api-key": apiKey } : undefined);
+    const record = asObject(body);
+    // A mismatched DOI means a proxy/redirect answered for another paper.
+    const recordDoi = normalizeDoi(asString(asObject(record?.externalIds)?.DOI));
+    if (recordDoi !== "" && recordDoi !== doi) return null;
+    const pdfUrl = asString(asObject(record?.openAccessPdf)?.url).trim();
+    if (!isHttpsUrl(pdfUrl)) return null;
+    return this.downloadPdfFullText(pdfUrl, "Semantic Scholar");
+  }
+
+  /**
+   * Europe PMC OA full text: resolve the PMCID by DOI, then read the JATS
+   * fullTextXML endpoint and flatten it to plain text.
+   */
+  private async europePmcFullText(doi: string): Promise<FullTextCandidate | null> {
+    const base = trimBaseUrl(this.endpoints.europePmcBaseUrl);
+    const mailto = this.endpoints.mailto.trim();
+    const params = [
+      "query=" + encodeURIComponent('DOI:"' + doi + '"'),
+      "format=json",
+      "pageSize=1",
+      "resultType=core",
+    ];
+    if (mailto) params.push("email=" + encodeURIComponent(mailto));
+    const body = await this.fetchJson(base + "/search?" + params.join("&"), "Europe PMC");
+    let pmcid = "";
+    for (const item of asArray(asObject(asObject(body)?.resultList)?.result)) {
+      const record = asObject(item);
+      if (!record) continue;
+      // A fuzzy search result with a different DOI is not our paper.
+      const recordDoi = normalizeDoi(asString(record.doi));
+      if (recordDoi !== "" && recordDoi !== doi) continue;
+      const candidate = asString(record.pmcid).trim().toUpperCase();
+      if (/^PMC\d+$/.test(candidate)) {
+        pmcid = candidate;
+        break;
+      }
+    }
+    if (!pmcid) return null;
+    const xmlUrl = base + "/" + pmcid + "/fullTextXML";
+    if (!isHttpsUrl(xmlUrl)) return null;
+    const bytes = await this.downloadFullTextBytes(xmlUrl, "Europe PMC");
+    const text = xmlFullTextToPlainText(bytes.toString("utf8"));
+    if (text.trim() === "") return null;
+    return { url: xmlUrl, text };
+  }
+
+  /**
+   * arXiv preprint full text: locate the paper by DOI (when its metadata carries
+   * one) or by the Crossref metadata title, then download the PDF.
+   */
+  private async arxivFullText(doi: string): Promise<FullTextCandidate | null> {
+    const base = trimBaseUrl(this.endpoints.arxivBaseUrl);
+    // (1) Some arXiv records expose the published DOI in their metadata.
+    let entries = await this.fetchArxivEntries(base, 'all:"' + doi + '"');
+    let hit = entries.find((entry) => normalizeDoi(entry.doi) === doi) ?? null;
+    if (!hit) {
+      // (2) Otherwise locate the preprint by the metadata-of-record title.
+      const crossref = await this.lookupDoi(doi);
+      const title = crossref?.title?.trim() ?? "";
+      if (!title) return null;
+      const query = title.replace(/"/g, " ").replace(/\s+/g, " ").trim();
+      if (!query) return null;
+      entries = await this.fetchArxivEntries(base, 'ti:"' + query + '"');
+      const wanted = normalizeArxivTitle(title);
+      hit = entries.find((entry) => normalizeArxivTitle(entry.title) === wanted) ?? null;
+    }
+    const arxivId = arxivIdFromAbsUrl(hit?.url ?? "");
+    if (!arxivId) return null;
+    const pdfUrl = ARXIV_PDF_BASE_URL + arxivId;
+    if (!isHttpsUrl(pdfUrl)) return null;
+    return this.downloadPdfFullText(pdfUrl, "arXiv");
+  }
+
+  /** One arXiv Atom query used by the full-text locator (max 5 entries). */
+  private async fetchArxivEntries(base: string, searchQuery: string): Promise<LiteratureHit[]> {
+    const url =
+      base + "/api/query?search_query=" + encodeURIComponent(searchQuery) + "&start=0&max_results=5";
+    const res = await this.requestText(url, "application/atom+xml", "arXiv");
+    if (!res.ok) throw new Error("[LITERATURE] arXiv 全文定位失败（HTTP " + res.status + "）：" + url);
+    return parseArxivFeed(res.text);
+  }
+
+  /** Download + parse one PDF candidate; the source URL is used verbatim in the result. */
+  private async downloadPdfFullText(url: string, label: string): Promise<FullTextCandidate> {
+    let bytes = await this.downloadFullTextBytes(url, label);
+    // Some open-access APIs return a DOI/publisher landing page instead of a PDF.
+    // Resolve the standard citation_pdf_url meta tag once before rejecting HTML.
+    if (bytes.subarray(0, 5).toString("latin1") !== "%PDF-") {
+      const resolved = extractCitationPdfUrl(bytes.toString("utf8"), url);
+      if (resolved && resolved !== url) {
+        bytes = await this.downloadFullTextBytes(resolved, label);
+        url = resolved;
+      }
+    }
+    return { url, text: await this.pdfToFullText(bytes, url, label) };
+  }
+
+  /** Validates the PDF magic bytes, then extracts text through the doc-parser seam. */
+  private async pdfToFullText(bytes: Buffer, url: string, label: string): Promise<string> {
+    if (bytes.subarray(0, 5).toString("latin1") !== "%PDF-") {
+      throw new Error("[LITERATURE] " + label + " 返回的全文不是 PDF（可能为 HTML 落地页）：" + url);
+    }
+    // pdf-parse v2 appends "-- N of M --" page markers; they are not paper content.
+    return cleanFullText(await this.fullText.parsePdf(bytes))
+      .replace(/^-- \d+ of \d+ --$/gm, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  /**
+   * GET an open-access full-text resource with the plan/1.0.29 budgets: https
+   * only, a 12s per-source deadline (further capped by the remaining whole-lookup
+   * budget) and a 20MB body cap. The cap is checked from Content-Length first and
+   * then while streaming, so a missing/lying header can never let a huge response
+   * consume memory.
+   */
+  private async downloadFullTextBytes(url: string, label: string): Promise<Buffer> {
+    if (!isHttpsUrl(url)) throw new Error("[LITERATURE] " + label + " 全文地址不是 https：" + url);
+    const controller = new AbortController();
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        reject(new Error("timeout"));
+      }, this.fullText.fullTextTimeoutMs);
+    });
+    const maxBytes = this.fullText.fullTextMaxBytes;
+    const tooLarge = new Error("全文超过大小上限（" + maxBytes + " 字节）");
+    const work = (async () => {
+      const response = await this.fetchImpl(url, {
+        method: "GET",
+        headers: {
+          "User-Agent": buildUserAgent(this.endpoints.mailto),
+          Accept: "application/pdf, application/xml, text/xml;q=0.9, */*;q=0.1",
+        },
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const declared = Number(response.headers.get("content-length") ?? "");
+      if (Number.isFinite(declared) && declared > maxBytes) throw tooLarge;
+      if (!response.body) {
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (bytes.byteLength > maxBytes) throw tooLarge;
+        return bytes;
+      }
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw tooLarge;
+        }
+        chunks.push(value);
+      }
+      return Buffer.concat(chunks);
+    })();
+    // The loser of the race must never surface as an unhandled rejection.
+    work.catch(() => undefined);
+    try {
+      return await Promise.race([work, deadline]);
+    } catch (err) {
+      if (timedOut) {
+        throw new Error(
+          "[LITERATURE] " + label + " 全文下载超时（" + this.fullText.fullTextTimeoutMs + "ms）：" + url,
+        );
+      }
+      if (err instanceof Error && (err.message.startsWith("[LITERATURE]") || err.message.startsWith("全文"))) {
+        throw err;
+      }
+      throw new Error("[LITERATURE] " + label + " 全文下载失败：" + errorMessage(err) + "（" + url + "）");
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   // ---------- per-source search ----------
@@ -1144,6 +1839,10 @@ const SEARCH_CACHE_MAX_ENTRIES = 100;
 const DOI_CACHE_TTL_MS = 60 * 60 * 1000;
 /** Hard cap on cached DOI keys (oldest insertion is evicted first). */
 const DOI_CACHE_MAX_ENTRIES = 200;
+/** Abstract-enrichment window: an abstract is as stable as the DOI record itself. */
+const ABSTRACT_CACHE_TTL_MS = 60 * 60 * 1000;
+/** Hard cap on cached abstract keys (oldest insertion is evicted first). */
+const ABSTRACT_CACHE_MAX_ENTRIES = 200;
 /** Citation-graph window: citation edges change slowly, so 30 minutes is plenty. */
 const GRAPH_CACHE_TTL_MS = 30 * 60 * 1000;
 /** Hard cap on cached citation-graph keys (oldest insertion is evicted first). */
@@ -1229,6 +1928,10 @@ function graphKey(doi: string, options: LiteratureCitationGraphOptions): string 
  *   concern of the HTTP layer.
  * - lookupDoi: key = normalizeDoi(doi), so "https://doi.org/10.1/ABC" and
  *   "10.1/abc" share one entry and one request.
+ * - lookupWorkAbstract: key = normalizeDoi(doi). A null ("no source carried an
+ *   abstract") is cached too — it is the same authoritative negative answer as an
+ *   unknown DOI, and caching it keeps a summary batch from re-probing every
+ *   source for the same DOI.
  * - Only fulfilled calls are memoized: a rejection propagates untouched and
  *   leaves no negative entry, so a transient outage can recover on retry. Empty
  *   arrays and the "unknown DOI" null ARE cached - both are authoritative
@@ -1238,6 +1941,7 @@ function graphKey(doi: string, options: LiteratureCitationGraphOptions): string 
 class CachingLiteratureClient implements LiteratureClient {
   private readonly searchCache: TtlCache<LiteratureHit[]>;
   private readonly doiCache: TtlCache<LiteratureHit | null>;
+  private readonly abstractCache: TtlCache<LiteratureWorkAbstract | null>;
   private readonly graphCache: TtlCache<LiteratureCitationGraph>;
 
   constructor(
@@ -1246,6 +1950,11 @@ class CachingLiteratureClient implements LiteratureClient {
   ) {
     this.searchCache = new TtlCache<LiteratureHit[]>(SEARCH_CACHE_TTL_MS, SEARCH_CACHE_MAX_ENTRIES, now);
     this.doiCache = new TtlCache<LiteratureHit | null>(DOI_CACHE_TTL_MS, DOI_CACHE_MAX_ENTRIES, now);
+    this.abstractCache = new TtlCache<LiteratureWorkAbstract | null>(
+      ABSTRACT_CACHE_TTL_MS,
+      ABSTRACT_CACHE_MAX_ENTRIES,
+      now,
+    );
     this.graphCache = new TtlCache<LiteratureCitationGraph>(
       GRAPH_CACHE_TTL_MS,
       GRAPH_CACHE_MAX_ENTRIES,
@@ -1274,6 +1983,19 @@ class CachingLiteratureClient implements LiteratureClient {
     return hit === null ? null : cloneHit(hit);
   }
 
+  async lookupWorkAbstract(doi: string): Promise<LiteratureWorkAbstract | null> {
+    const key = normalizeDoi(doi);
+    if (!key) return null;
+    const lookup = this.inner.lookupWorkAbstract;
+    if (!lookup) return null;
+    const cached = this.abstractCache.get(key);
+    if (cached) return cached.value === null ? null : { ...cached.value };
+
+    const found = await lookup.call(this.inner, doi);
+    this.abstractCache.set(key, found === null ? null : { ...found });
+    return found === null ? null : { ...found };
+  }
+
   async citationGraph(
     doi: string,
     options: LiteratureCitationGraphOptions = {},
@@ -1287,6 +2009,15 @@ class CachingLiteratureClient implements LiteratureClient {
     const graph = await inner.call(this.inner, doi, options);
     this.graphCache.set(key, cloneGraph(graph));
     return cloneGraph(graph);
+  }
+
+  async lookupWorkFullText(doi: string): Promise<LiteratureWorkFullText | null> {
+    const inner = this.inner.lookupWorkFullText;
+    if (!inner) return null;
+    // Deliberately NOT memoized: one full text can be ~200k chars (heavy to keep
+    // in a bounded cache), and the library row itself is the cache once a fetch is
+    // written back; only entries without a stored fullText ever reach this call.
+    return inner.call(this.inner, doi);
   }
 
   /** Cache identity of one search: mode/source + normalized query + requested limit. */

@@ -59,21 +59,31 @@ export async function parseDocument(
   }
 }
 
-/** pdf-parse has no types and its ESM entry runs debug code; load the lib entry via createRequire. */
+/**
+ * pdf-parse v2 (the version pinned in package.json) only exports its real entry
+ * point ("." / "./node" / "./worker"), so the v1 deep import ("pdf-parse/lib/
+ * pdf-parse.js") no longer resolves. Load the public ESM entry lazily — it pulls
+ * pdfjs in, which is heavy at boot and only needed when a PDF actually arrives —
+ * and read the concatenated page text from PDFParse#getText().
+ */
 async function parsePdf(buffer: Buffer): Promise<string> {
-  const { createRequire } = await import("node:module");
-  const require = createRequire(import.meta.url);
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const pdfParse = require("pdf-parse/lib/pdf-parse.js") as (
-    buf: Buffer,
-  ) => Promise<{ text: string }>;
-  const res = await pdfParse(buffer);
-  // pdf-parse joins pages with form feeds — page breaks are useful chunk boundaries
-  const text = res.text.replace(/\f/g, "\n\n").trim();
-  if (!text) {
-    throw new UnsupportedDocumentError("PDF", "未提取到文本层（可能是扫描件/图片型 PDF，暂不支持）");
+  const { PDFParse } = await import("pdf-parse");
+  // Copy the bytes into a plain Uint8Array: pdfjs may transfer/detach typed
+  // arrays, and the caller's Buffer must stay usable after parsing.
+  const parser = new PDFParse({ data: new Uint8Array(buffer) });
+  try {
+    const res = await parser.getText();
+    // Keep the historical page-break normalization (form feed -> blank line) and
+    // trim the trailing padding pdfjs appends.
+    const text = res.text.replace(/\f/g, "\n\n").trim();
+    if (!text) {
+      throw new UnsupportedDocumentError("PDF", "未提取到文本层（可能是扫描件/图片型 PDF，暂不支持）");
+    }
+    return text;
+  } finally {
+    // Free pdfjs resources even when extraction/validation throws.
+    await parser.destroy().catch(() => undefined);
   }
-  return text;
 }
 
 /**

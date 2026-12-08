@@ -33,9 +33,11 @@ type MilvusStore struct {
 }
 
 func NewMilvusStore(ctx context.Context, cfg config.MilvusConfig, dim int) (*MilvusStore, error) {
+	address := strings.TrimPrefix(strings.TrimPrefix(cfg.URI, "http://"), "https://")
 	cli, err := milvusclient.New(ctx, &milvusclient.ClientConfig{
-		Address: strings.TrimPrefix(strings.TrimPrefix(cfg.URI, "http://"), "https://"),
-		APIKey:  cfg.Token,
+		Address:       address,
+		APIKey:        cfg.Token,
+		EnableTLSAuth: cfg.SSL,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("milvus connect: %w", err)
@@ -260,6 +262,20 @@ func (s *MilvusStore) SearchChunks(ctx context.Context, vector []float32,
 func (s *MilvusStore) DeleteByUploadUUID(ctx context.Context, uploadUUID string) error {
 	_, err := s.cli.Delete(ctx, milvusclient.NewDeleteOption(s.cfg.Collection).
 		WithExpr(fmt.Sprintf(`upload_uuid == "%s"`, escapeExpr(uploadUUID))))
+	return err
+}
+
+// DeleteByUploadUUIDExcept removes chunks of an older index version while
+// keeping the rows whose chunk_id starts with keepChunkIDPrefix. The pipeline
+// inserts the new version first and calls this afterwards, so a failed insert
+// can never erase the previous searchable index.
+func (s *MilvusStore) DeleteByUploadUUIDExcept(ctx context.Context, uploadUUID, keepChunkIDPrefix string) error {
+	if keepChunkIDPrefix == "" {
+		return fmt.Errorf("keepChunkIDPrefix is required")
+	}
+	_, err := s.cli.Delete(ctx, milvusclient.NewDeleteOption(s.cfg.Collection).
+		WithExpr(fmt.Sprintf(`upload_uuid == "%s" && chunk_id not like "%s%%"`,
+			escapeExpr(uploadUUID), escapeExpr(keepChunkIDPrefix))))
 	return err
 }
 

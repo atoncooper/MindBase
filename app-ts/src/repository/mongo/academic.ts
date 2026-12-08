@@ -30,12 +30,14 @@ import { createLogger } from "../../logger.js";
 import type { MongoConnection } from "../../infra/mongo.js";
 import {
   ACADEMIC_STAGES,
+  clampAcademicLiteratureFullText,
   citeKeyBase,
   uniqueCiteKey,
   initialStageStates,
   literatureDedupeKey,
   normalizeDoi,
   slugKey,
+  toLiteratureListEntry,
   type AcademicActor,
   type AcademicDocument,
   type AcademicDocumentExport,
@@ -47,6 +49,7 @@ import {
   type AcademicLiteratureAddResult,
   type AcademicLiteratureEntry,
   type AcademicLiteratureInput,
+  type AcademicLiteratureListEntry,
   type AcademicLiteraturePatch,
   type AcademicLiteratureRepository,
   type AcademicProject,
@@ -134,8 +137,18 @@ interface LiteratureDoc extends MongoDoc {
   extraction?: Record<string, string>;
   /** resolvable full-text URL */
   fullTextUrl?: string;
+  /** open-access full text (plan/1.0.29); clamped to the contract cap on write */
+  fullText?: string;
+  /** fetch timestamp of fullText (ms epoch) */
+  fullTextAt?: number;
+  /** open-access source of fullText */
+  fullTextSource?: string;
   /** citation count reported by the import source */
   citationCount?: number;
+  /** AI-generated summary card (plain text, plan/1.0.28); absent = never summarized */
+  aiSummary?: string;
+  /** generation timestamp of aiSummary (ms epoch) */
+  aiSummaryAt?: number;
   source: AcademicLiteratureEntry["source"];
   verified: boolean;
   verifiedAt?: number;
@@ -268,7 +281,12 @@ function toLiteratureDoc(entry: AcademicLiteratureEntry): LiteratureDoc {
     ...(entry.qualityScore !== undefined ? { qualityScore: entry.qualityScore } : {}),
     ...(entry.extraction !== undefined ? { extraction: entry.extraction } : {}),
     ...(entry.fullTextUrl !== undefined ? { fullTextUrl: entry.fullTextUrl } : {}),
+    ...(entry.fullText !== undefined ? { fullText: entry.fullText } : {}),
+    ...(entry.fullTextAt !== undefined ? { fullTextAt: entry.fullTextAt } : {}),
+    ...(entry.fullTextSource !== undefined ? { fullTextSource: entry.fullTextSource } : {}),
     ...(entry.citationCount !== undefined ? { citationCount: entry.citationCount } : {}),
+    ...(entry.aiSummary !== undefined ? { aiSummary: entry.aiSummary } : {}),
+    ...(entry.aiSummaryAt !== undefined ? { aiSummaryAt: entry.aiSummaryAt } : {}),
     source: entry.source,
     verified: entry.verified,
     ...(entry.verifiedAt !== undefined ? { verifiedAt: entry.verifiedAt } : {}),
@@ -302,7 +320,12 @@ function toLiterature(doc: LiteratureDoc): AcademicLiteratureEntry {
     ...(doc.qualityScore !== undefined ? { qualityScore: doc.qualityScore } : {}),
     ...(doc.extraction !== undefined ? { extraction: doc.extraction } : {}),
     ...(doc.fullTextUrl !== undefined ? { fullTextUrl: doc.fullTextUrl } : {}),
+    ...(doc.fullText !== undefined ? { fullText: doc.fullText } : {}),
+    ...(doc.fullTextAt !== undefined ? { fullTextAt: doc.fullTextAt } : {}),
+    ...(doc.fullTextSource !== undefined ? { fullTextSource: doc.fullTextSource } : {}),
     ...(doc.citationCount !== undefined ? { citationCount: doc.citationCount } : {}),
+    ...(doc.aiSummary !== undefined ? { aiSummary: doc.aiSummary } : {}),
+    ...(doc.aiSummaryAt !== undefined ? { aiSummaryAt: doc.aiSummaryAt } : {}),
     source: doc.source,
     verified: doc.verified ?? false,
     ...(doc.verifiedAt !== undefined ? { verifiedAt: doc.verifiedAt } : {}),
@@ -487,7 +510,15 @@ function newLiteratureEntry(
     ...(input.qualityScore !== undefined ? { qualityScore: input.qualityScore } : {}),
     ...(input.extraction !== undefined ? { extraction: { ...input.extraction } } : {}),
     ...(input.fullTextUrl !== undefined ? { fullTextUrl: input.fullTextUrl } : {}),
+    // plan/1.0.29: persisted full text is always clamped, whatever the caller sent.
+    ...(input.fullText !== undefined
+      ? { fullText: clampAcademicLiteratureFullText(input.fullText) }
+      : {}),
+    ...(input.fullTextAt !== undefined ? { fullTextAt: input.fullTextAt } : {}),
+    ...(input.fullTextSource !== undefined ? { fullTextSource: input.fullTextSource } : {}),
     ...(input.citationCount !== undefined ? { citationCount: input.citationCount } : {}),
+    ...(input.aiSummary !== undefined ? { aiSummary: input.aiSummary } : {}),
+    ...(input.aiSummaryAt !== undefined ? { aiSummaryAt: input.aiSummaryAt } : {}),
     source: input.source ?? "manual",
     verified: false,
     importedAt: at,
@@ -651,8 +682,11 @@ export class MongoAcademicStore
    * tie-break keys are applied after the index range scan (result sets are small).
    */
   async list(uid: string): Promise<AcademicProject[]>;
-  async list(uid: string, projectId: string): Promise<AcademicLiteratureEntry[]>;
-  async list(uid: string, projectId?: string): Promise<AcademicProject[] | AcademicLiteratureEntry[]> {
+  async list(uid: string, projectId: string): Promise<AcademicLiteratureListEntry[]>;
+  async list(
+    uid: string,
+    projectId?: string,
+  ): Promise<AcademicProject[] | AcademicLiteratureListEntry[]> {
     return projectId === undefined ? await this.listProjects(uid) : await this.listLiterature(uid, projectId);
   }
 
@@ -917,6 +951,7 @@ export class MongoAcademicStore
     const set: Record<string, unknown> = {};
     if (patch.tags !== undefined) set.tags = [...patch.tags];
     if (patch.notes !== undefined) set.notes = patch.notes;
+    if (patch.abstract !== undefined) set.abstract = patch.abstract;
     if (patch.readingStatus !== undefined) set.readingStatus = patch.readingStatus;
     if (patch.keywords !== undefined) set.keywords = [...patch.keywords];
     if (patch.screeningStatus !== undefined) set.screeningStatus = patch.screeningStatus;
@@ -924,7 +959,12 @@ export class MongoAcademicStore
     if (patch.qualityScore !== undefined) set.qualityScore = patch.qualityScore;
     if (patch.extraction !== undefined) set.extraction = { ...patch.extraction };
     if (patch.fullTextUrl !== undefined) set.fullTextUrl = patch.fullTextUrl;
+    if (patch.fullText !== undefined) set.fullText = clampAcademicLiteratureFullText(patch.fullText);
+    if (patch.fullTextAt !== undefined) set.fullTextAt = patch.fullTextAt;
+    if (patch.fullTextSource !== undefined) set.fullTextSource = patch.fullTextSource;
     if (patch.citationCount !== undefined) set.citationCount = patch.citationCount;
+    if (patch.aiSummary !== undefined) set.aiSummary = patch.aiSummary;
+    if (patch.aiSummaryAt !== undefined) set.aiSummaryAt = patch.aiSummaryAt;
     if (Object.keys(set).length === 0) return toLiterature(doc);
     const updated = await this.literature.findOneAndUpdate(
       { _id: doc._id, uid, projectId },
@@ -1148,15 +1188,20 @@ export class MongoAcademicStore
     return result.deletedCount > 0;
   }
 
-  /** Served by the {uid, projectId, importedAt} index; _id tie-breaks equal importedAt stamps. */
+  /**
+   * Served by the {uid, projectId, importedAt} index; _id tie-breaks equal
+   * importedAt stamps. Rows are projected through toLiteratureListEntry, so the
+   * fullText body is NEVER part of a list response (plan/1.0.29) — only
+   * hasFullText/fullTextChars are returned.
+   */
   private async listLiterature(
     uid: string,
     projectId: string,
-  ): Promise<AcademicLiteratureEntry[]> {
+  ): Promise<AcademicLiteratureListEntry[]> {
     const docs = await this.literature
       .find({ uid, projectId }, { sort: { importedAt: -1, _id: 1 } })
       .toArray();
-    return docs.map(toLiterature);
+    return docs.map((doc) => toLiteratureListEntry(toLiterature(doc)));
   }
 
   /** Resolves id-or-citeKey and maps the document, so callers never see _id. */

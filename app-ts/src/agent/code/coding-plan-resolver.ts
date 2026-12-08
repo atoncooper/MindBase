@@ -38,6 +38,39 @@ export interface CodingPlanResolverDeps {
   quota: CodingPlanQuota;
   /** Test seam; defaults to the module logger. */
   logger?: CodingPlanLog;
+  /** Test seam for the OpenCode reachability preflight (default: fetch /models). */
+  probe?: (plan: CodingPlan) => Promise<boolean>;
+}
+
+/** How long a reachability result is reused before probing again. */
+const PROBE_TTL_MS = 60_000;
+
+/** OpenCode plans are the one provider that intermittently times out at the edge. */
+function isOpenCodePlan(plan: CodingPlan): boolean {
+  if (String(plan.provider ?? "").toLowerCase().startsWith("opencode")) return true;
+  try {
+    return new URL(String(plan.base_url ?? "")).hostname === "opencode.ai";
+  } catch {
+    return false;
+  }
+}
+
+/** Probe the plan's /models endpoint; any non-auth HTTP answer means reachable. */
+async function defaultProbe(plan: CodingPlan): Promise<boolean> {
+  const url = String(plan.base_url ?? "").replace(/\/+$/, "") + "/models";
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: "Bearer " + plan.api_key,
+        "User-Agent": "MindBase/1.0 (coding-plan-preflight)",
+      },
+      signal: AbortSignal.timeout(2500),
+    });
+    return res.status < 500 && res.status !== 401 && res.status !== 403;
+  } catch {
+    return false;
+  }
 }
 
 export interface CodingPlanResolution {
@@ -61,6 +94,11 @@ function errText(err: unknown): string {
 
 export function createCodingPlanResolver(deps: CodingPlanResolverDeps): CodingPlanResolver {
   const log: CodingPlanLog = deps.logger ?? createLogger("CODING_PLAN");
+  // Unit tests must never depend on the public OpenCode edge; production keeps
+  // the real reachability preflight. Resolver tests that exercise the probe
+  // inject deps.probe explicitly.
+  const probe = deps.probe ?? (process.env.NODE_ENV === "test" ? async () => true : defaultProbe);
+  const probeCache = new Map<string, { ok: boolean; at: number }>();
 
   return async (input) => {
     const uid = input.uid;
@@ -112,6 +150,27 @@ export function createCodingPlanResolver(deps: CodingPlanResolverDeps): CodingPl
       // Invalid/misconfigured plan: don't consume quota, don't break the turn.
       log.warn(`[CODING_PLAN] invalid plan uid=${uid} plan_id=${planId}: ${errText(err)} — fallback gateway`);
       return undefined;
+    }
+
+    // OpenCode's edge occasionally refuses connections for 10s+ per attempt.
+    // Probe first so the turn falls back to the platform gateway immediately
+    // instead of burning three retries and failing after a long silence.
+    if (isOpenCodePlan(plan)) {
+      const cacheKey = planId + "|" + String(plan.base_url ?? "");
+      const cached = probeCache.get(cacheKey);
+      let reachable: boolean;
+      if (cached && Date.now() - cached.at < PROBE_TTL_MS) {
+        reachable = cached.ok;
+      } else {
+        reachable = await probe(plan).catch(() => false);
+        probeCache.set(cacheKey, { ok: reachable, at: Date.now() });
+      }
+      if (!reachable) {
+        log.warn(
+          "[CODING_PLAN] endpoint unreachable uid=" + uid + " plan_id=" + planId + " provider=" + provider + " — fallback gateway",
+        );
+        return undefined;
+      }
     }
 
     let allowed: boolean;

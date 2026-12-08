@@ -23,6 +23,7 @@ import {
   type AcademicEventRepository,
   type AcademicLiteratureEntry,
   type AcademicLiteratureInput,
+  type AcademicLiteratureListEntry,
   type AcademicLiteraturePatch,
   type AcademicLiteratureRepository,
   type AcademicReadingStatus,
@@ -149,8 +150,13 @@ export interface AcademicDocumentSummary {
   updatedAt: number;
 }
 
+/**
+ * GET /academic/projects/:projectId/literature page (plan/1.0.29): rows are the
+ * lightweight projection — no fullText body, only hasFullText/fullTextChars.
+ * Single-entry reads keep the full body.
+ */
 export interface AcademicLiteraturePage {
-  entries: AcademicLiteratureEntry[];
+  entries: AcademicLiteratureListEntry[];
   total: number;
 }
 
@@ -609,6 +615,15 @@ export class AcademicService {
     if (!deleted) throw new AcademicError(404, "文献不存在或无权访问");
     await this.appendEvent(uid, projectId, "literature.removed", { citeKey: entry.citeKey });
     return { deleted: true };
+  }
+
+  /** Single literature entry (id / citeKey / DOI), including fullText for the reader UI. */
+  async getLiterature(uid: string, projectId: string, ref: string): Promise<AcademicLiteratureEntry> {
+    const project = await this.deps.projects.get(uid, projectId);
+    if (!project) throw new AcademicError(404, "项目不存在或无权访问");
+    const entry = await this.deps.literature.get(uid, project.id, ref);
+    if (!entry) throw new AcademicError(404, "文献不存在或无权访问");
+    return entry;
   }
 
   async exportBibtex(uid: string, projectId: string): Promise<{ bibtex: string }> {

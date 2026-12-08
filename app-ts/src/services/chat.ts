@@ -81,6 +81,19 @@ export interface AskStreamRequest {
   /** Boundary callback: ChatTurnManager persists the message ids so a crashed
    * runner can finalize the pending assistant message during stale recovery. */
   onTurnStarted?: (userMessageId: string, assistantMessageId: string) => void;
+  /**
+   * Step-boundary checkpoint callback, forwarded verbatim to the agent loop
+   * through harness.dispatchStream. The ReAct loop calls it after each completed
+   * step with a JSON-safe snapshot of its model messages
+   * ({ messages, stepIndex, savedAt }); ChatTurnManager stores the latest value
+   * on the durable turn.
+   *
+   * Purpose: let a provider disconnect retry resume from the last completed
+   * step, and (future) let a fresh process resume the turn. In this phase a
+   * process restart is still finalized by the stale-turn reaper — the snapshot
+   * is recorded, not replayed. The service treats it as opaque.
+   */
+  onCheckpoint?: (checkpoint: { messages: unknown[]; stepIndex: number; savedAt: number }) => void;
 }
 
 const log = createLogger("CHAT");
@@ -389,6 +402,9 @@ export class ChatService {
         },
       });
 
+      // The checkpoint callback rides on the dispatch input: the ReAct loop emits
+      // one snapshot per completed step and ChatTurnManager persists it on the
+      // durable turn (provider retry / future process-restart resume).
       for await (const frame of this.harness.dispatchStream({
         sessionId: session.id,
         query: req.query,
@@ -408,6 +424,7 @@ export class ChatService {
         ...(academicProjectId ? { academicProjectId } : {}),
         ...(req.reasoningEffort !== undefined ? { reasoningEffort: req.reasoningEffort } : {}),
         signal: turnAbort.signal,
+        ...(req.onCheckpoint ? { onCheckpoint: req.onCheckpoint } : {}),
       })) {
         if (turnAbort.signal.aborted) break;
         idleWatchdog?.note(frame);
@@ -421,10 +438,10 @@ export class ChatService {
         } else if (frame.type === "error") {
           hadError = true;
         } else if (frame.type === "reset") {
-          // retried attempt streams fresh: clear accumulated content on both sides
+          // retried attempt streams fresh: clear accumulated content on both sides.
+          // The frame itself is forwarded once by the unconditional yield below.
           fullContent = "";
           await this.messages.resetContent(assistantMsg.id);
-          yield frame;
         } else if (frame.type === "usage") {
           // Still captured here for persistence + quota/ledger accounting, but the
           // frame is no longer swallowed: it is forwarded to the client as an

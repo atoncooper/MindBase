@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +34,10 @@ import (
 type VectorStore interface {
 	CountByUploadUUID(ctx context.Context, uploadUUID string) (int, error)
 	DeleteByUploadUUID(ctx context.Context, uploadUUID string) error
+	// DeleteByUploadUUIDExcept removes old chunks while keeping the current
+	// index version (chunk_id prefix) so a failed insert can never erase the
+	// previous usable index.
+	DeleteByUploadUUIDExcept(ctx context.Context, uploadUUID, keepChunkIDPrefix string) error
 	InsertChunks(ctx context.Context, uploadUUID string, uid int64, partition time.Time, rows []model.ChunkRow) error
 }
 
@@ -124,7 +129,7 @@ func (e *Engine) Vectorize(ctx context.Context, f *model.CloudFile, hooks Vector
 
 	// ── Phase 2: chunking ──
 	chunker := NewChunker()
-	chunks := chunker.Chunk(cleaned)
+	chunks := chunker.ChunkWithHeadings(cleaned, headings)
 	if len(chunks) == 0 {
 		return 0, fmt.Errorf("chunking produced no chunks for %s", f.UploadUUID)
 	}
@@ -139,19 +144,21 @@ func (e *Engine) Vectorize(ctx context.Context, f *model.CloudFile, hooks Vector
 		return 0, fmt.Errorf("embedding: %w", err)
 	}
 
-	// Clean stale chunks from prior failed runs before re-adding.
-	_ = e.milvus.DeleteByUploadUUID(ctx, f.UploadUUID)
-
 	// ── Phase 4: Milvus insert (partition = file.created_at month) ──
+	// New rows get a version prefix; insert FIRST, delete old versions only
+	// after the insert succeeded. The previous order (delete-then-insert) lost
+	// the whole document index whenever Milvus rejected the new batch.
 	partition := time.Now()
 	if f.CreatedAt != nil {
 		partition = *f.CreatedAt
 	}
+	version := strconv.FormatInt(time.Now().UnixNano(), 10)
+	versionPrefix := f.UploadUUID + ":" + version + ":"
 	rows := make([]model.ChunkRow, len(chunks))
 	for i, ch := range chunks {
 		rows[i] = model.ChunkRow{
 			ChunkIndex:   i,
-			ChunkID:      f.UploadUUID + ":" + itoa(i),
+			ChunkID:      versionPrefix + itoa(i),
 			Title:        utils.DisplayTitle(f),
 			Source:       source,
 			SourceType:   sourceType,
@@ -163,6 +170,11 @@ func (e *Engine) Vectorize(ctx context.Context, f *model.CloudFile, hooks Vector
 	}
 	if err := e.milvus.InsertChunks(ctx, f.UploadUUID, f.UID, partition, rows); err != nil {
 		return 0, err
+	}
+	// Best-effort cleanup of older versions; failure leaves a duplicate window
+	// (new index is already usable) and is retried by a later vectorize run.
+	if err := e.milvus.DeleteByUploadUUIDExcept(ctx, f.UploadUUID, versionPrefix); err != nil {
+		slog.Warn("[PIPELINE] old chunk cleanup failed", "upload_uuid", f.UploadUUID, "err", err)
 	}
 
 	// ── Phase 5: metadata (doc_parser + doc_meta + content_hash, success only) ──

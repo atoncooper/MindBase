@@ -3,7 +3,11 @@ import { MemoryAcademicStore } from "../src/repository/memory/academic.js";
 import { MemoryResearchScreeningStore } from "../src/repository/memory/research-screening.js";
 import {
   COPILOT_SYSTEM_PROMPT,
+  MAX_LITERATURE_SUMMARY_ITEMS,
   ResearchCopilotService,
+  hasPersistedSummary,
+  parseLiteratureSummaryText,
+  renderLiteratureSummaryText,
   type ResearchCopilotGenerator,
 } from "../src/services/research/research-copilot.js";
 
@@ -82,8 +86,15 @@ async function setup(options: SetupOptions = {}) {
   const calls: FakeCall[] = [];
   let reply: unknown = {};
   let failure: Error | undefined;
+  /** Optional per-call override: return a value to answer this call, throw to fail it. */
+  let hook: ((call: FakeCall, index: number) => unknown) | undefined;
   const generate: ResearchCopilotGenerator = async (args) => {
-    calls.push({ operation: args.operation, prompt: args.prompt, system: args.system, uid: args.uid });
+    const call = { operation: args.operation, prompt: args.prompt, system: args.system, uid: args.uid };
+    calls.push(call);
+    if (hook) {
+      const hooked = await hook(call, calls.length - 1);
+      if (hooked !== undefined) return hooked;
+    }
     if (failure) throw failure;
     return reply;
   };
@@ -109,6 +120,9 @@ async function setup(options: SetupOptions = {}) {
     },
     fail: (error: Error) => {
       failure = error;
+    },
+    setHook: (fn: ((call: FakeCall, index: number) => unknown) | undefined) => {
+      hook = fn;
     },
   };
 }
@@ -224,6 +238,38 @@ describe("ResearchCopilotService literature summary", () => {
     await expect(service.literatureSummary(UID, project.id, first.id)).rejects.toMatchObject({
       status: 502,
     });
+  });
+
+  it("persists the card only when persist=true", async () => {
+    const { service, project, first, store, calls, setReply } = await setup();
+    setReply({
+      problem: "能否自动筛选摘要？",
+      method: "对摘要做分类",
+      findings: "可以提升效率",
+      limitations: "仅基于摘要判断",
+      relevance: "直接相关",
+    });
+    // default: read-only, the entry keeps no summary
+    const readOnly = await service.literatureSummary(UID, project.id, first.id);
+    const untouched = await store.get(UID, project.id, first.id);
+    expect(untouched?.aiSummary).toBeUndefined();
+    expect(untouched?.aiSummaryAt).toBeUndefined();
+
+    const persisted = await service.literatureSummary(UID, project.id, first.id, { persist: true });
+    expect(readOnly.literatureId).toBe(first.id);
+    expect(persisted).toMatchObject({
+      literatureId: first.id,
+      basedOnAbstracts: true,
+      problem: "能否自动筛选摘要？",
+    });
+    const stored = await store.get(UID, project.id, first.id);
+    expect(stored?.aiSummary).toContain("研究问题：能否自动筛选摘要？");
+    expect(stored?.aiSummary).toContain("局限：仅基于摘要判断");
+    expect(stored?.aiSummaryAt).toBe(persisted.generatedAt);
+    expect(calls).toHaveLength(2);
+    // the list projection carries the persisted fields to the UI
+    const listed = await store.list(UID, project.id);
+    expect(listed.find((entry) => entry.id === first.id)?.aiSummary).toBe(stored?.aiSummary);
   });
 });
 
@@ -454,5 +500,211 @@ describe("ResearchCopilotService degradation", () => {
         malformedSummary.first.id,
       ),
     ).rejects.toMatchObject({ status: 502 });
+  });
+});
+
+describe("ResearchCopilotService batch literature summary", () => {
+  const FULL_REPLY = { problem: "P", method: "M", findings: "F", limitations: "L", relevance: "R" };
+
+  it("defaults to unsummarized entries, persists each card and then reports no candidates", async () => {
+    const { service, project, first, second, store, calls, setReply } = await setup();
+    setReply(FULL_REPLY);
+    const result = await service.summarizeLiteratureBatch(UID, project.id, {});
+    expect(result.projectId).toBe(project.id);
+    expect(result.failed).toEqual([]);
+    expect(result.summaries).toHaveLength(2);
+    expect(result.summaries.map((summary) => summary.literatureId).sort()).toEqual(
+      [first.id, second.id].sort(),
+    );
+    expect(result.summaries.every((summary) => summary.cached === false)).toBe(true);
+    expect(result.summaries[0]).toMatchObject({
+      citeKey: expect.any(String),
+      title: expect.any(String),
+      problem: "P",
+      method: "M",
+      findings: "F",
+      limitations: "L",
+      relevance: "R",
+      basedOnAbstracts: true,
+      generatedAt: expect.any(Number),
+    });
+    expect(typeof result.generatedAt).toBe("number");
+    expect(calls).toHaveLength(2);
+    // persisted on both entries: plain-text labelled card + timestamp
+    const storedFirst = await store.get(UID, project.id, first.id);
+    expect(storedFirst?.aiSummary).toContain("研究问题：P");
+    expect(storedFirst?.aiSummary).toContain("与本项目相关性：R");
+    expect(storedFirst?.aiSummaryAt).toBeGreaterThan(0);
+    expect(hasPersistedSummary((await store.get(UID, project.id, second.id))!)).toBe(true);
+    // no unsummarized entries left -> 400 (nothing to do without force)
+    await expect(service.summarizeLiteratureBatch(UID, project.id, {})).rejects.toMatchObject({
+      status: 400,
+    });
+  });
+
+  it("returns cached rows without an LLM call; force regenerates and rewrites", async () => {
+    const { service, project, first, store, calls, setReply } = await setup();
+    await store.update(UID, project.id, first.id, {
+      aiSummary: "研究问题：旧问题\n方法：旧方法",
+      aiSummaryAt: 111,
+    });
+    setReply({ problem: "新问题", method: "新方法", findings: "", limitations: "", relevance: "" });
+    const cached = await service.summarizeLiteratureBatch(UID, project.id, {
+      literatureIds: [first.id],
+    });
+    expect(calls).toHaveLength(0);
+    expect(cached.summaries).toHaveLength(1);
+    expect(cached.summaries[0]).toMatchObject({
+      literatureId: first.id,
+      cached: true,
+      problem: "旧问题",
+      method: "旧方法",
+      generatedAt: 111,
+    });
+    const forced = await service.summarizeLiteratureBatch(UID, project.id, {
+      literatureIds: [first.citeKey],
+      force: true,
+    });
+    expect(calls).toHaveLength(1);
+    expect(forced.summaries[0]).toMatchObject({
+      literatureId: first.id,
+      cached: false,
+      problem: "新问题",
+    });
+    const stored = await store.get(UID, project.id, first.id);
+    expect(stored?.aiSummary).toContain("研究问题：新问题");
+    expect(stored?.aiSummary).not.toContain("旧问题");
+    expect(stored?.aiSummaryAt).toBeGreaterThan(111);
+  });
+
+  it("caps candidates by limit and validates ids/limit", async () => {
+    const { service, project, calls, setReply } = await setup();
+    setReply(FULL_REPLY);
+    const capped = await service.summarizeLiteratureBatch(UID, project.id, { limit: 1 });
+    expect(capped.summaries).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.prompt).toContain("项目信息");
+
+    await expect(service.summarizeLiteratureBatch(UID, project.id, { limit: 0 })).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(service.summarizeLiteratureBatch(UID, project.id, { limit: 11 })).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(service.summarizeLiteratureBatch(UID, project.id, { limit: 1.5 })).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(
+      service.summarizeLiteratureBatch(UID, project.id, {
+        literatureIds: Array.from({ length: MAX_LITERATURE_SUMMARY_ITEMS + 1 }, (_value, index) => "id-" + index),
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(service.summarizeLiteratureBatch(UID, "missing-project", {})).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(
+      service.summarizeLiteratureBatch(UID, project.id, { literatureIds: ["missing-id"] }),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("collects per-paper failures and only fails the whole batch when nothing succeeded", async () => {
+    const partialSetup = await setup();
+    partialSetup.setHook((call) => {
+      if (call.prompt.includes("Paper Two")) throw new Error("model exploded");
+      return FULL_REPLY;
+    });
+    const partial = await partialSetup.service.summarizeLiteratureBatch(UID, partialSetup.project.id, {});
+    expect(partial.summaries).toHaveLength(1);
+    expect(partial.summaries[0]?.cached).toBe(false);
+    expect(partial.failed).toHaveLength(1);
+    expect(partial.failed[0]).toMatchObject({
+      citeKey: expect.any(String),
+      error: expect.stringContaining("model exploded"),
+    });
+    const failedEntry = (await partialSetup.store.get(
+      UID,
+      partialSetup.project.id,
+      partial.failed[0]!.literatureId,
+    ))!;
+    expect(failedEntry.aiSummary).toBeUndefined();
+
+    const broken = await setup();
+    broken.setHook(() => {
+      throw new Error("gateway down");
+    });
+    await expect(broken.service.summarizeLiteratureBatch(UID, broken.project.id, {})).rejects.toMatchObject({
+      status: 502,
+      message: expect.stringContaining("均未生成"),
+    });
+  });
+
+  it("answers 400 for an empty library and only needs the gateway when generating", async () => {
+    const empty = await setup();
+    const emptyProject = await empty.store.create(UID, { title: "空项目" });
+    await expect(empty.service.summarizeLiteratureBatch(UID, emptyProject.id, {})).rejects.toMatchObject({
+      status: 400,
+    });
+
+    const disabled = await setup({ enabled: false });
+    await expect(disabled.service.summarizeLiteratureBatch(UID, disabled.project.id, {})).rejects.toMatchObject({
+      status: 503,
+    });
+    // an all-cached explicit batch does not need the model, so it still answers 200
+    await disabled.store.update(UID, disabled.project.id, disabled.first.id, {
+      aiSummary: "研究问题：已存\n方法：已存",
+      aiSummaryAt: 222,
+    });
+    const cached = await disabled.service.summarizeLiteratureBatch(UID, disabled.project.id, {
+      literatureIds: [disabled.first.id],
+    });
+    expect(cached.summaries).toHaveLength(1);
+    expect(cached.summaries[0]).toMatchObject({ cached: true, problem: "已存", method: "已存" });
+  });
+});
+
+describe("academic literature aiSummary repository mapping", () => {
+  it("stores aiSummary on add, keeps it on patch and projects it from list", async () => {
+    const store = new MemoryAcademicStore();
+    const project = await store.create(UID, { title: "映射" });
+    const added = await store.add(UID, project.id, {
+      title: "Imported Paper",
+      aiSummary: "预置摘要",
+      aiSummaryAt: 123,
+    });
+    expect(added.entry).toMatchObject({ aiSummary: "预置摘要", aiSummaryAt: 123 });
+    const patched = await store.update(UID, project.id, added.entry.id, {
+      aiSummary: "更新摘要",
+      aiSummaryAt: 456,
+    });
+    expect(patched).toMatchObject({ aiSummary: "更新摘要", aiSummaryAt: 456 });
+    const listed = await store.list(UID, project.id);
+    expect(listed.find((entry) => entry.id === added.entry.id)).toMatchObject({
+      aiSummary: "更新摘要",
+      aiSummaryAt: 456,
+    });
+    // omitted fields stay unchanged (patch semantics)
+    const untouched = await store.update(UID, project.id, added.entry.id, { tags: ["x"] });
+    expect(untouched).toMatchObject({ aiSummary: "更新摘要", aiSummaryAt: 456 });
+  });
+
+  it("round-trips the persisted card text", () => {
+    const fields = {
+      problem: "问题",
+      method: "方法\n第二行",
+      findings: "发现",
+      limitations: "",
+      relevance: "相关",
+    };
+    const text = renderLiteratureSummaryText(fields);
+    expect(text).toBe("研究问题：问题\n方法：方法\n第二行\n主要发现：发现\n与本项目相关性：相关");
+    expect(parseLiteratureSummaryText(text)).toEqual(fields);
+    // text before the first known label is ignored
+    expect(parseLiteratureSummaryText("旧格式文本\n研究问题：Q")).toEqual({
+      problem: "Q",
+      method: "",
+      findings: "",
+      limitations: "",
+      relevance: "",
+    });
   });
 });

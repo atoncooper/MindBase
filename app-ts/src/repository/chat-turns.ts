@@ -33,6 +33,21 @@ export interface ChatTurn {
   assistantMessageId?: string;
   /** last error text for failed/cancelled turns */
   error?: string;
+  /**
+   * Last step-boundary recovery snapshot of the agent loop, written by
+   * ChatTurnManager after every completed ReAct step:
+   *   { messages: unknown[]; stepIndex: number; savedAt: number }
+   *
+   * Opaque to the repository (shape is owned by the agent side; the runner
+   * guarantees JSON safety before writing). Two consumers are intended:
+   *   1) provider disconnect retry: resume from the last completed step instead
+   *      of replaying the whole turn from the beginning;
+   *   2) future process-restart resume: rebuild the turn from this snapshot.
+   * This phase only RECORDS it — a process restart is still finalized by the
+   * stale-turn reaper (see ChatTurnManager.recoverStale); the snapshot is not
+   * replayed yet.
+   */
+  checkpoint?: unknown;
 }
 
 export interface ChatTurnPatch {
@@ -42,6 +57,30 @@ export interface ChatTurnPatch {
   userMessageId?: string;
   assistantMessageId?: string;
   error?: string | null;
+  /** Opaque last-step checkpoint (see ChatTurn.checkpoint). null clears it. */
+  checkpoint?: unknown;
+}
+
+/**
+ * Split a turn patch into fields to write and fields to clear.
+ *
+ * Shared by the memory and Mongo adapters so both implement the same patch
+ * semantics: undefined = leave unchanged, null = clear the field, anything else
+ * = overwrite. Checkpoint payloads are opaque here — the caller is responsible
+ * for JSON safety (ChatTurnManager round-trips through JSON first).
+ */
+export function splitChatTurnPatch(patch: ChatTurnPatch): {
+  set: Record<string, unknown>;
+  unset: string[];
+} {
+  const set: Record<string, unknown> = {};
+  const unset: string[] = [];
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    if (value === null) unset.push(key);
+    else set[key] = value;
+  }
+  return { set, unset };
 }
 
 export interface ChatTurnEvent {

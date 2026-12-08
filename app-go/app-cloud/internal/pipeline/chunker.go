@@ -5,7 +5,9 @@
 package pipeline
 
 import (
+	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Chunker splits cleaned text into overlapping, sentence-aligned chunks.
@@ -29,12 +31,27 @@ type Chunk struct {
 	ContentType  string // "content" | "summary"
 }
 
-// Chunk splits text into chunks. title is used for the embedding prefix
-// (built by EmbeddingText) — the same shape as the Python pipeline.
+// Chunk splits text into chunks. Markdown headings are detected inline.
 func (c *Chunker) Chunk(text string) []Chunk {
+	return c.ChunkWithHeadings(text, nil)
+}
+
+// ChunkWithHeadings is the pipeline entry point: it additionally uses the
+// parser's own heading outline (PDF bookmarks / DOCX Heading styles) as section
+// markers, so PDF/Word chunks carry SectionTitle even when the extracted text
+// no longer contains a Markdown "#" line.
+func (c *Chunker) ChunkWithHeadings(text string, headings []Heading) []Chunk {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
+	outline := make(map[string]bool, len(headings))
+	for _, h := range headings {
+		t := strings.TrimSpace(h.Text)
+		if t != "" {
+			outline[t] = true
+		}
+	}
+
 	sentences := splitSentences(text)
 	chunks := make([]Chunk, 0, len(text)/c.TargetChars+1)
 
@@ -43,6 +60,8 @@ func (c *Chunker) Chunk(text string) []Chunk {
 	section := ""
 	for _, s := range sentences {
 		if st, isHeading := headingOf(s); isHeading {
+			section = st
+		} else if st, ok := outlineHeadingOf(s, outline); ok {
 			section = st
 		}
 		if curLen+len(s) >= c.MaxChars && curLen > 0 {
@@ -121,15 +140,47 @@ func splitSentences(text string) []string {
 	return out
 }
 
-// headingOf detects markdown-style heading lines ("# 标题"), used as section
-// markers for chunk metadata (the Python side detects these from the parsed
-// heading outline; markdown sources carry them inline in the text).
+var chineseHeadingRe = regexp.MustCompile(
+	"^(?:第[一二三四五六七八九十百千0-9]+[章节篇回部]|【[^】]{1,60}】)",
+)
+
+// headingOf detects headings that survive in extracted plain text: Markdown
+// "#" lines plus Chinese chapter/section lines. Numbered list items ("1. ...")
+// are deliberately NOT headings; treating them as sections used to fragment
+// documents and pollute SectionTitle.
 func headingOf(sentence string) (string, bool) {
 	t := strings.TrimSpace(sentence)
+	if t == "" {
+		return "", false
+	}
 	for i := 0; i < 6; i++ {
 		if strings.HasPrefix(t, strings.Repeat("#", i+1)+" ") {
-			return strings.TrimSpace(t[i+2:]), true
+			title := strings.TrimSpace(t[i+2:])
+			if title != "" {
+				return title, true
+			}
+			return "", false
 		}
+	}
+	if utf8.RuneCountInString(t) <= 80 && chineseHeadingRe.MatchString(t) {
+		return t, true
+	}
+	return "", false
+}
+
+// outlineHeadingOf matches a parser-provided heading against the current
+// sentence (PDF/DOCX text may not carry Markdown markers). Exact equality after
+// trimming keeps body mentions of the heading from being treated as sections.
+func outlineHeadingOf(sentence string, outline map[string]bool) (string, bool) {
+	if len(outline) == 0 {
+		return "", false
+	}
+	t := strings.TrimSpace(sentence)
+	if t == "" {
+		return "", false
+	}
+	if outline[t] {
+		return t, true
 	}
 	return "", false
 }

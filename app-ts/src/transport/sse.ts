@@ -2,7 +2,7 @@ import type { Artifact, InteractionPayload, PlanSnapshot, Source } from "../cont
 
 /**
  * SSE frame protocol: semantics aligned with Python agent_sse.py.
- * route/chunk/reasoning/step/sources/artifact/interact/plan/error/done + reset.
+ * route/chunk/reasoning/step/sources/artifact/interact/plan/error/done + reset + retry.
  *
  * reset: sent when a retryable failure aborts a turn attempt mid-stream — the frontend
  * must clear accumulated text/reasoning; the retried attempt streams fresh content.
@@ -40,6 +40,14 @@ import type { Artifact, InteractionPayload, PlanSnapshot, Source } from "../cont
  * turn's token consumption; it is additive and older clients ignore unknown
  * frames (the OpenAI-compatible endpoint maps it to `usage`).
  *
+ * retry frame: emitted right before a provider-disconnect backoff retry (network /
+ * connection / rate-limit / 5xx failures, see agent.providerRetry). `attempt` is
+ * the 1-based attempt about to start (the initial attempt is 1), `maxAttempts`
+ * the configured cap and `delayMs` the backoff about to be slept. It doubles as
+ * SSE activity, keeping proxies and the idle watchdog alive during the backoff;
+ * the frontend can render "连接中断，正在重试 (2/16)…". Additive: older clients
+ * ignore unknown frames.
+ *
  * error frame: may carry `code` ("QUOTA_EXCEEDED" | "COST_GUARD") + `detail`
  * {kind, used, limit, resetAt, tier, upgradeSku} — the frontend renders an
  * upgrade card off the code; older clients ignore them.
@@ -75,6 +83,7 @@ export type SseFrame =
   | { type: "plan"; plan: PlanSnapshot }
   | { type: "queue"; position: number; waitedMs: number }
   | { type: "reset" }
+  | { type: "retry"; attempt: number; maxAttempts: number; delayMs: number; message: string }
   | { type: "usage"; usage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } }
   | { type: "error"; message: string; code?: string; detail?: Record<string, unknown> }
   | { type: "done" };

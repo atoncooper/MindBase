@@ -143,3 +143,47 @@ func TestEmbeddingTextTitlePrefix(t *testing.T) {
 		}
 	}
 }
+
+// TestChunkWithParserHeadings — PDF/DOCX headings (no Markdown markers in
+// extracted text) become section titles via the parser outline.
+func TestChunkWithParserHeadings(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("第一章 引言\n")
+	for i := 0; i < 30; i++ {
+		b.WriteString("这是引言部分的句子。")
+	}
+	b.WriteString("\n第二章 方法\n")
+	for i := 0; i < 30; i++ {
+		b.WriteString("这是方法部分的句子。")
+	}
+	headings := []Heading{
+		{Level: 1, Text: "第一章 引言"},
+		{Level: 1, Text: "第二章 方法"},
+	}
+	chunks := NewChunker().ChunkWithHeadings(b.String(), headings)
+	var intro, method bool
+	for _, c := range chunks {
+		if c.SectionTitle == "第一章 引言" && strings.Contains(c.Text, "引言部分") {
+			intro = true
+		}
+		if c.SectionTitle == "第二章 方法" && strings.Contains(c.Text, "方法部分") {
+			method = true
+		}
+	}
+	if !intro || !method {
+		t.Fatalf("parser headings not used as sections: intro=%v method=%v chunks=%+v", intro, method, chunks)
+	}
+}
+
+// TestHeadingDetectionDoesNotTreatNumberedListsAsHeadings — the old Python
+// regex treated "1. ..." as a title and fragmented documents/list chunks.
+func TestHeadingDetectionDoesNotTreatNumberedListsAsHeadings(t *testing.T) {
+	for _, line := range []string{"1. 第一项要点", "2、第二项要点", "2024. 年度总结"} {
+		if title, ok := headingOf(line); ok {
+			t.Fatalf("numbered list line %q treated as heading (%q)", line, title)
+		}
+	}
+	if title, ok := headingOf("第一章 引言"); !ok || title != "第一章 引言" {
+		t.Fatalf("Chinese chapter heading not detected: %q %v", title, ok)
+	}
+}

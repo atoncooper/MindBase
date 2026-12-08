@@ -99,3 +99,4 @@ export function createCloudDocSummaryTool(client: CloudDocSummaryClient) {
 }
 
 export { createCloudFileReadTool } from "./read.js";
+export { createCloudSaveCodeTool, __resetCloudSavePendingForTests, type CloudSaveCodeClient, type CloudSaveCodeFolders } from "./write-code.js";

@@ -254,6 +254,8 @@ type MilvusConfig struct {
 	Token      string `yaml:"token"`
 	Collection string `yaml:"collection"`
 	Analyzer   string `yaml:"analyzer"`
+	// SSL enables gRPC TLS to Milvus (dev stack terminates TLS on :19530).
+	SSL bool
 }
 
 type PipelineConfig struct {
@@ -500,6 +502,9 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := get("MILVUS__TOKEN"); v != "" {
 		cfg.Pipeline.Milvus.Token = v
+	}
+	if v := get("MILVUS__SSL"); v != "" {
+		cfg.Pipeline.Milvus.SSL = v == "true" || v == "1"
 	}
 
 	// ── APPCLOUD__-prefixed overrides (highest priority) ──

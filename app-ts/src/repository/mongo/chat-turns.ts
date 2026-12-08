@@ -10,6 +10,7 @@ import type {
   ChatTurnPatch,
   ChatTurnRepository,
 } from "../chat-turns.js";
+import { splitChatTurnPatch } from "../chat-turns.js";
 
 const log = createLogger("MONGO");
 
@@ -49,15 +50,16 @@ export class MongoChatTurnRepository implements ChatTurnRepository {
   }
 
   async update(turnId: string, patch: ChatTurnPatch): Promise<ChatTurn | undefined> {
-    const set: Record<string, unknown> = { updatedAt: Date.now() };
-    const unset: Record<string, ""> = {};
-    for (const [key, value] of Object.entries(patch)) {
-      if (value === null) unset[key] = "";
-      else if (value !== undefined) set[key] = value;
-    }
+    // Shared with the memory adapter: undefined = unchanged, null = clear
+    // ($unset), otherwise $set. The opaque checkpoint value is written verbatim
+    // (the runner guarantees JSON/BSON-safe payloads; null clears the snapshot).
+    const { set, unset } = splitChatTurnPatch(patch);
     const updated = await this.turns.findOneAndUpdate(
       { id: turnId },
-      { $set: set, ...(Object.keys(unset).length > 0 ? { $unset: unset } : {}) },
+      {
+        $set: { ...set, updatedAt: Date.now() },
+        ...(unset.length > 0 ? { $unset: Object.fromEntries(unset.map((key) => [key, ""])) } : {}),
+      },
       { returnDocument: "after" },
     );
     return updated ?? undefined;

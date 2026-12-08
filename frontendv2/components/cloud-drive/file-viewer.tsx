@@ -47,6 +47,21 @@ import { useHlsPlayback } from "./use-hls-playback";
 
 const AI_DRAWER_ID = "file-ai-drawer";
 
+/**
+ * Cloud HTML is untrusted (user upload or AI-generated). The iframe sandbox
+ * disables scripts/forms/navigation; the CSP also blocks all external network
+ * requests, so injected HTML cannot beacon data out through images/fonts/CSS.
+ */
+const HTML_PREVIEW_CSP =
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:">`;
+
+function secureHtmlDocument(html: string): string {
+    const meta = HTML_PREVIEW_CSP;
+    if (/<head[^>]*>/i.test(html)) return html.replace(/<head([^>]*)>/i, "<head$1>" + meta);
+    if (/<html[^>]*>/i.test(html)) return html.replace(/<html([^>]*)>/i, "<html$1><head>" + meta + "</head>");
+    return meta + html;
+}
+
 export function FileViewer() {
     const pathname = usePathname();
     const router = useRouter();
@@ -533,9 +548,10 @@ function RawContent({
             if (raw.content == null) return <TooLargeDownload raw={raw} />;
             return (
                 <iframe
-                    srcDoc={raw.content}
+                    srcDoc={secureHtmlDocument(raw.content)}
                     title={raw.fileName}
-                    sandbox="allow-same-origin"
+                    sandbox=""
+                    referrerPolicy="no-referrer"
                     className="h-full w-full border-0 bg-white"
                 />
             );

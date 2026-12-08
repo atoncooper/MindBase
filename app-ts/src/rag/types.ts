@@ -9,8 +9,6 @@ export interface Chunk {
   embeddingText: string;
   sectionTitle: string;
   contentType: ChunkContentType;
-  charStart: number;
-  charEnd: number;
 }
 
 /** Document returned after retrieval (chunk + metadata + score) */

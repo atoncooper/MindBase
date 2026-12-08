@@ -264,6 +264,10 @@ web:
   userAgent: "MindBaseBot/0.1 (knowledge-base assistant)"
   # 礼貌间隔：同宿主两次请求的最小间隔（真实等待；0 = 关闭）
   perHostIntervalMs: 1000
+  # fetch_webpage 只允许抓取“当前用户消息里出现过的域名/URL”（为空 = 用户消息为准）。
+  # 可额外配置可信域名（精确或子域后缀，如 "example.com"）；防止文档/网页里的
+  # 注入内容诱导模型构造外链外带数据。
+  allowedFetchHosts: []
   # 联网搜索源（web_search 工具引擎链：tavily → searxng → baidu → bing）。
   # 数据中心 IP 裸爬会被百度风控/Bing 降级——生产建议配置其一：
   #   TAVILY_API_KEY  注册 tavily.com（免费 1000 次/月）；
@@ -309,15 +313,26 @@ agent:
   circuitCooldownMs: 30000
   # 可重试错误（超时/限流/5xx）触发的整轮重试次数（reset 帧后重新生成）
   turnRetries: 1
+  # 供应商断线重试（网络/连接/限流/5xx）：整轮最多 16 次尝试，指数退避，
+  # 每步完成后 checkpoint，重试从最后完成的步骤续跑（不重复执行已完成工具步骤）。
+  # delay = min(maxDelayMs, baseDelayMs × 2^(attempt-1))；
+  # judge=true 时每次重试前用平台网关模型做一次 5s 的 continue/abort 判断
+  # （判断失败默认继续重试，判断为 abort 则本轮以明确错误终止）。
+  providerRetry:
+    maxAttempts: 16
+    baseDelayMs: 1000
+    maxDelayMs: 600000
+    judge: true
   # 同一工具+同参数在一轮内第 N 次调用被拒绝（防绕圈烧 token）
   toolRepeatLimit: 3
   # 整轮硬超时（毫秒）：LLM 流卡死时兜底中止，避免会话锁与请求永久挂起。
-  # 30 分钟：普通问答远用不到，但给长任务（沙箱/长委托）留足余量。
-  turnTimeoutMs: 1800000
+  # 1 小时：provider 断线重试（最多 16 次尝试 + 最长 60s 退避）需要跨多次
+  # 重连仍留有余量，同时兜底卡死流，避免会话锁与请求永久挂起。
+  turnTimeoutMs: 4200000
   # 流式空闲超时（毫秒）：连续 N 毫秒没有任何帧（正文/思考/工具/队列等）且
   # 当前没有工具在执行时，中止本轮并下发 error 帧——避免上游卡死时前端
   # 「思考中」无限等待。工具执行期间不计入空闲（长任务由 turnTimeoutMs 兜底）。
-  streamIdleTimeoutMs: 120000
+  streamIdleTimeoutMs: 300000
   # Planner/Supervisor DAG（主 agent 产计划 → 拓扑执行 → 自定义 ReAct agent 节点）。
   plan:
     enabled: true

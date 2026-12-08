@@ -25,12 +25,14 @@ import { randomUUID } from "node:crypto";
 import {
   ACADEMIC_STAGES,
   DEFAULT_ACADEMIC_AUTO_MODE,
+  clampAcademicLiteratureFullText,
   citeKeyBase,
   uniqueCiteKey,
   initialStageStates,
   literatureDedupeKey,
   normalizeDoi,
   slugKey,
+  toLiteratureListEntry,
   type AcademicActor,
   type AcademicDocument,
   type AcademicDocumentExport,
@@ -42,6 +44,7 @@ import {
   type AcademicLiteraturePatch,
   type AcademicLiteratureEntry,
   type AcademicLiteratureInput,
+  type AcademicLiteratureListEntry,
   type AcademicLiteratureRepository,
   type AcademicProject,
   type AcademicProjectCreate,
@@ -229,7 +232,15 @@ function newLiteratureEntry(
     ...(input.qualityScore !== undefined ? { qualityScore: input.qualityScore } : {}),
     ...(input.extraction !== undefined ? { extraction: { ...input.extraction } } : {}),
     ...(input.fullTextUrl !== undefined ? { fullTextUrl: input.fullTextUrl } : {}),
+    // plan/1.0.29: persisted full text is always clamped, whatever the caller sent.
+    ...(input.fullText !== undefined
+      ? { fullText: clampAcademicLiteratureFullText(input.fullText) }
+      : {}),
+    ...(input.fullTextAt !== undefined ? { fullTextAt: input.fullTextAt } : {}),
+    ...(input.fullTextSource !== undefined ? { fullTextSource: input.fullTextSource } : {}),
     ...(input.citationCount !== undefined ? { citationCount: input.citationCount } : {}),
+    ...(input.aiSummary !== undefined ? { aiSummary: input.aiSummary } : {}),
+    ...(input.aiSummaryAt !== undefined ? { aiSummaryAt: input.aiSummaryAt } : {}),
     source: input.source ?? "manual",
     verified: false,
     importedAt: at,
@@ -399,8 +410,11 @@ export class MemoryAcademicStore
    * most-recently-imported first; both return [] for an unknown uid/project.
    */
   async list(uid: string): Promise<AcademicProject[]>;
-  async list(uid: string, projectId: string): Promise<AcademicLiteratureEntry[]>;
-  async list(uid: string, projectId?: string): Promise<AcademicProject[] | AcademicLiteratureEntry[]> {
+  async list(uid: string, projectId: string): Promise<AcademicLiteratureListEntry[]>;
+  async list(
+    uid: string,
+    projectId?: string,
+  ): Promise<AcademicProject[] | AcademicLiteratureListEntry[]> {
     return projectId === undefined ? this.listProjects(uid) : this.listLiterature(uid, projectId);
   }
 
@@ -631,6 +645,7 @@ export class MemoryAcademicStore
     const next = copy(entry);
     if (patch.tags !== undefined) next.tags = [...patch.tags];
     if (patch.notes !== undefined) next.notes = patch.notes;
+    if (patch.abstract !== undefined) next.abstract = patch.abstract;
     if (patch.readingStatus !== undefined) next.readingStatus = patch.readingStatus;
     if (patch.keywords !== undefined) next.keywords = [...patch.keywords];
     if (patch.screeningStatus !== undefined) next.screeningStatus = patch.screeningStatus;
@@ -638,7 +653,12 @@ export class MemoryAcademicStore
     if (patch.qualityScore !== undefined) next.qualityScore = patch.qualityScore;
     if (patch.extraction !== undefined) next.extraction = { ...patch.extraction };
     if (patch.fullTextUrl !== undefined) next.fullTextUrl = patch.fullTextUrl;
+    if (patch.fullText !== undefined) next.fullText = clampAcademicLiteratureFullText(patch.fullText);
+    if (patch.fullTextAt !== undefined) next.fullTextAt = patch.fullTextAt;
+    if (patch.fullTextSource !== undefined) next.fullTextSource = patch.fullTextSource;
     if (patch.citationCount !== undefined) next.citationCount = patch.citationCount;
+    if (patch.aiSummary !== undefined) next.aiSummary = patch.aiSummary;
+    if (patch.aiSummaryAt !== undefined) next.aiSummaryAt = patch.aiSummaryAt;
     this.literature.set(entry.id, next);
     return copy(next);
   }
@@ -883,11 +903,15 @@ export class MemoryAcademicStore
     return true;
   }
 
-  /** Library listing: newest import first; citeKey tie-breaks equal importedAt stamps. */
-  private listLiterature(uid: string, projectId: string): AcademicLiteratureEntry[] {
+  /**
+   * Library listing: newest import first; citeKey tie-breaks equal importedAt
+   * stamps. Rows are projected through toLiteratureListEntry, so the fullText body
+   * is NEVER part of a list response (plan/1.0.29) — only hasFullText/fullTextChars.
+   */
+  private listLiterature(uid: string, projectId: string): AcademicLiteratureListEntry[] {
     return this.literatureFor(uid, projectId)
       .sort((a, b) => b.importedAt - a.importedAt || a.citeKey.localeCompare(b.citeKey))
-      .map(copy);
+      .map((entry) => toLiteratureListEntry(copy(entry)));
   }
 
   /** Resolves id-or-citeKey and copies, so callers never hold the stored object. */

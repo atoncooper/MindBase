@@ -19,7 +19,7 @@ export function createCodeAgent(
     name: "code",
     description: agentEntry("code").description,
     runtime,
-    toolNames: ["run_code"],
+    toolNames: ["run_code", "cloud_save_code", "ask_user"],
     purpose: "code",
     context,
     buildSystemPrompt: () => Promise.resolve(prompts.render("agents/code", {})),

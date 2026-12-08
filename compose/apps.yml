@@ -311,6 +311,7 @@ services:
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - AI_GATEWAY__BASE_URL=http://106.53.220.71:18080/v1
       - MILVUS__URI=${MILVUS__URI:-http://milvus:19530}
+      - MILVUS__SSL=true
       - APPCLOUD__LOG__OUTPUT=both
       - APPCLOUD__SERVER__TLS__ENABLED=true
       - APPCLOUD__SERVER__TLS__CERT=/app/certs/server.crt

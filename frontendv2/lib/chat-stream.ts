@@ -382,7 +382,7 @@ function usageFromFrame(raw: unknown): ChatUsage | null {
  * normally wins; this is only a safety net when the server sends nothing at all.
  * Tool execution time is exempt (see chat-view's active-tool tracking).
  */
-export const STREAM_IDLE_TIMEOUT_MS = 130_000;
+export const STREAM_IDLE_TIMEOUT_MS = 310_000;
 
 /**
  * Consume a ReadableStream of SSE `data: {...}` frames and dispatch typed

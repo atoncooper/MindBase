@@ -129,6 +129,7 @@ describe("/academic ai routes", () => {
     const urls = [
       BASE + "/projects/" + project.id + "/ai/search-strategy",
       BASE + "/projects/" + project.id + "/ai/literature-summary",
+      BASE + "/projects/" + project.id + "/ai/literature-summaries",
       BASE + "/projects/" + project.id + "/ai/screening-suggestions",
       BASE + "/documents/" + document.id + "/ai/review",
       BASE + "/documents/" + document.id + "/ai/citation-suggestions",
@@ -164,6 +165,85 @@ describe("/academic ai routes", () => {
     const missing = await post(app, base, {});
     expect(missing.statusCode).toBe(400);
     expect(missing.json().detail).toContain("literatureId");
+  });
+
+  it("persists the single summary only with body.persist=true", async () => {
+    const { app, store, project, first } = await buildApp();
+    const base = BASE + "/projects/" + project.id + "/ai/literature-summary";
+    const readOnly = await post(app, base, { literatureId: first.id });
+    expect(readOnly.statusCode).toBe(200);
+    expect((await store.get(UID, project.id, first.id))?.aiSummary).toBeUndefined();
+
+    const persisted = await post(app, base, { literatureId: first.id, persist: true });
+    expect(persisted.statusCode).toBe(200);
+    expect(persisted.json().literatureId).toBe(first.id);
+    const stored = await store.get(UID, project.id, first.id);
+    expect(stored?.aiSummary).toContain("研究问题：P");
+    expect(stored?.aiSummaryAt).toBe(persisted.json().generatedAt);
+
+    expect((await post(app, base, { literatureId: first.id, persist: "yes" })).statusCode).toBe(400);
+  });
+
+  it("batch-summarizes literature, persists cards and validates the body", async () => {
+    const { app, store, project, first, second } = await buildApp();
+    const base = BASE + "/projects/" + project.id + "/ai/literature-summaries";
+    const ok = await post(app, base, { limit: 2 });
+    expect(ok.statusCode).toBe(200);
+    const body = ok.json();
+    expect(body.projectId).toBe(project.id);
+    expect(body.summaries).toHaveLength(2);
+    expect(body.summaries.every((summary: { cached: boolean }) => summary.cached === false)).toBe(true);
+    expect(body.failed).toEqual([]);
+    expect(typeof body.generatedAt).toBe("number");
+    expect(body.summaries[0]).toMatchObject({ basedOnAbstracts: true, problem: "P" });
+    const stored = await store.get(UID, project.id, first.id);
+    expect(stored?.aiSummary).toContain("研究问题：P");
+    expect(typeof stored?.aiSummaryAt).toBe("number");
+
+    // default scope is empty now; explicit ids come back cached without an LLM call
+    expect((await post(app, base, {})).statusCode).toBe(400);
+    const cached = await post(app, base, { literatureIds: [first.id, second.citeKey] });
+    expect(cached.statusCode).toBe(200);
+    expect(cached.json().summaries.map((summary: { cached: boolean }) => summary.cached)).toEqual([
+      true,
+      true,
+    ]);
+
+    // body validation
+    expect((await post(app, base, { literatureIds: "not-an-array" })).statusCode).toBe(400);
+    expect(
+      (
+        await post(app, base, {
+          literatureIds: Array.from({ length: 11 }, (_value, index) => "id-" + index),
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect((await post(app, base, { limit: 0 })).statusCode).toBe(400);
+    expect((await post(app, base, { limit: 11 })).statusCode).toBe(400);
+    expect((await post(app, base, { limit: 1.5 })).statusCode).toBe(400);
+    expect((await post(app, base, { limit: "3" })).statusCode).toBe(400);
+    expect((await post(app, base, { force: "yes" })).statusCode).toBe(400);
+    expect((await post(app, base, { literatureIds: ["missing-id"] })).statusCode).toBe(404);
+    expect(
+      (await post(app, BASE + "/projects/missing/ai/literature-summaries", {})).statusCode,
+    ).toBe(404);
+  });
+
+  it("maps batch gateway/model failures to 503/502", async () => {
+    const disabled = await buildApp({ enabled: false });
+    const disabledResponse = await post(
+      disabled.app,
+      BASE + "/projects/" + disabled.project.id + "/ai/literature-summaries",
+      {},
+    );
+    expect(disabledResponse.statusCode).toBe(503);
+    const failing = await buildApp({ fail: true });
+    const failingResponse = await post(
+      failing.app,
+      BASE + "/projects/" + failing.project.id + "/ai/literature-summaries",
+      {},
+    );
+    expect(failingResponse.statusCode).toBe(502);
   });
 
   it("returns screening suggestions and validates literatureIds", async () => {

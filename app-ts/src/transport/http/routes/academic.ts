@@ -377,6 +377,13 @@ export function registerAcademicRoutes(
     return run(reply, () => deps.academic.verifyLiterature(uid, projectId, decodeURIComponent(ref)));
   });
 
+  app.get("/academic/projects/:projectId/literature/:ref", async (req, reply) => {
+    const uid = requireUid(reply);
+    if (!uid) return reply;
+    const { projectId, ref } = req.params as { projectId: string; ref: string };
+    return run(reply, async () => ({ entry: await deps.academic.getLiterature(uid, projectId, decodeURIComponent(ref)) }));
+  });
+
   app.patch("/academic/projects/:projectId/literature/:ref", async (req, reply) => {
     const uid = requireUid(reply);
     if (!uid) return reply;

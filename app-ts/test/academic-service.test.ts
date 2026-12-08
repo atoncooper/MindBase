@@ -186,6 +186,35 @@ describe("academic service: literature", () => {
     expect(page.entries[0].importedAt).toBeGreaterThanOrEqual(page.entries[1].importedAt);
   });
 
+ it("list rows project full text out but expose hasFullText/fullTextChars", async () => {
+    const { store, service } = setup();
+    const { project } = await service.createProject(UID, { title: "A" });
+    const longText = "x".repeat(250_000);
+    const added = await store.add(UID, project.id, {
+      title: "Full Text Paper",
+      doi: "10.1/fulltext",
+      fullText: longText,
+      fullTextAt: 123,
+      fullTextSource: "unpaywall",
+      fullTextUrl: "https://repo.test/paper.pdf",
+    });
+
+    // single-entry reads keep the body (clamped by the adapter)
+    const full = await store.get(UID, project.id, added.entry.id);
+    expect(full?.fullText).toHaveLength(200_000);
+
+    const page = await service.listLiterature(UID, project.id, {});
+    const row = page.entries.find((entry) => entry.id === added.entry.id)!;
+    expect(row).toMatchObject({
+      hasFullText: true,
+      fullTextChars: 200_000,
+      fullTextSource: "unpaywall",
+      fullTextUrl: "https://repo.test/paper.pdf",
+    });
+    // The list payload must NOT serialize the ~200k body.
+    expect((row as { fullText?: string }).fullText).toBeUndefined();
+  });
+
  it("verifies a DOI only when Crossref returns the same title", async () => {
     const { service, client } = setup();
     const { project } = await service.createProject(UID, { title: "A" });

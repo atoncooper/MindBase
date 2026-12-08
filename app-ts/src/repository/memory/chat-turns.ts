@@ -7,6 +7,7 @@ import type {
   ChatTurnPatch,
   ChatTurnRepository,
 } from "../chat-turns.js";
+import { splitChatTurnPatch } from "../chat-turns.js";
 
 /** In-process implementation for tests and MongoDB-unreachable boots. */
 export class MemoryChatTurnRepository implements ChatTurnRepository {
@@ -30,11 +31,12 @@ export class MemoryChatTurnRepository implements ChatTurnRepository {
   async update(turnId: string, patch: ChatTurnPatch): Promise<ChatTurn | undefined> {
     const current = this.turns.get(turnId);
     if (!current) return undefined;
-    const next: ChatTurn = { ...current, updatedAt: Date.now() };
-    for (const [key, value] of Object.entries(patch)) {
-      if (value === null) delete (next as unknown as Record<string, unknown>)[key];
-      else if (value !== undefined) (next as unknown as Record<string, unknown>)[key] = value;
-    }
+    // Same patch semantics as the Mongo adapter (shared splitter): undefined =
+    // unchanged, null = clear, otherwise overwrite. The opaque checkpoint value
+    // is stored verbatim (JSON safety is the caller's contract).
+    const { set, unset } = splitChatTurnPatch(patch);
+    const next: ChatTurn = { ...current, ...(set as Partial<ChatTurn>), updatedAt: Date.now() };
+    for (const key of unset) delete (next as unknown as Record<string, unknown>)[key];
     this.turns.set(turnId, next);
     return { ...next };
   }
