@@ -22,6 +22,9 @@ describe("chat sessions REST contract (Python /chat/sessions + /chat/history par
     expect(s.title).toBe("我的会话");
     expect(s.status).toBe("active");
     expect(s.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    // Explicit UTC zone: a naive value would be parsed as local time by browsers.
+    expect(s.created_at?.endsWith("Z")).toBe(true);
+    expect(s.updated_at?.endsWith("Z")).toBe(true);
     expect(s.last_message_at).toBeNull();
   });
 

@@ -159,4 +159,96 @@ describe("ChatTurnManager", () => {
     expect(await manager.activeTurn("s1", "u2")).toBeUndefined();
     await manager.cancel(turn.id, "u1");
   });
+
+  it("persists one checkpoint per step and stores the latest snapshot", async () => {
+    const checkpoints: Array<{ messages: unknown[]; stepIndex: number; savedAt: number }> = [
+      { messages: [{ role: "user", content: "q" }], stepIndex: 1, savedAt: 100 },
+      // Same step index again must NOT cause a second write (per-step throttle).
+      { messages: [{ role: "user", content: "q" }], stepIndex: 1, savedAt: 101 },
+      {
+        messages: [{ role: "user", content: "q" }, { role: "assistant", content: "a" }],
+        stepIndex: 2,
+        savedAt: 102,
+      },
+    ];
+    const chat = {
+      async *askStream(req: { onCheckpoint?: (checkpoint: (typeof checkpoints)[number]) => void }) {
+        for (const checkpoint of checkpoints) req.onCheckpoint?.(checkpoint);
+        yield { type: "chunk", content: "ok" } as SseFrame;
+        yield { type: "done" } as SseFrame;
+      },
+    } as unknown as ChatService;
+    const turns = new MemoryChatTurnRepository();
+    const written: unknown[] = [];
+    const originalUpdate = turns.update.bind(turns);
+    turns.update = async (id, patch) => {
+      if (patch.checkpoint !== undefined) written.push(patch.checkpoint);
+      return originalUpdate(id, patch);
+    };
+    const { manager } = buildManager(chat, { turns });
+    const turn = await manager.start({ query: "q", uid: "u1", sessionId: "s1" });
+    for (let i = 0; i < 100; i += 1) {
+      const status = await manager.getTurn(turn.id, "u1");
+      if (status?.status === "done" || status?.status === "failed") break;
+      await sleep(10);
+    }
+    const saved = await turns.get(turn.id);
+    expect(saved?.status).toBe("done");
+    // Exactly steps 1 and 2 reached storage; the repeated step 1 was throttled.
+    expect(written).toHaveLength(2);
+    expect(saved?.checkpoint).toEqual(checkpoints[2]);
+  });
+
+  it("drops a non-JSON-serializable checkpoint without failing the turn", async () => {
+    const circular: Record<string, unknown> = { messages: [], stepIndex: 1, savedAt: 1 };
+    circular.self = circular;
+    const chat = {
+      async *askStream(req: { onCheckpoint?: (checkpoint: unknown) => void }) {
+        req.onCheckpoint?.(circular);
+        req.onCheckpoint?.({ messages: [{ role: "user", content: "q" }], stepIndex: 2, savedAt: 2 });
+        yield { type: "chunk", content: "ok" } as SseFrame;
+        yield { type: "done" } as SseFrame;
+      },
+    } as unknown as ChatService;
+    const turns = new MemoryChatTurnRepository();
+    const { manager } = buildManager(chat, { turns });
+    const turn = await manager.start({ query: "q", uid: "u1", sessionId: "s1" });
+    for (let i = 0; i < 100; i += 1) {
+      const status = await manager.getTurn(turn.id, "u1");
+      if (status?.status === "done" || status?.status === "failed") break;
+      await sleep(10);
+    }
+    const saved = await turns.get(turn.id);
+    expect(saved?.status).toBe("done");
+    // The circular snapshot was dropped; the next valid step still persisted.
+    expect(saved?.checkpoint).toEqual({ messages: [{ role: "user", content: "q" }], stepIndex: 2, savedAt: 2 });
+  });
+
+  it("keeps generating when checkpoint persistence throws", async () => {
+    const chat = {
+      async *askStream(req: { onCheckpoint?: (checkpoint: unknown) => void }) {
+        req.onCheckpoint?.({ messages: [], stepIndex: 1, savedAt: 1 });
+        yield { type: "chunk", content: "still here" } as SseFrame;
+        yield { type: "done" } as SseFrame;
+      },
+    } as unknown as ChatService;
+    const turns = new MemoryChatTurnRepository();
+    const originalUpdate = turns.update.bind(turns);
+    turns.update = async (id, patch) => {
+      if (patch.checkpoint !== undefined) throw new Error("storage down");
+      return originalUpdate(id, patch);
+    };
+    const { manager } = buildManager(chat, { turns });
+    const turn = await manager.start({ query: "q", uid: "u1", sessionId: "s1" });
+    for (let i = 0; i < 100; i += 1) {
+      const status = await manager.getTurn(turn.id, "u1");
+      if (status?.status === "done" || status?.status === "failed") break;
+      await sleep(10);
+    }
+    const saved = await turns.get(turn.id);
+    expect(saved?.status).toBe("done");
+    expect(saved?.checkpoint).toBeUndefined();
+    const wire = await attach(manager, turn.id, "u1", 0);
+    expect(wire).toContain("still here");
+  });
 });

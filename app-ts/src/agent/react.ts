@@ -1,4 +1,4 @@
-import { streamText, stepCountIs, type ModelMessage, type UserContent, type LanguageModel } from "ai";
+import { streamText, generateText, stepCountIs, type ModelMessage, type UserContent, type LanguageModel } from "ai";
 import { aiTelemetry } from "../llm/tracing.js";
 import { config } from "../config/index.js";
 import { maxOutputTokensFor } from "../utils/degrade.js";
@@ -71,6 +71,12 @@ export interface ReactAgentOptions {
    * An explicit `model` (test injection) wins and skips the resolver entirely.
    */
   resolveModel ?: (input: AgentInvokeInput) => Promise<LanguageModel | undefined>;
+  /**
+   * Retry-judge override (tests / specialised deployments). The default is one
+   * low-temperature platform-gateway `generateText` call under a 5s budget that
+   * answers continue/abort; a thrown error always defaults to "continue".
+   */
+  retryJudge ?: (context: RetryJudgeContext) => Promise<RetryVerdict>;
 }
 
 /** Wiring for a sub-agent's private context + read access to the shared session summary. */
@@ -108,6 +114,109 @@ export function isRetryableError(message: string): boolean {
 /** Context-window exhaustion gets its own fallback (history trim + one retry), not the generic fatal path. */
 export function isContextLengthError(message: string): boolean {
   return /context length|context window|maximum context|too many tokens|token limit|prompt is too long/i.test(message);
+}
+
+
+/**
+ * Provider connection failure classification for the long-horizon retry loop.
+ *
+ * Only transport-ish failures qualify for the bounded exponential-backoff retry
+ * (network / connectivity, timeouts, rate limits, 5xx, dropped sockets). Fatal
+ * classes are excluded explicitly even when their wording happens to contain a
+ * connectivity word: context-length (handled by the history-trim fallback),
+ * auth / bad-request / not-found (retrying cannot help).
+ */
+export function isProviderConnectionError(message: string): boolean {
+  if (!message) return false;
+  if (isContextLengthError(message)) return false;
+  if (/status code: 40[0134]\b|invalid api key|unauthorized|forbidden|invalid request|not found/i.test(message)) {
+    return false;
+  }
+  return /connect|connection|timeout|timed out|fetch failed|econn|enotfound|eai_again|network|socket|reset by peer|other side closed|premature close|terminated|\b429\b|rate.?limit|overloaded|status code: 5\d\d|internal server error|bad gateway|service unavailable|gateway timeout/i.test(
+    message,
+  );
+}
+
+/** Verdict of the optional retry judge: retry once more, or fail the turn now. */
+export type RetryVerdict = "continue" | "abort";
+
+/** Context handed to the retry judge (default: one platform-gateway LLM call). */
+export interface RetryJudgeContext {
+  agentName: string;
+  /** 1-based attempt that already failed */
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  /** last provider error message */
+  errorMessage: string;
+  /** assistant text already committed to the client from completed steps */
+  committedText: string;
+  /** completed ReAct steps so far (monotonic across retries) */
+  stepIndex: number;
+  uid?: string;
+  /** turn-level cancellation; aborts the judge immediately */
+  signal?: AbortSignal;
+}
+
+/** Hard budget for the stability probe: the judge must never stall the turn. */
+const RETRY_JUDGE_TIMEOUT_MS = 5_000;
+
+/**
+ * Default retry judge: ONE low-temperature platform-gateway call (never the
+ * possibly-broken Coding Plan model) decides whether another attempt is
+ * worthwhile. The judge is an optimisation, not a gate: any failure (timeout,
+ * network, unparsable answer) defaults to "continue" at the caller.
+ */
+async function defaultRetryJudge(ctx: RetryJudgeContext): Promise<RetryVerdict> {
+  const timeout = AbortSignal.timeout(RETRY_JUDGE_TIMEOUT_MS);
+  const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+  const result = await generateText({
+    model: createGatewayModel("agent_retry_judge", { uid: ctx.uid }),
+    system:
+      "你是模型调用稳定性判断器。用户的一轮 AI 对话因网络/供应商连接问题中断，系统准备再试一次。" +
+      "判断是否值得继续重试。只输出一个词：continue（值得重试）或 abort（建议终止）。",
+    prompt:
+      `错误信息：${ctx.errorMessage.slice(0, 500)}\n` +
+      `已尝试：${ctx.attempt}/${ctx.maxAttempts} 次\n` +
+      `已完成步骤：${ctx.stepIndex} 个\n` +
+      `已生成正文：${ctx.committedText.length} 字\n` +
+      "若是临时网络抖动、超时、限流或 5xx，输出 continue；若同一错误持续出现且服务疑似不可用，输出 abort。",
+    // Thinking models spend completion budget on reasoning before the answer;
+    // too small a cap would truncate to an empty verdict. The 5s deadline is
+    // the real cost bound, and an unparsable answer defaults to "continue".
+    maxOutputTokens: 64,
+    temperature: 0,
+    maxRetries: 0,
+    abortSignal: signal,
+    ...aiTelemetry("agent.retry_judge"),
+  });
+  const text = (result.text ?? "").trim().toLowerCase();
+  if (/\babort\b|终止|停止|放弃|不要重试|不建议/.test(text)) return "abort";
+  return "continue";
+}
+
+/** Abortable backoff sleep: resolves immediately when the turn is cancelled. */
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    timer = setTimeout(finish, ms);
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+}
+
+/** One-line, length-capped error text for retry frames / terminal messages. */
+function shortError(message: string, max = 160): string {
+  const text = message.replace(/\s+/g, " ").trim();
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
 
 /** Compact single-line args preview for the step timeline (truncated). */
@@ -173,6 +282,7 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
     const model: LanguageModel = resolved ?? createGatewayModel(opts.purpose, { uid: input.uid });
     const ctx = {
       uid: input.uid,
+      userQuery: input.query,
       chatSessionId: input.chatSessionId,
       ...(input.academicProjectId ? { academicProjectId: input.academicProjectId } : {}),
       ...(input.model ? { model: input.model } : {}),
@@ -236,22 +346,64 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
     // so version — not position — is the dedupe key).
     let lastPlanVersion = -1;
 
+    // ---- Run-scoped state that must survive provider-retry attempts ----------
+    // Committed ReAct steps (assistant + tool messages): a retried attempt
+    // resumes from here instead of replaying the whole turn, so completed tool
+    // steps are never executed twice. Text from completed steps is replayed to
+    // the client after the retry's reset frame and seed the next attempt's
+    // fullText, keeping the user-visible answer continuous across reconnects.
+    const checkpointMessages: ModelMessage[] = [];
+    let committedText = "";
+    let checkpointStepIndex = 0;
+    // Step numbering + tool bookkeeping are run-scoped: after a retry the next
+    // tool step continues the timeline (step 4, 5, …) instead of colliding with
+    // step numbers the frontend already rendered.
+    let stepNo = 0;
+    /** toolCallId → start timestamp, for the done frame's durationMs */
+    const toolStarts = new Map<string, number>();
+    // toolCallId -> step number allocated at tool-input-start (AI SDK v5 emits
+    // the tool name early, then streams arguments for a long time). Reporting
+    // the step start there keeps the idle watchdog from aborting during long
+    // code/HTML argument generation, which used to look like a stalled stream.
+    const toolStepNos = new Map<string, number>();
+    // delegate_to_agent live tracking → `delegate` frames (frontend shows how
+    // many sub-agents are running). Sequential loop keeps this at 0/1 today,
+    // but the protocol counts properly if tool calls ever run in parallel.
+    let activeDelegates = 0;
+    let delegateSeq = 0;
+    let lastDelegateAgent = "";
+    // -------------------------------------------------------------------------
+
     // One streaming attempt: consumes fullStream, forwards frames, returns the outcome.
     // Collector state (sources/artifacts/interactions) survives across attempts — tool
     // results from a failed attempt stay valid; only the assistant TEXT is reset.
     // `history` comes in per-attempt so the context-length fallback can trim it.
     async function* runAttempt(history: AgentInvokeInput["history"]): AsyncGenerator<SseFrame, AttemptOutcome> {
-      const messages: ModelMessage[] = [
+      const baseMessages: ModelMessage[] = [
         ...ownEntries.map((e) => ({ role: e.role, content: e.content }) as ModelMessage),
         ...toModelHistory(history),
         { role: "user", content: userContent } as ModelMessage,
       ];
-      const stepLimit = opts.maxSteps ?? maxStepsFor(opts.name);
+      // Resume point: replayed completed steps ride after the base history. The
+      // provider sees its own earlier assistant/tool messages and continues —
+      // no tool re-execution (the AI SDK treats them as history, not as calls).
+      const messages: ModelMessage[] = [...baseMessages, ...checkpointMessages];
+      // The step budget is per RUN, not per attempt: completed steps already
+      // consumed part of it, so a retry only gets the remainder.
+      const stepLimit = Math.max(1, (opts.maxSteps ?? maxStepsFor(opts.name)) - checkpointStepIndex);
+      // AI SDK step response messages are cumulative WITHIN one streamText call;
+      // each attempt starts a fresh list, so append only the new slice.
+      let pushedResponseMessages = 0;
       const result = streamText({
         model,
         system,
         messages,
         tools,
+        // The provider-level retry is disabled: the outer loop owns retries so
+        // each one can checkpoint, back off, consult the judge and emit a
+        // `retry` frame (AI SDK's built-in retries are silent and unbounded
+        // with respect to the turn budget).
+        maxRetries: 0,
         temperature: config.llm.temperature,
         ...(input.reasoningEffort !== undefined
           ? {
@@ -273,6 +425,38 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
         ...aiTelemetry(`agent.${opts.name}`),
         // structured interaction ends the turn normally (round-based ask_user)
         stopWhen: [stepCountIs(stepLimit), stopOnToolCall("ask_user")],
+        // Step-boundary checkpoint: after every completed ReAct step append its
+        // response messages + text to the run-scoped resume state and notify the
+        // durable-turn layer. This is what turns a provider disconnect into a
+        // resume instead of a full replay.
+        onStepFinish: (step) => {
+          try {
+            const responseMessages = (step.response?.messages ?? []) as ModelMessage[];
+            // Cumulative within this streamText call → append only the new slice.
+            if (responseMessages.length > pushedResponseMessages) {
+              checkpointMessages.push(...responseMessages.slice(pushedResponseMessages));
+              pushedResponseMessages = responseMessages.length;
+            }
+            committedText += step.text ?? "";
+            checkpointStepIndex += 1;
+            try {
+              input.onCheckpoint?.({
+                messages: [...checkpointMessages],
+                stepIndex: checkpointStepIndex,
+                savedAt: Date.now(),
+              });
+            } catch (err) {
+              // Persistence must never break generation: fire-and-forget hook.
+              createLogger("AGENT").warn(
+                `[AGENT/${opts.name}] checkpoint hook failed: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          } catch (err) {
+            createLogger("AGENT").warn(
+              `[AGENT/${opts.name}] checkpoint capture failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        },
         onError: ({ error }) => {
           // a cancellation is expected: don't log it as a stream failure
           if (input.signal?.aborted) return;
@@ -280,19 +464,12 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
         },
       });
 
-      let stepNo = 0;
-      // delegate_to_agent live tracking → `delegate` frames (frontend shows how
-      // many sub-agents are running). Sequential loop keeps this at 0/1 today,
-      // but the protocol counts properly if tool calls ever run in parallel.
-      let activeDelegates = 0;
-      let delegateSeq = 0;
-      let lastDelegateAgent = "";
-      /** toolCallId → start timestamp, for the done frame's durationMs */
-      const toolStarts = new Map<string, number>();
       let hadError = false;
       let aborted = false;
       let errorMessage = "";
-      let fullText = "";
+      // Resume the visible answer from the committed prefix; this attempt's
+      // deltas append to it.
+      let fullText = committedText;
       let usage: AttemptOutcome["usage"];
 
       for await (const part of result.fullStream) {
@@ -311,15 +488,37 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
             if (text) yield { type: "reasoning", content: text };
             break;
           }
-          case "tool-call": {
-            stepNo += 1;
-            const toolInput = (p.input ?? p.args) as Record<string, unknown> | undefined;
+          case "tool-input-start": {
             const toolCallId = typeof p.toolCallId === "string" ? p.toolCallId : "";
-            if (toolCallId) toolStarts.set(toolCallId, Date.now());
+            if (!toolCallId || toolStepNos.has(toolCallId)) break;
+            stepNo += 1;
+            toolStepNos.set(toolCallId, stepNo);
+            toolStarts.set(toolCallId, Date.now());
             yield {
               type: "step",
               step: {
                 step: stepNo,
+                action: String(p.toolName ?? ""),
+                status: "start",
+              },
+            };
+            break;
+          }
+          case "tool-call": {
+            const toolInput = (p.input ?? p.args) as Record<string, unknown> | undefined;
+            const toolCallId = typeof p.toolCallId === "string" ? p.toolCallId : "";
+            const alreadyStarted = toolCallId !== "" ? toolStepNos.get(toolCallId) : undefined;
+            const step = alreadyStarted ?? (stepNo += 1);
+            if (toolCallId !== "" && alreadyStarted === undefined) {
+              toolStepNos.set(toolCallId, step);
+              toolStarts.set(toolCallId, Date.now());
+            }
+            // Second start frame for the same step merges args on the frontend;
+            // the watchdog resets while the tool-input arguments were streaming.
+            yield {
+              type: "step",
+              step: {
+                step,
                 action: String(p.toolName ?? ""),
                 status: "start",
                 query: typeof toolInput?.query === "string" ? (toolInput.query as string) : undefined,
@@ -337,6 +536,7 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
           case "tool-result": {
             const toolCallId = typeof p.toolCallId === "string" ? p.toolCallId : "";
             const startedAt = toolStarts.get(toolCallId);
+            const resultStep = (toolCallId !== "" ? toolStepNos.get(toolCallId) : undefined) ?? stepNo;
             yield {
               type: "step",
               step: (() => {
@@ -348,7 +548,7 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
                   action === "run_code" ||
                   action === "run_skill_code";
                 return {
-                  step: stepNo,
+                  step: resultStep,
                   action,
                   status: "done",
                   durationMs: startedAt ? Date.now() - startedAt : undefined,
@@ -420,20 +620,50 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
       };
     }
 
-    // Turn-level retry (mirrors Python error_node): retryable failures abort the attempt,
-    // emit a `reset` frame (frontend clears streamed text) and re-run from scratch.
-    let attempt = 0;
+    // Turn-level retry (mirrors Python error_node): retryable failures abort the
+    // attempt, emit a `reset` frame (frontend clears streamed text) and re-run.
+    //
+    // Two retry classes, in this order:
+    //  1) provider connection failures → long-horizon bounded exponential
+    //     backoff (agent.providerRetry, 16 attempts by default) with an optional
+    //     LLM judge and mid-turn resume from the last completed step;
+    //  2) context-length / other retryable failures → the legacy turnRetries
+    //     budget (one extra attempt by default).
+    const providerRetry = config.agent.providerRetry;
+    let attempt = 0; // attempts already started (0 before the first one)
     let last: AttemptOutcome | null = null;
     let history = input.history;
     let contextTrimmed = false;
+    // Set when the retry branch already emitted reset + committed-text replay;
+    // otherwise the top of the loop emits the plain reset frame.
+    let resetReplayed = false;
+    // Clear terminal message for exhaustion / judge-abort (overrides last error).
+    let terminalError: string | undefined;
+
+    const abortedOutcome = (): AttemptOutcome => ({
+      hadError: false,
+      aborted: true,
+      errorMessage: "",
+      retryable: false,
+      fullText: committedText,
+    });
+
     while (true) {
-      if (attempt > 0) yield { type: "reset" };
+      if (attempt > 0 && !resetReplayed) {
+        yield { type: "reset" };
+        // The next attempt resumes from the checkpoint, so it will not regenerate
+        // the committed prefix; replay it after the reset to keep the answer whole
+        // (provider retries already did this before their backoff).
+        if (committedText) yield { type: "chunk", content: committedText };
+      }
+      resetReplayed = false;
+      attempt += 1;
       let outcome: AttemptOutcome;
       try {
         outcome = yield* runAttempt(history);
       } catch (err) {
         if (input.signal?.aborted || (err as { name?: string }).name === "AbortError") {
-          last = { hadError: false, aborted: true, errorMessage: "", retryable: false, fullText: "" };
+          last = abortedOutcome();
           break;
         }
         throw err;
@@ -448,13 +678,106 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
       if (isContextLengthError(outcome.errorMessage) && history.length > 0 && !contextTrimmed) {
         contextTrimmed = true;
         history = history.slice(-Math.max(1, Math.ceil(history.length / 2)));
-        attempt += 1;
         createLogger("AGENT").warn(`[AGENT/${opts.name}] context length exceeded, trimmed history to ${history.length} entries, retrying`);
         continue;
       }
 
-      if (outcome.retryable && attempt < config.agent.turnRetries) {
-        attempt += 1;
+      // Provider connection failures: bounded exponential backoff, optional LLM
+      // judge, and mid-turn resume from the checkpoint (completed steps are NOT
+      // re-executed; the retried attempt starts from checkpointMessages).
+      if (outcome.retryable && isProviderConnectionError(outcome.errorMessage)) {
+        if (attempt >= providerRetry.maxAttempts) {
+          terminalError = `模型服务连续 ${providerRetry.maxAttempts} 次连接失败，已终止。请稍后重试（最后错误：${shortError(outcome.errorMessage, 200)}）`;
+          createLogger("AGENT").error(
+            `[AGENT/${opts.name}] provider retries exhausted after ${attempt} attempts: ${shortError(outcome.errorMessage)}`,
+          );
+          break;
+        }
+        const delayMs = Math.min(providerRetry.maxDelayMs, providerRetry.baseDelayMs * 2 ** (attempt - 1));
+        // The judge is a stability probe, never a gate: any judge failure (timeout,
+        // network, unparsable answer) defaults to continuing with the retry.
+        if (providerRetry.judge) {
+          const judge = opts.retryJudge ?? defaultRetryJudge;
+          let verdict: RetryVerdict = "continue";
+          try {
+            verdict = await judge({
+              agentName: opts.name,
+              attempt,
+              maxAttempts: providerRetry.maxAttempts,
+              delayMs,
+              errorMessage: outcome.errorMessage,
+              committedText,
+              stepIndex: checkpointStepIndex,
+              ...(input.uid !== undefined ? { uid: input.uid } : {}),
+              ...(input.signal ? { signal: input.signal } : {}),
+            });
+          } catch (err) {
+            createLogger("AGENT").warn(
+              `[AGENT/${opts.name}] retry judge failed (default continue): ${err instanceof Error ? err.message : String(err)}`,
+            );
+            verdict = "continue";
+          }
+          if (input.signal?.aborted) {
+            last = abortedOutcome();
+            break;
+          }
+          if (verdict === "abort") {
+            terminalError = `连接持续失败，重试判断器建议终止本轮（已尝试 ${attempt} 次，最后错误：${shortError(outcome.errorMessage, 200)}）`;
+            createLogger("AGENT").warn(`[AGENT/${opts.name}] retry judge requested abort after ${attempt} attempts`);
+            break;
+          }
+        }
+        // Keep the SSE stream alive across the backoff: the retry frame is a real
+        // frame (idle watchdog / proxies see activity). When text from completed
+        // steps was already shown, reset the client and replay that committed
+        // prefix so the user's answer continues seamlessly after the reconnect.
+        yield {
+          type: "retry",
+          attempt: attempt + 1,
+          maxAttempts: providerRetry.maxAttempts,
+          delayMs,
+          message: `模型服务连接中断，${Math.round(delayMs / 1000)} 秒后重试（第 ${attempt + 1}/${providerRetry.maxAttempts} 次尝试）`,
+        };
+        if (committedText) {
+          yield { type: "reset" };
+          yield { type: "chunk", content: committedText };
+          resetReplayed = true;
+        }
+        createLogger("AGENT").warn(
+          `[AGENT/${opts.name}] provider connection error (attempt ${attempt}/${providerRetry.maxAttempts}), retrying in ${delayMs}ms: ${shortError(outcome.errorMessage)}`,
+        );
+        // Long backoffs (up to 10 min) must not look like a dead stream: keep
+        // emitting retry frames every 30s so the SSE idle watchdog / proxies see
+        // activity until the next provider attempt.
+        let remaining = delayMs;
+        while (remaining > 0) {
+          const step = Math.min(30_000, remaining);
+          await sleepAbortable(step, input.signal);
+          if (input.signal?.aborted) {
+            last = abortedOutcome();
+            break;
+          }
+          remaining -= step;
+          if (remaining > 0) {
+            yield {
+              type: "retry",
+              attempt: attempt + 1,
+              maxAttempts: providerRetry.maxAttempts,
+              delayMs: remaining,
+              message: "等待模型服务恢复，约 " + Math.ceil(remaining / 1000) + " 秒后重试（第 " + (attempt + 1) + "/" + providerRetry.maxAttempts + " 次尝试）",
+            };
+          }
+        }
+        if (input.signal?.aborted) {
+          last = abortedOutcome();
+          break;
+        }
+        continue;
+      }
+
+      // Legacy budget for non-connection retryable failures (e.g. provider
+      // overload wordings outside the connection class): one extra attempt.
+      if (outcome.retryable && attempt <= config.agent.turnRetries) {
         createLogger("AGENT").warn(`[AGENT/${opts.name}] retryable error, retry attempt=${attempt}`);
         continue;
       }
@@ -500,7 +823,7 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
       yield { type: "interact", interact: interaction };
     }
     if (last!.hadError && !aborted) {
-      yield { type: "error", message: last!.errorMessage || "agent 执行失败" };
+      yield { type: "error", message: terminalError ?? (last!.errorMessage || "agent 执行失败") };
     } else if (!aborted && !fullText.trim() && collector.interactions.length === 0 && collector.artifacts.length === 0) {
       // loop ended without an answer (max steps reached / model produced nothing) —
       // an empty assistant bubble is worse than an explicit failure

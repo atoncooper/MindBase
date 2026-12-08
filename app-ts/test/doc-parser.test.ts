@@ -63,6 +63,38 @@ async function makeDocx(): Promise<Buffer> {
   return zip.generateAsync({ type: "nodebuffer" });
 }
 
+/**
+ * Minimal single-page PDF with one text run, valid enough for pdfjs (pdf-parse v2)
+ * to load: 5 objects + a byte-accurate xref table.
+ */
+function makePdf(text: string): Buffer {
+  const objects: string[] = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    "",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  const stream = "BT /F1 18 Tf 72 720 Td (" + text + ") Tj ET";
+  objects[3] = "<< /Length " + stream.length + " >>\nstream\n" + stream + "\nendstream";
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  for (let i = 0; i < objects.length; i += 1) {
+    offsets.push(pdf.length);
+    pdf += i + 1 + " 0 obj\n" + objects[i] + "\nendobj\n";
+  }
+  const xrefStart = pdf.length;
+  pdf += "xref\n0 " + (objects.length + 1) + "\n0000000000 65535 f \n";
+  for (const offset of offsets) pdf += String(offset).padStart(10, "0") + " 00000 n \n";
+  pdf +=
+    "trailer\n<< /Size " +
+    (objects.length + 1) +
+    " /Root 1 0 R >>\nstartxref\n" +
+    xrefStart +
+    "\n%%EOF\n";
+  return Buffer.from(pdf, "latin1");
+}
+
 describe("doc-parser", () => {
   it("pptx: slides in numeric order (slide10 after slide2), paragraphs joined, entities decoded", async () => {
     const buffer = await makePptx({
@@ -96,6 +128,16 @@ describe("doc-parser", () => {
     expect(text).toContain("正文段落，讲述向量检索。");
     expect(text).toContain("方法 | 召回");
   }, 30000); // docx(mammoth) 冷加载在全量套件负载下会超 5s 默认超时
+
+  it("pdf: extracts the text layer (pdf-parse v2 public entry)", async () => {
+    const { text, mime } = await parseDocument("paper.pdf", makePdf("Hello Fulltext World"));
+    expect(mime).toBe("application/pdf");
+    expect(text).toContain("Hello Fulltext World");
+  }, 30000); // pdfjs cold load in a loaded full suite can exceed the default timeout
+
+  it("pdf: a corrupt payload rejects instead of returning empty text", async () => {
+    await expect(parseDocument("broken.pdf", Buffer.from("not a pdf at all"))).rejects.toBeTruthy();
+  }, 30000);
 
   it("html: headings/lists/tables survive as structure", async () => {
     const { text } = await parseDocument(

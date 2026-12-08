@@ -278,5 +278,5 @@ function toWireMessage(m: ChatMessage, sessionId: string): WireMessage {
  * its naive-UTC datetimes, so the frontend parses both identically. */
 function iso(epoch: number | undefined): string | null {
   if (epoch === undefined) return null;
-  return new Date(epoch).toISOString().replace(/\.(\d{3})Z$/, ".$1");
+  return new Date(epoch).toISOString();
 }

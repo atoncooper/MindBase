@@ -132,6 +132,7 @@ export const EVENT_LABELS: Record<string, string> = {
 export const LITERATURE_SOURCE_LABELS: Record<string, string> = {
     crossref: "Crossref",
     openalex: "OpenAlex",
+    plos: "PLOS",
     arxiv: "arXiv",
     pubmed: "PubMed",
     europepmc: "Europe PMC",

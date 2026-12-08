@@ -82,6 +82,7 @@ export function createMainAgent(
       "cloud_file_read",
       "cloud_semantic_search",
       "cloud_similar_files",
+      "cloud_save_code",
       "docx_inspect",
       "office_export",
       "office_list_templates",

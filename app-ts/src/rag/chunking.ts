@@ -20,8 +20,11 @@ export class SemanticChunker {
   private readonly overlap: number;
 
   // Heading patterns: markdown # headings / Chinese-style chapter/section/part ordinal headings / fullwidth-bracket titles / numbered items
+  // Real headings only: Markdown headings, Chinese chapter lines, bracketed
+  // titles. Numbered lists ("1. ...") are deliberately excluded — treating them
+  // as headings fragments lists and pollutes sectionTitle/contentType.
   private static readonly TITLE_PATTERN =
-    /^(#{1,6}\s+.+|第[一二三四五六七八九十百千0-9]+[章节篇回].*|【[^】]{1,50}】|[0-9]{1,3}[.、][^\s].{0,80})\s*$/u;
+    /^(?:#{1,6}\s+.+|第[一二三四五六七八九十百千0-9]+[章节篇回部].*|【[^】]{1,50}】)\s*$/u;
 
   constructor(opts: ChunkOptions = {}) {
     this.targetSize = opts.targetSize ?? config.chunk.targetSize;
@@ -43,7 +46,6 @@ export class SemanticChunker {
     const merged = this.mergeAndSplitSegments(segments);
 
     return merged.map((body, i) => {
-      const { start, end } = this.locate(cleaned, body, i);
       const sectionTitle = this.detectSectionTitle(body);
       const contentType = this.detectContentType(body, i === 0, pageTitle);
       return {
@@ -51,8 +53,6 @@ export class SemanticChunker {
         embeddingText: this.buildEmbeddingText(body, videoTitle, pageTitle, sectionTitle),
         sectionTitle,
         contentType,
-        charStart: start,
-        charEnd: end,
       };
     });
   }
@@ -197,11 +197,6 @@ export class SemanticChunker {
   }
 
   // ---------- metadata ----------
-
-  private locate(text: string, body: string, chunkIndex: number): { start: number; end: number } {
-    const start = chunkIndex === 0 ? 0 : text.indexOf(body.slice(0, Math.min(30, body.length)), 0);
-    return { start: Math.max(0, start), end: Math.max(0, start) + body.length };
-  }
 
   private detectSectionTitle(body: string): string {
     const firstLine = body.split("\n")[0].trim();

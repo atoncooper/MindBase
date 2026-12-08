@@ -144,6 +144,10 @@ export class ResultCollector {
 
 export interface ToolRunContext {
   uid?: string;
+  /** Current user message (trusted user intent, never model-visible). Tools that
+   * write user-visible state use it to require an explicit user request, which
+   * keeps prompt-injected document/web content from triggering writes. */
+  userQuery?: string;
   chatSessionId?: string;
   /**
    * Academic research project the turn was asked from (research workbench chat

@@ -93,6 +93,34 @@ describe("coding plan resolver", () => {
     expect(res?.modelId).toBe("model-b");
   });
 
+  it("falls back to the gateway when an OpenCode endpoint preflight fails", async () => {
+    const resolve = createCodingPlanResolver({
+      plans: lookup({
+        getCodingPlan: async () =>
+          plan({ provider: "opencode_go", base_url: "https://opencode.ai/v1", model: "m" }),
+      }),
+      quota: quota(),
+      logger: silent,
+      probe: async () => false,
+    });
+    await expect(resolve({ uid: "1" })).resolves.toBeUndefined();
+  });
+
+  it("uses an OpenCode plan when the preflight succeeds", async () => {
+    const resolve = createCodingPlanResolver({
+      plans: lookup({
+        getCodingPlan: async () =>
+          plan({ provider: "opencode_go", base_url: "https://opencode.ai/v1", model: "m" }),
+      }),
+      quota: quota(),
+      logger: silent,
+      probe: async () => true,
+    });
+    const res = await resolve({ uid: "1" });
+    expect(res?.modelId).toBe("m");
+    expect(res?.model).toBeDefined();
+  });
+
   it("falls back to the gateway when the plan quota is exhausted", async () => {
     const resolve = createCodingPlanResolver({
       plans: lookup(),

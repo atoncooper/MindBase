@@ -76,8 +76,10 @@ import {
   createCloudFileReadTool,
   createCloudSemanticSearchTool,
   createCloudSimilarFilesTool,
+  createCloudSaveCodeTool,
 } from "../tools/cloud/index.js";
 import { createFetchPortWithDeepseekPrimary } from "../tools/web/deepseek.js";
+import { assertCloudBytesAllowed, assertCloudFileAllowed, isLogLikeFileName } from "../services/cloud-file-policy.js";
 import { HttpWebFetch } from "../tools/web/fetcher.js";
 import { AgentOrchestrator } from "../agent/orchestrator.js";
 import { AgentLifecycleManager } from "../agent/lifecycle.js";
@@ -508,7 +510,12 @@ export async function bootstrap() {
   registry.register(
     createOfficeListTemplatesTool(templateRegistry ? { registry: templateRegistry } : {}),
   );
-  log.info("[BOOT] office_export / office_list_templates tools registered (docx/xlsx/pptx -> cloud drive)");
+  // AI code/text persistence: html/css/js/py/json/md etc. -> user cloud drive.
+  // Logs and executables are rejected by the shared cloud-file policy.
+  registry.register(
+    createCloudSaveCodeTool({ cloud: appCloud, folders: cloudFolders }),
+  );
+  log.info("[BOOT] office_export / office_list_templates / cloud_save_code tools registered (cloud drive)");
   if (appCloud.configured) {
     log.info(
       `[BOOT] cloud tools registered: cloud_doc_summary / cloud_file_read / cloud_semantic_search / cloud_similar_files (app-cloud ${config.appCloud.baseUrl})`,
@@ -958,13 +965,30 @@ export async function bootstrap() {
       // batch, and multiple experiments never overwrite each other's logs.
       const batch = new Date(exp.createdAt).toISOString().slice(0, 10);
       const prefix = batch + "__" + exp.id + "__";
-      await upload(prefix + "stdout.log", exp.stdoutPreview ?? "");
-      await upload(prefix + "stderr.log", exp.stderrPreview ?? "");
-      await upload(prefix + "experiment.json", JSON.stringify(exp, null, 2), "application/json");
+      // Logs stay on the experiment record / log system — never mirrored into
+      // the user's cloud drive (policy: cloud holds code/results, not logs).
+      // Strip the log previews (and log-artifact metadata) from the archived
+      // experiment.json too, so no log text reaches the drive indirectly.
+      const cloudExperiment = {
+        ...exp,
+        stdoutPreview: undefined,
+        stderrPreview: undefined,
+        artifacts: (exp.artifacts ?? []).filter((artifact) => !isLogLikeFileName(artifact.name)),
+      };
+      await upload(prefix + "experiment.json", JSON.stringify(cloudExperiment, null, 2), "application/json");
       // Sandbox artifacts (figures/data): fetch the short-lived presigned URL and
       // archive the bytes in 04_结果 so results survive the sandbox lease. Files
       // whose URL is missing/expired stay as metadata on the run record.
       for (const artifact of exp.artifacts ?? []) {
+        try {
+          assertCloudFileAllowed(artifact.name, "application/octet-stream");
+        } catch (err) {
+          log.info(
+            "[EXPERIMENT] artifact skipped by cloud policy id=" + exp.id + " name=" + artifact.name + ": " +
+              (err instanceof Error ? err.message : err),
+          );
+          continue;
+        }
         if (!artifact.url) {
           files.push({
             name: artifact.name,
@@ -978,6 +1002,8 @@ export async function bootstrap() {
           if (!response.ok) throw new Error("HTTP " + response.status);
           const bytes = new Uint8Array(await response.arrayBuffer());
           if (bytes.byteLength > 20 * 1024 * 1024) throw new Error("artifact too large");
+          // Extension-less native/bytecode payloads are still executables.
+          assertCloudBytesAllowed(artifact.name, bytes, "application/octet-stream");
           const saved = await researchWorkspaceService!.uploadFile(
             exp.uid,
             exp.projectId,
@@ -1213,6 +1239,9 @@ export async function bootstrap() {
           literature: academic,
           documents: academic,
           screening: screeningStore,
+          // plan/1.0.28: DOI → abstract auto-complete reuses the single literature
+          // client already built for the academic tools (no second HTTP stack).
+          client: literatureClient,
         }),
       };
     }

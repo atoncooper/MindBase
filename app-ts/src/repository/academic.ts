@@ -299,6 +299,23 @@ export const ACADEMIC_SCREENING_STATUSES = ["unreviewed", "included", "excluded"
 export type AcademicScreeningStatus = (typeof ACADEMIC_SCREENING_STATUSES)[number];
 
 /**
+ * Persisted full-text cap for a library entry (plan/1.0.29). The cap keeps a
+ * Mongo document bounded and keeps literature listings from returning megabytes
+ * of text; sources may return more, so every adapter clamps on write.
+ */
+export const MAX_ACADEMIC_LITERATURE_FULL_TEXT_CHARS = 200_000;
+
+/**
+ * Clamps a fetched full text to the persisted cap. Shared by the memory and Mongo
+ * adapters so a caller-supplied Input/Patch can never exceed the contract limit.
+ */
+export function clampAcademicLiteratureFullText(text: string): string {
+  return text.length <= MAX_ACADEMIC_LITERATURE_FULL_TEXT_CHARS
+    ? text
+    : text.slice(0, MAX_ACADEMIC_LITERATURE_FULL_TEXT_CHARS);
+}
+
+/**
  * One paper in a project's bibliography. `doi` is stored normalized (see
  * normalizeDoi) so exact-match lookup matches the Mongo index; `verified` is true
  * only after a DOI/Crossref check or an explicit user import review, and
@@ -338,13 +355,57 @@ export interface AcademicLiteratureEntry {
   extraction?: Record<string, string>;
   /** Resolvable full-text URL (publisher/PDF/repository) when available. */
   fullTextUrl?: string;
+  /**
+   * Open-access full text (plan/1.0.29): plain text extracted from an OA PDF/XML
+   * and capped at MAX_ACADEMIC_LITERATURE_FULL_TEXT_CHARS. Absent = never fetched;
+   * the Research Copilot prefers it over the abstract when present.
+   */
+  fullText?: string;
+  /** Fetch timestamp of fullText (ms epoch); present with fullText. */
+  fullTextAt?: number;
+  /** Source that supplied fullText (unpaywall/openalex/semantic_scholar/europepmc/arxiv). */
+  fullTextSource?: string;
   /** Citation count reported by the import source (OpenAlex/Semantic Scholar...). */
   citationCount?: number;
+  /**
+   * AI-generated summary card (plan/1.0.28), stored as plain text with labelled
+   * sections; absent = the entry was never summarized. Written by the Research
+   * Copilot only (persist path), bounded by the service.
+   */
+  aiSummary?: string;
+  /** Generation timestamp of aiSummary (ms epoch); present with aiSummary. */
+  aiSummaryAt?: number;
   source: AcademicLiteratureSource;
   /** true only after a DOI/Crossref verification (or explicit user import review) */
   verified: boolean;
   verifiedAt?: number;
   importedAt: number;
+}
+
+/**
+ * Lightweight library row returned by list endpoints (plan/1.0.29).
+ *
+ * A project bibliography can hold hundreds of entries and a persisted full text is
+ * up to MAX_ACADEMIC_LITERATURE_FULL_TEXT_CHARS, so list payloads must never
+ * serialize the fullText body. The row carries presence/length flags instead; the
+ * body is only returned by single-entry reads (repository `get`).
+ */
+export type AcademicLiteratureListEntry = Omit<AcademicLiteratureEntry, "fullText"> & {
+  /** true = the entry has a stored full text (its body is omitted from list rows) */
+  hasFullText: boolean;
+  /** stored full-text length in chars (0 when absent) */
+  fullTextChars: number;
+};
+
+/**
+ * Projects one stored entry into a list row: strips the fullText body while
+ * keeping the hasFullText/fullTextChars flags the UI needs to render "已有全文".
+ * Nested arrays are shared with the input; adapters deep-copy the entry first.
+ */
+export function toLiteratureListEntry(entry: AcademicLiteratureEntry): AcademicLiteratureListEntry {
+  const { fullText, ...rest } = entry;
+  const chars = typeof fullText === "string" ? fullText.trim().length : 0;
+  return { ...rest, hasFullText: chars > 0, fullTextChars: chars };
 }
 
 /**
@@ -375,8 +436,18 @@ export interface AcademicLiteratureInput {
   extraction?: Record<string, string>;
   /** resolvable full-text URL, when the import source exposes one */
   fullTextUrl?: string;
+  /** pre-fetched open-access full text (clamped by the adapters; plan/1.0.29) */
+  fullText?: string;
+  /** fetch timestamp of fullText (ms epoch) */
+  fullTextAt?: number;
+  /** open-access source of fullText */
+  fullTextSource?: string;
   /** citation count reported by the import source */
   citationCount?: number;
+  /** pre-computed AI summary card (plain text; normally written by the copilot) */
+  aiSummary?: string;
+  /** generation timestamp of aiSummary (ms epoch) */
+  aiSummaryAt?: number;
   /** caller-suggested key; implementations uniquify against the project library */
   citeKey?: string;
   source?: AcademicLiteratureSource;
@@ -395,6 +466,12 @@ export interface AcademicLiteratureInput {
 export interface AcademicLiteraturePatch {
   tags?: string[];
   notes?: string;
+  /**
+   * Abstract recovered from a DOI lookup (plan/1.0.28 auto-complete). Normally
+   * written by the Research Copilot's enrichment path, never by the user patch
+   * endpoint; omitted = unchanged.
+   */
+  abstract?: string;
   readingStatus?: AcademicReadingStatus;
   keywords?: string[];
   screeningStatus?: AcademicScreeningStatus;
@@ -402,7 +479,21 @@ export interface AcademicLiteraturePatch {
   qualityScore?: number;
   extraction?: Record<string, string>;
   fullTextUrl?: string;
+  /**
+   * Full text fetched from an open-access source (plan/1.0.29). Written by the
+   * Research Copilot preparation path and the fulltext endpoint, never by the
+   * generic user edit endpoint; adapters clamp it to the persisted cap.
+   */
+  fullText?: string;
+  /** fetch timestamp of fullText (ms epoch); omitted = unchanged */
+  fullTextAt?: number;
+  /** open-access source of fullText; omitted = unchanged */
+  fullTextSource?: string;
   citationCount?: number;
+  /** AI summary card (plain text); omitted = unchanged */
+  aiSummary?: string;
+  /** generation timestamp of aiSummary (ms epoch); omitted = unchanged */
+  aiSummaryAt?: number;
 }
 
 /**
@@ -437,7 +528,8 @@ export interface AcademicLiteratureRepository {
     projectId: string,
     inputs: AcademicLiteratureInput[],
   ): Promise<AcademicLiteratureAddResult[]>;
-  list(uid: string, projectId: string): Promise<AcademicLiteratureEntry[]>;
+  /** Lightweight list rows: never includes the fullText body (see AcademicLiteratureListEntry). */
+  list(uid: string, projectId: string): Promise<AcademicLiteratureListEntry[]>;
   /** Number of entries in the project library — must not load row bodies. */
   count(uid: string, projectId: string): Promise<number>;
   /** entry id OR citeKey is accepted by implementations */

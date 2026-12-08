@@ -760,12 +760,19 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
     const sessionId = activeSessionId;
     let cancelled = false;
     (async () => {
+      let turnIdForRetry = "";
       try {
         const { turn } = await chatApi.getActiveTurn(sessionId);
+        turnIdForRetry = turn?.turn_id ?? "";
         if (!turn || cancelled || resumedTurnsRef.current.has(turn.turn_id)) return;
+        // The history wire maps a running assistant message to "completed"
+        // (only "failed" is exposed). Refresh recovery must therefore attach to
+        // the LAST assistant message even when its persisted status is not
+        // "pending"; otherwise every reload silently skips the active turn and
+        // the completion notification looks like a "generation finished" popup.
         const pending = [...session.messages]
           .reverse()
-          .find((m) => m.role === "assistant" && m.status === "pending");
+          .find((m) => m.role === "assistant");
         if (!pending) return;
         resumedTurnsRef.current.add(turn.turn_id);
         currentTurnRef.current = turn.turn_id;
@@ -774,6 +781,13 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         setStreamStartedAt(Date.now());
         let content = pending.content ?? "";
         let reasoning = "";
+        // Show the live state immediately, even before the first replayed chunk.
+        updateSession(sessionId, (s) => ({
+          ...s,
+          messages: s.messages.map((m) =>
+            m.id === pending.id ? { ...m, status: "pending", error: undefined } : m,
+          ),
+        }));
         let flushTimer: ReturnType<typeof setTimeout> | null = null;
         const flush = () => {
           if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
@@ -846,6 +860,12 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
           },
           onComplete: () => {
             flush();
+            updateSession(sessionId, (s) => ({
+              ...s,
+              messages: s.messages.map((m) =>
+                m.id === pending.id ? { ...m, status: "completed", error: undefined } : m,
+              ),
+            }));
             setIsStreaming(false);
             setStreamStartedAt(null);
             if (isPageHidden()) {
@@ -868,6 +888,10 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
           callbacks,
         );
       } catch {
+        // Let a later mount/session switch retry the attach instead of leaving
+        // the turn permanently unprobed after a transient failure.
+        if (turnIdForRetry) resumedTurnsRef.current.delete(turnIdForRetry);
+        probedSessionsRef.current.delete(sessionId);
         if (!cancelled) setIsStreaming(false);
       }
     })();
@@ -883,8 +907,13 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
       try {
         const res = await chatApi.listTurnNotifications(true);
         if (cancelled || res.notifications.length === 0) return;
-        const first = res.notifications[0];
-        emitAppToast("success", first.title + (first.preview ? "：" + first.preview : ""));
+        // Only surface a freshly-finished turn as an in-app toast. Older unread
+        // notifications are marked read silently: otherwise every reload/session
+        // switch re-announces "对话已完成", which feels like a blocking warning.
+        const fresh = res.notifications.find((n) => Date.now() - (n.createdAt ?? 0) < 30_000);
+        if (fresh && !cancelled) {
+          emitAppToast("success", fresh.title + (fresh.preview ? "：" + fresh.preview : ""));
+        }
         await chatApi.markTurnNotificationsRead(res.notifications.map((n) => n.id));
       } catch {
         // notification centre is best-effort; never blocks chat

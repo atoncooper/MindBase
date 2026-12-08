@@ -39,6 +39,12 @@ export class AgentHarness {
     academicProjectId?: string;
     /** abort on client disconnect: cancels streamText + in-flight tools */
     signal?: AbortSignal;
+    /**
+     * Step-boundary checkpoint hook (durable-turn recovery): forwarded verbatim to
+     * the agent loop, which calls it after every completed ReAct step. Transparent
+     * to the harness — persistence lives in the caller (ChatTurnManager).
+     */
+    onCheckpoint?: (checkpoint: { messages: unknown[]; stepIndex: number; savedAt: number }) => void;
   }): AsyncGenerator<SseFrame> {
     const agentName = input.agentName ?? (await this.orchestrator.route(input.query));
     yield { type: "route", agent: agentName };
@@ -53,6 +59,7 @@ export class AgentHarness {
       ...(input.extraSystem ? { extraSystem: input.extraSystem } : {}),
       ...(input.academicProjectId ? { academicProjectId: input.academicProjectId } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.onCheckpoint ? { onCheckpoint: input.onCheckpoint } : {}),
     });
   }
 

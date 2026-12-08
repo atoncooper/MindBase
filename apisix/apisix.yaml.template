@@ -327,7 +327,10 @@ upstreams:
   - id: upstream-app-sandbox
     name: app-sandbox
     type: roundrobin
-    scheme: https
+    # app-sandbox serves plain HTTP on 8017 (TLS ends at APISIX; the service has
+    # no internal TLS listener). Using https:8443 here makes every sandbox
+    # execution fail with "connection refused" → 502 at the gateway.
+    scheme: http
     pass_host: pass
     retries: 2
     timeout:
@@ -339,12 +342,11 @@ upstreams:
       idle_timeout: 60
       requests: 100
     nodes:
-      "app-sandbox:8443": 1
+      "app-sandbox:8017": 1
     checks:
       active:
-        type: https
+        type: http
         http_path: /health
-        https_verify_certificate: false
         timeout: 1
         interval: 5
         healthy:
