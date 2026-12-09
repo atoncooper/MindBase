@@ -35,4 +35,4 @@ jobs:
         run: go test -count=1 ./...
 
       - name: Build
-        run: go build -trimpath -ldflags="-s -w" -o /tmp/app-cloud ./cmd/app-cloud
+        run: go build -trimpath -ldflags="-s -w" -o /tmp/app-cloud .
