@@ -105,7 +105,7 @@
 | `src/bootstrap/container.ts` | 组合根：按 Mongo 可达性选仓储、注册工具、创建 agent、注册 lifecycle、关停释放 |
 | `prompts/agents/academic.md` | 学术系统提示词（四模式 + 项目工作流 + 引用纪律 + 诚信红线） |
 | `config/default.yaml` + `src/config/index.ts` | `academic.*` 配置段（开关 + 文献源） |
-| `test/academic-*.test.ts` | 仓储 / 文献客户端 / 工具 / agent 接线的离线单测 |
+| `test/academic/*.test.ts` | 仓储 / 文献客户端 / 工具 / agent 接线的离线单测 |
 
 ### 2.3 一次学术委托的时序
 
@@ -619,7 +619,7 @@ cd app-ts
 npm run typecheck        # = tsc --noEmit
 
 # 学术域单测（离线，不依赖网关/Milvus/Mongo）
-npx vitest run test/academic-repository.test.ts test/literature-client.test.ts test/academic-tools.test.ts test/academic-agent.test.ts
+npx vitest run test/academic/academic-repository.test.ts test/literature/literature-client.test.ts test/academic/academic-tools.test.ts test/academic-agent.test.ts
 
 # 全量（提交前）
 npm test
@@ -629,16 +629,16 @@ Mongo 集成用例在检测不到本地 Mongo 时自动整组 skip；需要真�
 
 ```bash
 docker compose up -d mongo
-cd app-ts && npx vitest run test/academic-repository.test.ts
+cd app-ts && npx vitest run test/academic/academic-repository.test.ts
 ```
 
 ### 9.2 覆盖范围
 
 | 测试文件 | 覆盖 |
 |---|---|
-| `test/academic-repository.test.ts` | 契约纯函数（阶段初态 / DOI 归一化 / 去重键 / citeKey / slug / wordCount）+ 内存仓储全方法 + Mongo 集成（可 skip）+ 批量入库/计数/$set 语义 |
-| `test/literature-client.test.ts` | Crossref/OpenAlex/arXiv 映射与降级、auto 回退、DOI 核验 404/异常语义、超时与 UA/mailto、limit 钳制 |
-| `test/academic-tools.test.ts` | uid 边界、三工具全部 action、回退 reason 门禁、检索失败降级、去重/批量导入、核验通过/不一致/网络失败、artifact 与事件、文档与章节语义 |
+| `test/academic/academic-repository.test.ts` | 契约纯函数（阶段初态 / DOI 归一化 / 去重键 / citeKey / slug / wordCount）+ 内存仓储全方法 + Mongo 集成（可 skip）+ 批量入库/计数/$set 语义 |
+| `test/literature/literature-client.test.ts` | Crossref/OpenAlex/arXiv 映射与降级、auto 回退、DOI 核验 404/异常语义、超时与 UA/mailto、limit 钳制 |
+| `test/academic/academic-tools.test.ts` | uid 边界、三工具全部 action、回退 reason 门禁、检索失败降级、去重/批量导入、核验通过/不一致/网络失败、artifact 与事件、文档与章节语义 |
 | `test/academic-agent.test.ts` | 花名册条目、delegate 列表可见性、agent 工厂身份、系统提示词非空 |
 
 ### 9.3 手工冒烟（聊天内）
@@ -720,7 +720,7 @@ cd app-ts && npx vitest run test/academic-repository.test.ts
 
 **网关**：`apisix/apisix.yaml.template` 新增 `academic_ts`（`/academic`, `/academic/*`，priority 55，upstream app-ts，forward-auth → app-user（auth 路由），剥离客户端伪造的 X-Uid/X-Roles）。回滚 = 删除该路由（URI 将 404；Python 面已退役，无回落）。
 
-**测试**：`test/academic-service.test.ts`（服务编排/校验/核验语义/导出）+ `test/academic-routes.test.ts`（uid 401、CRUD、错误映射、端到端工作流），均为离线用例。
+**测试**：`test/academic/academic-service.test.ts`（服务编排/校验/核验语义/导出）+ `test/academic/academic-routes.test.ts`（uid 401、CRUD、错误映射、端到端工作流），均为离线用例。
 
 ---
 
@@ -770,7 +770,7 @@ cd app-ts && npx vitest run test/academic-repository.test.ts
 
 **已验证 / 未验证**
 
-- `frontendv2` `npx tsc --noEmit` → exit 0；app-ts `npm run typecheck` → exit 0，新增 `test/research-routes.test.ts`（9）+`test/sandbox-routes.test.ts`（7）通过；app-sandbox `go build ./... && go test ./...` 通过（含 `tests/executions_list_test.go`）。
+- `frontendv2` `npx tsc --noEmit` → exit 0；app-ts `npm run typecheck` → exit 0，新增 `test/research/research-routes.test.ts`（9）+`test/sandbox/sandbox-routes.test.ts`（7）通过；app-sandbox `go build ./... && go test ./...` 通过（含 `tests/executions_list_test.go`）。
 - 2026-11-12 完成完整 compose 栈冒烟：`/research`、`/sandbox` 页面 200；`/chat/plans`、`/chat/sandbox/executions` 经 nginx→APISIX 命中（未登录 401 而非 404）；app-ts 直连冒烟：plans/experiments/evidence/validation/workspace/files 均按契约返回（真实项目 404/200 语义正确）；沙箱代理返回 `enabled:true` 且列表可读。
 - 未提供项目删除入口（API 已就绪）、未做移动端专门适配（沿用现有响应式布局）；聊天上下文仍是「URL 参数 + 每轮注入」，未做会话级绑定。
 
@@ -819,7 +819,7 @@ cd app-ts && npx vitest run test/academic-repository.test.ts
 
 ### 14.5 验证
 
-- 新增离线测试：`test/delegate-propagation.test.ts`（4 例）、`test/academic-chat-context.test.ts`（10 例）、`test/agent-steps.test.ts`（2 例）。
+- 新增离线测试：`test/agent/delegate-propagation.test.ts`（4 例）、`test/academic/academic-chat-context.test.ts`（10 例）、`test/agent/agent-steps.test.ts`（2 例）。
 - `npx tsc --noEmit` 通过；全量 `npx vitest run` 全绿（见提交时结果）。
 
 ---

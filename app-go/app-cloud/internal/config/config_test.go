@@ -48,6 +48,10 @@ func clearOCRTestEnv(t *testing.T) {
 		// Outbound URL defaults pinned by the shipped-YAML guard test must not
 		// be shadowed by a host .env / shell export.
 		"AI_GATEWAY__BASE_URL", "APPCLOUD__KG__BASE_URL",
+		// app-ts AI-core connection: the shared consumer key feeds api_key by
+		// default, so a host .env would change the asserted values.
+		"APISIX_CONSUMER_KEY", "APPCLOUD__APP_TS__BASE_URL", "APPCLOUD__APP_TS__API_KEY",
+		"APPCLOUD__APP_TS__TIMEOUT_MS", "APPCLOUD__APP_TS__INGEST_TIMEOUT_MS",
 	} {
 		t.Setenv(key, "")
 	}
@@ -178,10 +182,81 @@ func TestShippedDefaultYAMLCarriesContractDefaults(t *testing.T) {
 		cfg.Server.TLS.Key != "/app/certs/server.key" {
 		t.Fatalf("server.tls defaults = %+v", cfg.Server.TLS)
 	}
-	// Outbound defaults are HTTPS (APISIX 9443 / Higress 8443).
+	// Outbound defaults are HTTPS (APISIX 9443 / Higress 8443 / app-ts 8000).
 	if cfg.Quota.MembershipBaseURL != "https://apisix:9443/internal/pay" ||
 		cfg.Pipeline.Embedding.BaseURL != "https://higress:8443/v1" {
 		t.Fatalf("outbound https defaults: quota=%q embedding=%q",
 			cfg.Quota.MembershipBaseURL, cfg.Pipeline.Embedding.BaseURL)
+	}
+	// app-ts AI core: internal HTTPS origin + the documented timeouts. The
+	// M2M key must default EMPTY (fail closed) and come from env only.
+	if cfg.AppTS.BaseURL != DefaultAppTSBaseURL ||
+		cfg.AppTS.TimeoutMs != DefaultAppTSTimeoutMs ||
+		cfg.AppTS.IngestTimeoutMs != DefaultAppTSIngestTimeoutMs {
+		t.Fatalf("app_ts defaults = %+v", cfg.AppTS)
+	}
+	if cfg.AppTS.APIKey != "" {
+		t.Fatalf("app_ts api key must default empty (fail closed), got %q", cfg.AppTS.APIKey)
+	}
+	if cfg.AppTS.Enabled() {
+		t.Fatal("app_ts must be disabled without a configured api key")
+	}
+}
+
+// The app-ts client wiring: base URL / timeouts normalize to the documented
+// defaults, the shared APISIX consumer key supplies api_key unless an explicit
+// APPCLOUD__APP_TS__API_KEY wins, and a trailing slash is trimmed so paths
+// never double up.
+func TestAppTSDefaultsAndEnvOverrides(t *testing.T) {
+	clearOCRTestEnv(t)
+	cfg, err := Load([]byte("app:\n  name: test\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.AppTS.BaseURL != "https://app-ts:8000" || cfg.AppTS.TimeoutMs != 15000 ||
+		cfg.AppTS.IngestTimeoutMs != 120000 || cfg.AppTS.APIKey != "" {
+		t.Fatalf("unset app_ts must normalize to defaults, got %+v", cfg.AppTS)
+	}
+	if cfg.AppTS.Enabled() {
+		t.Fatal("no api key => app_ts client disabled")
+	}
+
+	// Shared consumer key (one .env drives the stack) supplies the M2M key.
+	t.Setenv("APISIX_CONSUMER_KEY", "shared-key")
+	cfg, err = Load([]byte("app:\n  name: test\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.AppTS.APIKey != "shared-key" || !cfg.AppTS.Enabled() {
+		t.Fatalf("shared consumer key must feed app_ts api_key: %+v", cfg.AppTS)
+	}
+
+	// Explicit APPCLOUD__APP_TS__* overrides win, and a trailing slash on the
+	// origin is trimmed (paths are appended with a leading slash).
+	t.Setenv("APPCLOUD__APP_TS__BASE_URL", "https://app-ts.internal:9000/")
+	t.Setenv("APPCLOUD__APP_TS__API_KEY", "app-ts-key")
+	t.Setenv("APPCLOUD__APP_TS__TIMEOUT_MS", "5000")
+	t.Setenv("APPCLOUD__APP_TS__INGEST_TIMEOUT_MS", "300000")
+	cfg, err = Load([]byte("app:\n  name: test\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.AppTS.BaseURL != "https://app-ts.internal:9000" ||
+		cfg.AppTS.APIKey != "app-ts-key" ||
+		cfg.AppTS.TimeoutMs != 5000 || cfg.AppTS.IngestTimeoutMs != 300000 {
+		t.Fatalf("app_ts env overrides not applied: %+v", cfg.AppTS)
+	}
+
+	// Non-positive timeouts fall back to the defaults: a zero budget would
+	// make every ingest/delete/search call fail immediately.
+	t.Setenv("APPCLOUD__APP_TS__TIMEOUT_MS", "0")
+	t.Setenv("APPCLOUD__APP_TS__INGEST_TIMEOUT_MS", "-1")
+	cfg, err = Load([]byte("app:\n  name: test\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.AppTS.TimeoutMs != DefaultAppTSTimeoutMs ||
+		cfg.AppTS.IngestTimeoutMs != DefaultAppTSIngestTimeoutMs {
+		t.Fatalf("non-positive app_ts timeouts must fall back: %+v", cfg.AppTS)
 	}
 }

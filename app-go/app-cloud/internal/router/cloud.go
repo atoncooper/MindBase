@@ -684,21 +684,9 @@ func getVideoStatus(d Deps) gin.HandlerFunc {
 			// (crash / panic / hang) flips to failed so the user can retry.
 			d.Process.ReconcileStaleProcessing(f)
 		}
-		// Read-time reconcile: DB says done but Milvus lost the vectors
-		// (collection rebuilt) → flip to failed so the user can reprocess.
-		if f.VectorStatus != nil && *f.VectorStatus == "done" && d.Process != nil {
-			actual, err := d.Process.CountChunks(c.Request.Context(), f.UploadUUID)
-			if err == nil {
-				count = actual
-				if actual == 0 {
-					failed := "failed"
-					if err := d.Files.UpdateMeta(d.DB, f.UploadUUID, uid,
-						map[string]any{"vector_status": failed}); err == nil {
-						count = 0
-					}
-				}
-			}
-		}
+		// The persisted chunk count is authoritative: vectors live in the
+		// app-ts AI core now, and the count written by the ingest answer is the
+		// only local record (an explicit reprocess repairs a lost index).
 		c.JSON(http.StatusOK, dto.VideoStatusResponse{
 			AsrStatus:        statusOrDefault(f.AsrStatus),
 			AsrProgress:      0,

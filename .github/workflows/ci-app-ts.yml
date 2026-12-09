@@ -36,3 +36,13 @@ jobs:
 
       - name: Test
         run: npx vitest run
+
+      # Agent 质量回归（replay）：无录制时自动跳过，不阻塞初始接入。
+      - name: Agent quality eval (replay, opt-in)
+        run: |
+          count=$(find test/agent-eval/dataset/replay -maxdepth 1 -name '*.jsonl' 2>/dev/null | wc -l)
+          if [ "$count" -gt 0 ]; then
+            npm run eval:agent
+          else
+            echo "[agent-eval] no replay recordings yet; skipped"
+          fi

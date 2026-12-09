@@ -214,4 +214,4 @@
 - `DELETE /academic/projects/:id/purge`：永久删除，级联清理通知/审批/实验/证据/版本/文献/稿件/事件/工作区/autopilot/planRuns 后删除项目行；失败返回 500 与已完成计数。
 - `GET /agent/runtime` 的 `research.counters`：validation_pass/fail、analysis_summary/compare、export_text/docx、submission、package、autopilot_tick、events_stream_open 等计数。
 - 科研配额：academic_analysis / academic_validation / academic_export / academic_experiment，超限 429 `{ detail }`。
-- 全链路评测：`test/research-eval.test.ts` 覆盖创建项目→计划→文献核验→实验证据→稿件→校验→导出→门禁/建议。
+- 全链路评测：`test/research/research-eval.test.ts` 覆盖创建项目→计划→文献核验→实验证据→稿件→校验→导出→门禁/建议。

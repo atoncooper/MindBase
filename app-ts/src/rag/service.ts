@@ -1,23 +1,9 @@
 import { config } from "../config/index.js";
-import { createLogger } from "../logger.js";
 import type { EmbeddingsClient } from "../llm/embeddings.js";
-import { MilvusStore, type InsertRow } from "./milvus.js";
-import { SemanticChunker } from "./chunking.js";
+import { MilvusStore } from "./milvus.js";
+import { ingestCloudDocument, type CloudIngestDocument } from "./ingestion.js";
 import { Reranker } from "./rerank.js";
 import type { CollectionStats, Document, RagFilter } from "./types.js";
-
-/**
- * RAGService (cloud-drive only): the Bilibili video corpus was removed together with
- * the Bilibili domain, so the single collection is the injected Milvus cloud collection.
- * - addCloudContent: chunking → embedding → insert new version → clean old (idempotent)
- * - search: over-recall (k→topN when rerank is enabled) → cloud store retrieval →
- *   rerank → top_k
- * - Degraded semantics: empty results when Milvus is unavailable; on rerank failure
- *   fall back to the original order, truncated
- * - Tenant isolation (fail-closed): cloud chunks are uid-scoped by construction, so a
- *   search without a uid is REJECTED (never an unfiltered whole-collection scan).
- */
-const log = createLogger("RAG");
 
 /**
  * Thrown when a retrieval call carries no tenant scope. Callers must pass the
@@ -33,75 +19,40 @@ export class RagScopeRequiredError extends Error {
   }
 }
 
-/** Cloud-drive document payload. */
-export interface CloudContent {
-  uploadUuid: string;
-  uid: string;
-  title: string;
-  content: string;
-  sourceType?: string;
-  /** Parsed outline headings (PDF bookmarks / DOCX headings / Markdown). */
-  outline?: string | null;
-  /** Document-level title used for intro/content-type metadata. */
-  pageTitle?: string | null;
-}
+/** Cloud-drive document payload (same shape the shared ingestion core consumes). */
+export type CloudContent = CloudIngestDocument;
 
+/**
+ * RAGService (cloud-drive only): the Bilibili video corpus was removed together with
+ * the Bilibili domain, so the single collection is the injected Milvus cloud collection.
+ * - addCloudContent: delegates to the shared ingestion core (chunking → embedding →
+ *   insert new version → clean old, idempotent; see ./ingestion.ts)
+ * - search: over-recall (k→topN when rerank is enabled) → cloud store retrieval →
+ *   rerank → top_k
+ * - Degraded semantics: empty results when Milvus is unavailable; on rerank failure
+ *   fall back to the original order, truncated
+ * - Tenant isolation (fail-closed): cloud chunks are uid-scoped by construction, so a
+ *   search without a uid is REJECTED (never an unfiltered whole-collection scan).
+ */
 export class RAGService {
   readonly embeddings: EmbeddingsClient;
   readonly cloudStore: MilvusStore;
-  private readonly chunker: SemanticChunker;
   private readonly reranker: Reranker;
 
   /** Both ports are injected by the composition root (llm gateway + Milvus store). */
   constructor(embeddings: EmbeddingsClient, cloudStore: MilvusStore) {
     this.embeddings = embeddings;
     this.cloudStore = cloudStore;
-    this.chunker = new SemanticChunker();
     this.reranker = new Reranker();
   }
 
   /** Writes a cloud-drive document (uid-scoped), returns the chunk count. */
   async addCloudContent(doc: CloudContent): Promise<number> {
-    const content = doc.content?.trim() ?? "";
-    if (content.length < 10) return 0;
-
-    const chunks = this.chunker.chunk(content, doc.title, doc.pageTitle ?? null, doc.outline ?? null);
-    const usable = chunks.filter((c) => c.embeddingText.length > 5);
-    if (usable.length === 0) return 0;
-
-    const vectors = await this.embeddings.embedDocuments(usable.map((c) => c.embeddingText));
-    if (vectors.length !== usable.length) {
-      throw new Error(`embedding 数量不一致：chunks=${usable.length} vectors=${vectors.length}`);
-    }
-
-    // Versioned reindex: insert the new version FIRST, delete old versions only
-    // after the write succeeded. A failed insert must never erase the previous
-    // searchable index (the old delete-then-insert order did exactly that).
-    const version = Date.now();
-    const prefix = `${doc.uploadUuid}:${version}:`;
-    const rows: InsertRow[] = usable.map((c, i) => ({
-      uploadUuid: doc.uploadUuid,
-      uid: doc.uid,
-      sourceType: doc.sourceType ?? "document",
-      chunkIndex: i,
-      chunkId: prefix + i,
-      title: doc.title,
-      sectionTitle: c.sectionTitle || undefined,
-      contentType: c.contentType,
-      text: c.embeddingText,
-      embedding: vectors[i],
-    }));
-    const written = await this.cloudStore.insert(rows, this.partitionDt());
-    if (written !== rows.length) {
-      throw new Error(`云盘索引写入不完整：written=${written} expected=${rows.length}`);
-    }
-    // Best-effort cleanup; if it fails, the new version is already searchable
-    // and a later reindex retries the cleanup.
-    await this.cloudStore.deleteByFilter(
-      `upload_uuid == "${doc.uploadUuid}" && chunk_id not like "${prefix}%"`,
+    const { chunks } = await ingestCloudDocument(
+      { embeddings: this.embeddings, store: this.cloudStore },
+      doc,
     );
-    log.info(`[RAG] add_cloud_content upload=${doc.uploadUuid} uid=${doc.uid} chunks=${written}`);
-    return written;
+    return chunks;
   }
 
   /**
@@ -140,11 +91,6 @@ export class RAGService {
       totalDocuments: stats.totalDocuments,
       available: stats.available,
     };
-  }
-
-  /** monthly partition for writes when enabled; search stays unpartitioned (scans all) */
-  private partitionDt(): Date | undefined {
-    return this.cloudStore.useMonthlyPartitions ? new Date() : undefined;
   }
 
   private buildCloudFilter(filter: RagFilter): string {

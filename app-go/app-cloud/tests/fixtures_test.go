@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"app-cloud/internal/clients/appts"
 	"app-cloud/internal/config"
 	"app-cloud/internal/infra/mongostore"
 	"app-cloud/internal/model"
@@ -121,40 +122,32 @@ func (s *fakeSummaryStore) GetSummaryByUUID(_ context.Context, uid int64, upload
 	return s.stored[uploadUUID], nil
 }
 
-// ── fake vector ports ───────────────────────────────────────────────
+// ── fake AI-core search client ──────────────────────────────────────
 
-type fakeEmbedder struct {
-	vectors  [][]float32
-	err      error
-	gotTexts []string
+// fakeSearchClient is an in-memory service.SearchClient: it records the call
+// arguments (uid / query / limit / folder scope / exclusion) so the request
+// contract app-cloud sends to app-ts is asserted, not just the response.
+type fakeSearchClient struct {
+	hits []appts.ChunkHit
+	err  error
+
+	calls      int
+	gotUID     int64
+	gotQuery   string
+	gotLimit   int
+	gotUUIDs   []string
+	gotExclude string
 }
 
-func (e *fakeEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
-	e.gotTexts = append(e.gotTexts, texts...)
-	if e.err != nil {
-		return nil, e.err
+func (c *fakeSearchClient) Search(_ context.Context, uid int64, query string, limit int,
+	uploadUUIDs []string, excludeUploadUUID string) ([]appts.ChunkHit, error) {
+	c.calls++
+	c.gotUID, c.gotQuery, c.gotLimit = uid, query, limit
+	c.gotUUIDs, c.gotExclude = uploadUUIDs, excludeUploadUUID
+	if c.err != nil {
+		return nil, c.err
 	}
-	if e.vectors != nil {
-		return e.vectors, nil
-	}
-	return [][]float32{{0.1, 0.2}}, nil
-}
-
-type fakeSemanticIndex struct {
-	hits      []model.ChunkHit
-	err       error
-	gotFilter string
-	gotLimit  int
-	calls     int
-}
-
-func (i *fakeSemanticIndex) SearchChunks(_ context.Context, vector []float32, filter string, limit int) ([]model.ChunkHit, error) {
-	i.calls++
-	i.gotFilter, i.gotLimit = filter, limit
-	if i.err != nil {
-		return nil, i.err
-	}
-	return i.hits, nil
+	return c.hits, nil
 }
 
 type fakeFolderTree struct {

@@ -175,37 +175,11 @@ type CloudRef struct {
 
 func (CloudRef) TableName() string { return "cloud_refs" }
 
-// CloudVectorTask — durable outbox row for the vectorize pipeline (new table,
-// owned by app-cloud; multi-replica hardening step ②). One row per
-// upload_uuid; status mirrors the cloud_files.vector_status transition
-// (pending → processing → done/failed). Workers claim with FOR UPDATE SKIP
-// LOCKED (repo.ClaimNext) and a janitor requeues claims older than
-// ChunkHit — one vector match returned by the semantic index (query-time
-// read model; owned here so the pipeline/service/milvus packages share it
-// without importing each other).
-type ChunkHit struct {
-	UploadUUID   string
-	Title        string
-	SectionTitle string
-	Text         string
-	Score        float64
-}
-
-// ChunkRow — one vectorized chunk handed from the pipeline to the vector
-// store (shared vocabulary: pipeline builds it, milvusstore persists it).
-type ChunkRow struct {
-	ChunkIndex   int
-	ChunkID      string
-	Title        string
-	Source       string
-	SourceType   string
-	SectionTitle string
-	ContentType  string
-	Text         string // embedding_text (what the model saw)
-	Vector       []float32
-}
-
-// staleProcessingAfter — see service/workerpool.go.
+// CloudVectorTask — durable outbox row for the vectorize pipeline (owned by
+// app-cloud; multi-replica hardening step ②). One row per upload_uuid; status
+// mirrors the cloud_files.vector_status transition (pending → processing →
+// done/failed). Workers claim with FOR UPDATE SKIP LOCKED (repo.ClaimNext) and
+// a janitor requeues claims older than service.staleProcessingAfter.
 type CloudVectorTask struct {
 	ID         int64      `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
 	UploadUUID string     `gorm:"column:upload_uuid;uniqueIndex" json:"upload_uuid"`

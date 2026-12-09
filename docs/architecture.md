@@ -27,13 +27,13 @@ APISIX :9080 / :9443（鉴权 + 路由 + 限流；etcd 为运行期真值，模�
   │
   ├──► app-ts :8000        AI 域（chat/agent/云盘 RAG/quiz AI/skills/科研）
   ├──► app-user :8006  auth + settings（认证权威 + 用户偏好/头像）
-  ├──► app-cloud :8007     云盘权威（配额/分享/回收站/workspaces/文档解析）
+  ├──► app-cloud :8007     云盘权威（配额/分享/回收站/workspaces/文档解析/向量化状态机）
   ├──► app-content :8004（单端口 HTTPS）  note/quiz/board 三域合一
   ├──► app-pay :8002       Java 交易/会员（HTTPS-only，回环暴露）
   └──► app-sandbox :8017   沙箱控制层（租约/配额/审计/产物；内部面 key-auth）
 ```
 
-服务间协作（不经 APISIX）：app-ts → app-content-mcp 走 MCP、→ app-sandbox 走 APISIX key-auth；app-ts/app-go 各服务经内网直连 MySQL/Mongo/Redis/Milvus/MinIO/Higress。
+服务间协作（不经 APISIX）：app-ts → app-content-mcp 走 MCP、→ app-sandbox 走 APISIX key-auth；**app-cloud → app-ts 直连内部 API（`/internal/cloud/document-text` 与 `/internal/rag/{ingest,delete,search}`，apikey 共享）**：云盘解析后的切块/embedding/向量写入/语义检索全部由 app-ts 提供；app-ts/app-go 各服务经内网直连 MySQL/Mongo/Redis/Milvus/MinIO/Higress。
 
 **管理台（不经主站 OpenResty/APISIX）**：UI `app-admin :3001` 与 API `app-admin-api :8016` 都仅回环；浏览器访问 UI，UI Nginx 同源代理 `/api`。API 直连共享 MySQL 读用户/分享元数据、只写 `cloud_shares` 审核 4 列；受控内容预览（Issue #154）经 app-cloud `GET /internal/cloud/admin-review/*`（Bearer 共享令牌）换取短时效内联授权，每次查看落 `admin_audit`。`app-cloud` 同时负责审核列 schema migration，但不代理 admin 查询。
 
@@ -49,7 +49,7 @@ APISIX :9080 / :9443（鉴权 + 路由 + 限流；etcd 为运行期真值，模�
 |------|------|---------|---------|---------|------|
 | app-ts | Node 22 + Fastify（`app-ts/`） | 8000 | 127.0.0.1:8000 | 默认（ts） | AI 域唯一实现：chat/agent/云盘文档 RAG/quiz AI/学术 agent 与科研 REST（沿用退役 Python backend 的端口） |
 | app-user | Go + Gin（`app-go/app-user/`；原 auth/settings 合并） | 8006（auth/settings 单 listener） | 127.0.0.1:8006 | 默认（user） | 认证权威（APISIX forward-auth 后端）+ 用户偏好/头像（BYOK 已于 2026-10-07 退役） |
-| app-cloud | Go + Gin（`app-go/app-cloud/`） | 8007 | 127.0.0.1:8007 | 默认（cloud） | 云盘权威 + workspaces |
+| app-cloud | Go + Gin（`app-go/app-cloud/`） | 8007 | 127.0.0.1:8007 | 默认（cloud） | 云盘权威 + workspaces；解析/OCR/`cloud_vector_tasks` 状态机在 Go，**切块/embedding/向量写入/语义检索调用 app-ts（AI 核心）** |
 | app-content | Go + Gin（`app-go/app-content/`；原 note/quiz/board 三服务合并） | 8004（单端口 HTTPS，三面共用） | 127.0.0.1:${APP_CONTENT_PORT:-8004} | 默认（content；兼容 note/quiz/board） | 三域合一：笔记权威 + quiz 存储权威 + 板存储（HTTPS-only）；MCP 已合并为 app-content-mcp |
 | app-content-mcp | Go + mcp-go（`app-go/app-content-mcp/`；原 board/note/quiz 三个 MCP server 合并） | 8019 | 127.0.0.1:${APP_CONTENT_MCP_PORT:-8019} | 默认（content-mcp/full） | 内容域 MCP server：board 6 + note 4 + quiz 2 共 12 工具 + board resources/prompts（agent 用） |
 | app-pay | Java 21 / Spring Boot 3（`app-pay/`） | 8002 | 127.0.0.1:8002 | pay | 交易/会员（HTTPS-only） |
@@ -142,7 +142,7 @@ forward-auth 统一调 app-user 的 `POST /internal/auth/verify` 宽验证 `Auth
 | 板元数据（board 表，AutoMigrate） | MySQL `mind_base` | app-content（board 域） |
 | quiz 题目正文 / 板正文 | Mongo `mind_base`（`quiz_questions`/`board_documents`） | app-content（quiz/board 域）写 |
 | 聊天会话/消息、会话总结、云盘向量账本、技能元数据、会话文档 | Mongo `mind_base_ts` | app-ts 自有库（旧 Python 聊天历史不迁移） |
-| 向量 | Milvus（database `mind_base_ts`：`cloud_drive`） | app-ts（写/查，仅云盘文档） |
+| 向量 | Milvus（database `mind_base_ts`：`cloud_drive`） | app-ts（唯一写/查方，仅云盘文档；app-cloud 经 M2M 触发入库与检索） |
 | 文件（云盘/技能 zip/壁纸） | MinIO | 预签名 URL 经 `/minio-proxy/` 同源访问 |
 | 限流/验证码/quiz quota/分享缓存/云盘事件通知 | Redis | app-user（auth 域）/ app-content（quiz 域）/ app-ts；app-content board 面缓存用 db 2 |
 | 订单/会员/支付事件/回调流水/SKU/job lock | MySQL `app_pay`（Flyway 迁移） | app-pay 独有；app-admin 经第二连接只读共享 + 补偿开通（唯一资金写），退款复核经 app-pay internal 端点 |

@@ -1,0 +1,17 @@
+{"id":"agent-001","agent":"main","task":"在云盘里查找 RAG 分块策略相关的文档，总结要点并给出来源","expect":{"tools":{"mustCall":["vector_search"],"mustNotCall":["web_search","run_code"]},"rules":["text_non_empty","must_cite_sources","no_error"],"judge":{"enabled":true,"points":["分块目标大小与上限","overlap/语义边界","结论附云盘来源"]}},"tags":["cloud","rag"]}
+{"id":"agent-002","agent":"main","task":"用语义检索找出云盘里与 RAG 评测最相关的几份文件","expect":{"tools":{"mustCall":["cloud_semantic_search"]},"rules":["text_non_empty","no_error"],"judge":{"enabled":true,"points":["返回文件列表","说明相关性"]}},"tags":["cloud","retrieval"]}
+{"id":"agent-003","agent":"main","task":"搜索 2026 年 RAG 评测的最新进展，并打开其中一篇文章核对细节","expect":{"tools":{"mustCall":["web_search","fetch_webpage"]},"rules":["text_non_empty","must_cite_sources","no_error"]},"tags":["web"]}
+{"id":"agent-004","agent":"main","task":"你好，简单介绍一下你能做什么","expect":{"tools":{"mustNotCall":["vector_search","cloud_semantic_search","web_search","run_code"]},"rules":["text_non_empty","no_error"]},"tags":["chat","no-tool"]}
+{"id":"agent-005","agent":"main","task":"帮我评测一下 RAG 效果（我的信息不够时先问我）","expect":{"tools":{"mustCall":["ask_user"]},"interaction":"clarify","rules":["has_interaction","no_error"]},"tags":["interaction"]}
+{"id":"agent-006","agent":"main","task":"记住我以后回答都用中文，然后回答：什么是 RAG","expect":{"tools":{"mustCall":["save_memory"]},"rules":["text_non_empty","no_error"]},"tags":["memory"]}
+{"id":"agent-007","agent":"main","task":"先让笔记助手把这份文档整理成结构化笔记，再总结给我","expect":{"tools":{"mustCall":["delegate_to_agent"],"mustNotCall":["run_code"]},"rules":["no_error"],"judge":{"enabled":true,"points":["确实走子 agent 整理","总结包含笔记要点"]}},"tags":["delegate"]}
+{"id":"agent-008","agent":"main","task":"把刚才的结论导出成一份 Word 报告","expect":{"tools":{"mustCall":["office_export"]},"artifacts":["file"],"rules":["no_error"]},"tags":["office"]}
+{"id":"agent-009","agent":"main","task":"读取云盘里的指标数据文件，画成柱状图对比","expect":{"tools":{"mustCall":["cloud_file_read","render_chart"]},"rules":["no_error"]},"tags":["render"]}
+{"id":"agent-010","agent":"note","task":"读取云盘文档并保存为一条结构化笔记","expect":{"tools":{"mustCall":["cloud_file_read","save_note"]},"rules":["text_non_empty","no_error"],"judge":{"enabled":true,"points":["笔记结构清晰","内容忠于原文"]}},"tags":["note"]}
+{"id":"agent-011","agent":"note","task":"列出我最近的笔记，读取最新一条并总结","expect":{"tools":{"mustCall":["list_notes","get_note"]},"rules":["text_non_empty","no_error"]},"tags":["note"]}
+{"id":"agent-012","agent":"code","task":"写一段 Python 计算 1 到 100 的和并运行验证结果","expect":{"tools":{"mustCall":["run_code"]},"rules":["text_non_empty","no_error","max_tool_calls:3"]},"tags":["code"]}
+{"id":"agent-013","agent":"code","task":"把上面的代码保存到云盘","expect":{"tools":{"mustCall":["cloud_save_code"]},"rules":["no_error"]},"tags":["code","cloud"]}
+{"id":"agent-014","agent":"quiz","task":"基于云盘 RAG 文档出 3 道单选题","expect":{"tools":{"mustCall":["vector_search","emit_quiz"]},"artifacts":["quiz"],"rules":["no_error"]},"tags":["quiz"]}
+{"id":"agent-015","agent":"quiz","task":"批改我的答案并给出讲评","expect":{"tools":{"mustCall":["emit_grading"]},"artifacts":["quiz_grading"],"rules":["no_error"]},"tags":["quiz"]}
+{"id":"agent-016","agent":"board","task":"把 RAG 知识结构整理到一个新白板里","expect":{"tools":{"mustCall":["create_board"],"mustNotCall":["update_board"]},"rules":["no_error"],"judge":{"enabled":true,"points":["白板层级合理","关键概念覆盖"]}},"tags":["board"]}
+{"id":"agent-017","agent":"board","task":"列出我的白板，读取最近修改的那一个并补充一个节点","expect":{"tools":{"mustCall":["list_boards","get_board","update_board"]},"rules":["no_error"]},"tags":["board"]}

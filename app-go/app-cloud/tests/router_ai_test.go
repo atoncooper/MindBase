@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"app-cloud/internal/clients/appts"
 	"app-cloud/internal/infra/mongostore"
 	"app-cloud/internal/model"
 	"app-cloud/internal/service"
@@ -36,13 +37,13 @@ func summaryFixture() *service.SummaryService {
 }
 
 // semanticSearchFixture wires a search service over in-memory ports.
-func semanticSearchFixture(hits []model.ChunkHit, embedErr, indexErr error) *service.SearchService {
+func semanticSearchFixture(hits []appts.ChunkHit, searchErr error) *service.SearchService {
 	files := &fakeFileCatalog{files: map[string]*model.CloudFile{
 		"u1": {UploadUUID: "u1", UID: 7, OriginalName: "报告.pdf", Title: strPtr("季度报告"),
 			MimeType: "application/pdf", FileSize: 2048},
 	}}
 	return service.NewSearchServiceWithPorts(nil, files, &fakeFolderTree{ids: []int64{1}},
-		nil, &fakeEmbedder{err: embedErr}, &fakeSemanticIndex{hits: hits, err: indexErr})
+		nil, &fakeSearchClient{hits: hits, err: searchErr})
 }
 
 // ── owner summary endpoint ─────────────────────────────────────────
@@ -142,8 +143,8 @@ func TestInternalSummaryAuth(t *testing.T) {
 // ── semantic search endpoint ───────────────────────────────────────
 
 func TestSearchSemanticEndpoint(t *testing.T) {
-	hits := []model.ChunkHit{{UploadUUID: "u1", Text: "相关片段", Score: 0.87}}
-	e := newAIRouter(t, "", nil, semanticSearchFixture(hits, nil, nil))
+	hits := []appts.ChunkHit{{UploadUUID: "u1", Text: "相关片段", Score: 0.87}}
+	e := newAIRouter(t, "", nil, semanticSearchFixture(hits, nil))
 	code, body := doJSON(t, e, http.MethodGet, "/cloud/search/semantic?q=报告&limit=5", "7", nil)
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, body = %v", code, body)
@@ -172,11 +173,11 @@ func TestSearchSemanticEndpoint(t *testing.T) {
 }
 
 func TestSearchSemanticUnavailableIs503(t *testing.T) {
-	e := newAIRouter(t, "", nil, semanticSearchFixture(nil, nil, errors.New("milvus down")))
+	e := newAIRouter(t, "", nil, semanticSearchFixture(nil, errors.New("app-ts down")))
 	if code, body := doJSON(t, e, http.MethodGet, "/cloud/search/semantic?q=x", "7", nil); code != http.StatusServiceUnavailable {
-		t.Fatalf("index failure must be 503, got %d %v", code, body)
+		t.Fatalf("AI-core failure must be 503, got %d %v", code, body)
 	}
-	// No search service wired at all (pipeline/Milvus disabled).
+	// No search service wired at all (app-ts AI core not configured).
 	e = newAIRouter(t, "", nil, nil)
 	if code, _ := doJSON(t, e, http.MethodGet, "/cloud/search/semantic?q=x", "7", nil); code != http.StatusServiceUnavailable {
 		t.Fatalf("disabled semantic search must be 503, got %d", code)
@@ -190,7 +191,7 @@ func TestSimilarEndpoint(t *testing.T) {
 		"u1": {UploadUUID: "u1", UID: 7, OriginalName: "报告.pdf", MimeType: "application/pdf"},
 	}}
 	search := service.NewSearchServiceWithPorts(nil, files, &fakeFolderTree{}, nil,
-		&fakeEmbedder{}, &fakeSemanticIndex{hits: []model.ChunkHit{{UploadUUID: "u1", Text: "t", Score: 0.5}}})
+		&fakeSearchClient{hits: []appts.ChunkHit{{UploadUUID: "u1", Text: "t", Score: 0.5}}})
 	e := newAIRouter(t, "", nil, search)
 	code, body := doJSON(t, e, http.MethodGet, "/cloud/video/u1/similar?limit=5", "7", nil)
 	if code != http.StatusOK {
@@ -209,7 +210,7 @@ func TestInternalSimilarAuth(t *testing.T) {
 		"u1": {UploadUUID: "u1", UID: 7, OriginalName: "报告.pdf", MimeType: "application/pdf"},
 	}}
 	search := service.NewSearchServiceWithPorts(nil, files, &fakeFolderTree{}, nil,
-		&fakeEmbedder{}, &fakeSemanticIndex{})
+		&fakeSearchClient{})
 	path := "/internal/cloud/similar?uid=7&upload_uuid=u1"
 	if code, _ := doJSON(t, newAIRouter(t, "", nil, search), http.MethodGet, path, "", nil); code != http.StatusServiceUnavailable {
 		t.Fatalf("unconfigured key must be 503, got %d", code)

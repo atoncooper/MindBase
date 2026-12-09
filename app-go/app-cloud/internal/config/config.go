@@ -36,6 +36,7 @@ type Config struct {
 	HLS         HLSConfig         `yaml:"hls"`
 	Trash       TrashConfig       `yaml:"trash"`
 	Pipeline    PipelineConfig    `yaml:"pipeline"`
+	AppTS       AppTSConfig       `yaml:"app_ts"`
 	Internal    InternalConfig    `yaml:"internal"`
 	WSBridge    WSBridgeConfig    `yaml:"ws_bridge"`
 	CORS        CORSConfig        `yaml:"cors"`
@@ -240,22 +241,14 @@ type TrashConfig struct {
 	SweepIntervalSeconds int `yaml:"sweep_interval_seconds"`
 }
 
+// EmbeddingConfig is the shared outbound AI gateway connection (Higress,
+// OpenAI-compatible). app-cloud no longer embeds or stores vectors itself —
+// chunking/embedding/Milvus writes belong to app-ts (AI core) — but the L1
+// summary stage and vision OCR still call the same gateway, so the connection
+// (base URL + key) stays here and is NOT a per-feature credential.
 type EmbeddingConfig struct {
-	BaseURL   string `yaml:"base_url"`
-	APIKey    string `yaml:"api_key"`
-	Model     string `yaml:"model"`
-	Dimension int    `yaml:"dimension"`
-	BatchSize int    `yaml:"batch_size"`
-}
-
-type MilvusConfig struct {
-	Enabled    bool   `yaml:"enabled"`
-	URI        string `yaml:"uri"`
-	Token      string `yaml:"token"`
-	Collection string `yaml:"collection"`
-	Analyzer   string `yaml:"analyzer"`
-	// SSL enables gRPC TLS to Milvus (dev stack terminates TLS on :19530).
-	SSL bool
+	BaseURL string `yaml:"base_url"`
+	APIKey  string `yaml:"api_key"`
 }
 
 type PipelineConfig struct {
@@ -266,9 +259,39 @@ type PipelineConfig struct {
 	Autoscale  bool            `yaml:"autoscale"`
 	Admission  AdmissionConfig `yaml:"admission"`
 	Embedding  EmbeddingConfig `yaml:"embedding"`
-	Milvus     MilvusConfig    `yaml:"milvus"`
 	Summary    SummaryConfig   `yaml:"summary"`
 	OCR        OCRConfig       `yaml:"ocr"`
+}
+
+// AppTSConfig is the app-cloud → app-ts AI-core connection: chunking,
+// embedding, vector writes and semantic retrieval all live in app-ts and are
+// reached over its internal HTTP API (`/internal/rag/*`). apikey carries the
+// shared APISIX consumer key; outbound TLS trust comes from SSL_CERT_FILE
+// (the compose stack mounts the shared CA), never from an InsecureSkipVerify.
+type AppTSConfig struct {
+	// BaseURL is app-ts's internal origin, e.g. https://app-ts:8000.
+	BaseURL string `yaml:"base_url"`
+	// APIKey authenticates the M2M call (apikey header).
+	APIKey string `yaml:"api_key"`
+	// TimeoutMs bounds delete/search calls (default 15s).
+	TimeoutMs int `yaml:"timeout_ms"`
+	// IngestTimeoutMs bounds the ingest call (chunking + embedding + vector
+	// writes for one document; default 120s).
+	IngestTimeoutMs int `yaml:"ingest_timeout_ms"`
+}
+
+// Defaults for the app-ts AI-core connection.
+const (
+	DefaultAppTSBaseURL         = "https://app-ts:8000"
+	DefaultAppTSTimeoutMs       = 15_000
+	DefaultAppTSIngestTimeoutMs = 120_000
+)
+
+// Enabled reports whether the AI-core client can be constructed: both the
+// origin and the shared M2M key must be configured (fail closed, like the
+// other optional integrations).
+func (a AppTSConfig) Enabled() bool {
+	return strings.TrimSpace(a.BaseURL) != "" && strings.TrimSpace(a.APIKey) != ""
 }
 
 // AdmissionConfig — queue admission control (capacity layer): without it a
@@ -415,7 +438,25 @@ func Load(yamlBytes []byte) (*Config, error) {
 		cfg.HLS.AllowedSourceCIDRs = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.1/32"}
 	}
 	normalizeOCR(&cfg.Pipeline.OCR)
+	normalizeAppTS(&cfg.AppTS)
 	return &cfg, nil
+}
+
+// normalizeAppTS fills the documented app-ts connection defaults. Explicit
+// non-positive timeouts fall back to the defaults: an ingest/delete call with
+// a zero budget could never succeed.
+func normalizeAppTS(cfg *AppTSConfig) {
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		cfg.BaseURL = DefaultAppTSBaseURL
+	}
+	if cfg.TimeoutMs <= 0 {
+		cfg.TimeoutMs = DefaultAppTSTimeoutMs
+	}
+	if cfg.IngestTimeoutMs <= 0 {
+		cfg.IngestTimeoutMs = DefaultAppTSIngestTimeoutMs
+	}
+	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
 }
 
 // normalizeOCR fills the documented defaults for unset (zero/negative) OCR
@@ -490,21 +531,15 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := get("APISIX_CONSUMER_KEY"); v != "" {
 		cfg.Quota.MembershipAPIKey = v
+		// The shared consumer key is also the app-ts M2M credential; the
+		// APPCLOUD__APP_TS__API_KEY override below wins when both are set.
+		cfg.AppTS.APIKey = v
 	}
 	if v := get("AI_GATEWAY__API_KEY"); v != "" {
 		cfg.Pipeline.Embedding.APIKey = v
 	}
 	if v := get("AI_GATEWAY__BASE_URL"); v != "" {
 		cfg.Pipeline.Embedding.BaseURL = v
-	}
-	if v := get("MILVUS__URI"); v != "" {
-		cfg.Pipeline.Milvus.URI = v
-	}
-	if v := get("MILVUS__TOKEN"); v != "" {
-		cfg.Pipeline.Milvus.Token = v
-	}
-	if v := get("MILVUS__SSL"); v != "" {
-		cfg.Pipeline.Milvus.SSL = v == "true" || v == "1"
 	}
 
 	// ── APPCLOUD__-prefixed overrides (highest priority) ──
@@ -574,6 +609,14 @@ func applyEnvOverrides(cfg *Config) {
 	atoi("APPCLOUD__PIPELINE__OCR__MAX_PDF_PAGES", &cfg.Pipeline.OCR.MaxPDFPages)
 	atoi("APPCLOUD__PIPELINE__OCR__MAX_IMAGES", &cfg.Pipeline.OCR.MaxImages)
 	atoi("APPCLOUD__PIPELINE__OCR__TIMEOUT_SECONDS", &cfg.Pipeline.OCR.TimeoutSecs)
+	if v := get("APPCLOUD__APP_TS__BASE_URL"); v != "" {
+		cfg.AppTS.BaseURL = v
+	}
+	if v := get("APPCLOUD__APP_TS__API_KEY"); v != "" {
+		cfg.AppTS.APIKey = v
+	}
+	atoi("APPCLOUD__APP_TS__TIMEOUT_MS", &cfg.AppTS.TimeoutMs)
+	atoi("APPCLOUD__APP_TS__INGEST_TIMEOUT_MS", &cfg.AppTS.IngestTimeoutMs)
 	if v := get("APPCLOUD__INTERNAL__API_KEY"); v != "" {
 		cfg.Internal.APIKey = v
 	}
@@ -621,9 +664,6 @@ func Validate(cfg *Config) error {
 	if cfg.Server.TLS.Enabled && (cfg.Server.TLS.Cert == "" || cfg.Server.TLS.Key == "") {
 		return fmt.Errorf("server.tls.enabled requires both cert and key " +
 			"(APPCLOUD__SERVER__TLS__CERT / APPCLOUD__SERVER__TLS__KEY)")
-	}
-	if cfg.Pipeline.Enabled && cfg.Pipeline.Embedding.Dimension <= 0 {
-		return fmt.Errorf("pipeline.embedding.dimension must be positive when pipeline enabled")
 	}
 	if cfg.Pipeline.OCR.Enabled && cfg.Pipeline.OCR.Model != "" {
 		if cfg.Pipeline.OCR.MaxImageBytes <= 0 || cfg.Pipeline.OCR.MaxPDFPages <= 0 ||

@@ -58,6 +58,7 @@ import { registerOfficeDocumentRoutes } from "././routes/office-document.js";
 import type { OfficeDocumentService } from "../../services/office-review.js";
 import { registerAiTaskRoutes } from "././routes/ai-tasks.js";
 import { registerUserMcpRoutes } from "././routes/user-mcp.js";
+import { registerInternalRagRoutes, type InternalRagRouteDeps } from "././routes/internal-rag.js";
 import type { UserMcpBridge } from "../../mcp/user-connections.js";
 import type { ResearchRouteDeps } from "././routes/research.js";
 import type { SandboxRouteDeps } from "././routes/sandbox.js";
@@ -188,6 +189,11 @@ export interface BuildServerOptions {
   planMetrics?: () => PlanRuntimeStats;
   /** per-user MCP discovery (connections live in app-user); absent = /mcp/servers/:id/discover not registered */
   userMcp?: UserMcpBridge;
+  /**
+   * internal M2M RAG face served to app-cloud (ingest/delete/search), guarded by
+   * a shared apikey; absent = /internal/rag/* not registered.
+   */
+  internalRag?: InternalRagRouteDeps;
 }
 
 export async function buildServer(opts: BuildServerOptions) {
@@ -307,6 +313,10 @@ export async function buildServer(opts: BuildServerOptions) {
   registerSystemRoutes(app, { rag: opts.rag, harness: opts.harness, capabilities: opts.capabilities, quota: opts.quota, recon: opts.recon ?? null, plan: opts.planMetrics });
   // gateway usage-logger sink (always registered — 204 when the ledger is down)
   registerAiUsageRoutes(app, { ledger: opts.ledger ?? null });
+  // internal M2M RAG face (app-cloud → app-ts): registered when the composition
+  // root assembled the ingestion service. The route fail-closes on a missing
+  // apikey (503) and rejects a wrong one (401).
+  if (opts.internalRag) registerInternalRagRoutes(app, opts.internalRag);
   if (opts.userMcp) registerUserMcpRoutes(app, { service: opts.userMcp });
   if (opts.quota) {
     registerQuotaRoutes(app, { quota: opts.quota, ledger: opts.ledger ?? null });

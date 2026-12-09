@@ -114,6 +114,7 @@ app/test/rag/metrics/
 # RAG eval datasets - downloaded/regenerable (BEIR/NFCorpus/mMARCO, ~40MB)
 app/test/rag/data/
 
+
 # Stray dev screenshots at repo root
 /forgot-password-light.png
 
@@ -239,3 +240,18 @@ htmlcov/
 # --- 本地 compose 覆盖（模板 docker-compose.*.yml 仍应提交）---
 docker-compose.override.yml
 docker-compose.override.yaml
+
+# ------------------------------------------------------------
+# app-ts RAG 质量评估（test/rag-eval）
+# 注意：全局 `reports/` 规则会匹配任意层级的 reports 目录，因此这里的
+# 重新包含规则必须放在文件末尾（gitignore 以最后一条匹配为准）。
+# 运行报告为生成物不入库；baseline* 报告入库作历史锚点。
+# ------------------------------------------------------------
+!app-ts/test/rag-eval/reports/
+app-ts/test/rag-eval/reports/*.json
+app-ts/test/rag-eval/reports/*.md
+!app-ts/test/rag-eval/reports/.gitkeep
+!app-ts/test/rag-eval/reports/baseline*.json
+!app-ts/test/rag-eval/reports/baseline*.md
+# 本地 RAG eval 配置（可含真实 judge apiKey，不入库）
+app-ts/test/rag-eval/*.local.yaml\n# app-ts RAG 评测 embedding 缓存（向量数据，可再生产生；不入库）\napp-ts/test/rag-eval/dataset/.cache/\n\n\n# ------------------------------------------------------------\n# app-ts Agent 质量评估（test/agent-eval）\n# 全局 reports/ 规则会匹配任意层级，重新包含规则必须放文件末尾。\n# 运行报告与缓存为生成物；baseline* 报告与 replay 录制可入库。\n# ------------------------------------------------------------\n!app-ts/test/agent-eval/reports/\napp-ts/test/agent-eval/reports/*.json\napp-ts/test/agent-eval/reports/*.md\n!app-ts/test/agent-eval/reports/.gitkeep\n!app-ts/test/agent-eval/reports/baseline*.json\n!app-ts/test/agent-eval/reports/baseline*.md\napp-ts/test/agent-eval/dataset/.cache/\n

@@ -35,6 +35,7 @@ import { McpClient, createMcpTools, registerMcpTools } from "../mcp/index.js";
 import { UserMcpBridge } from "../mcp/user-connections.js";
 import { createUserMcpCallTool } from "../tools/mcp/user-call.js";
 import { buildServer } from "../transport/http/server.js";
+import { RagIngestionService } from "../services/rag-ingestion.js";
 import { ChatTurnManager } from "../services/chat-turn-manager.js";
 import { TurnEventBus } from "../services/turn-event-bus.js";
 import {
@@ -443,6 +444,15 @@ export async function bootstrap() {
   // explicit "not configured" notice instead of silently losing the capability
   // from the agent roster.
   const appCloud = createAppCloudClientFromConfig();
+  // Internal M2M RAG face for app-cloud (POST /internal/rag/{ingest,delete,search}):
+  // app-ts is the single AI writer/reader now. An empty INTERNAL__API_KEY keeps the
+  // routes fail-closed (503) — a misdeployment must not silently accept callers.
+  const ragIngestion = new RagIngestionService({ rag, appCloud });
+  if (config.internal.apiKey.trim() === "") {
+    log.warn(
+      "[BOOT] internal RAG API fail-closed: INTERNAL__API_KEY (config.internal.apiKey) is empty — /internal/rag/* answers 503",
+    );
+  }
   registry.register(createCloudDocSummaryTool(appCloud));
   registry.register(createCloudSemanticSearchTool(appCloud));
   registry.register(createCloudFileReadTool(appCloud));
@@ -1666,6 +1676,7 @@ export async function bootstrap() {
 
   const app = await buildServer({
     chat, harness, rag, sessionDocs, capabilities, chatModels, ocr,
+    internalRag: { apiKey: config.internal.apiKey, service: ragIngestion },
     officeDocuments,
     chatStores: { sessions, messages },
     chatImages,

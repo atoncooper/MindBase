@@ -1,8 +1,10 @@
 # 云盘服务 app-cloud（Go，云盘权威）
 
 > **范围**：个人知识库的云盘域——分块上传、文件夹、存储配额、百度式分享、
-> 回收站、文档解析/OCR 向量化管线、AI 摘要、语义检索、RAG 工作区。全部 Go + Gin + GORM 实现，
+> 回收站、文档解析/OCR、向量化任务状态机与调度、AI 摘要、RAG 工作区。全部 Go + Gin + GORM 实现，
 > schema 所有权自 Python backend 迁入（2026-09-25 cutover，2026-10-06 Python 删除）。
+> **AI 核心（切块/embedding/向量写入/语义检索）自 2026-12 起由 app-ts 提供**：app-cloud 只负责
+> 解析全文（Mongo）与 `cloud_vector_tasks` 状态机，经内部 API 调 app-ts 完成入库/检索。
 > 状态：**✅ 生产运行 + 多实例就绪**（2026-10-15 完成 ①–⑤ 分布式强化，详见
 > `plan/1.0.13-AppCloud-MultiReplica/1.0.13-AppCloud-MultiReplica.md`，本地设计文档，不入 git）。
 
@@ -22,7 +24,7 @@ APISIX：/cloud/* 兜底路由 + /workspaces/*（直连 app-cloud，upstream 单
 - 身份 = 网关注入 `X-Uid`（客户端伪造被覆盖）；缺失/非法 → 401
 - 存储：MySQL（mind_base；`cloud_files`/`cloud_folders`/`cloud_shares`/`workspaces`/`workspace_bindings`
   + 新表 `cloud_vector_tasks`/`cloud_quota`）、MinIO（`{uid}/{upload_uuid}/file{ext}`）、
-  Mongo（`cloud_drive_documents` 解析全文）、Milvus `cloud_drive` 集合
+  Mongo（`cloud_drive_documents` 解析全文；**Milvus `cloud_drive` 由 app-ts 读写**）
 
 ## 二、上传生命周期
 
@@ -68,7 +70,10 @@ PUT 分块（浏览器直传 MinIO） → complete（POST /cloud/upload/{uuid}/c
 - **回收站**：删除=仅软删（MinIO/Mongo/Milvus 保留）；恢复/彻底删除/清空端点；
   sweeper 每小时物理清理超 30 天对象（三存储级联 + 硬删行），**Redis 租约跨副本单执行**
 
-## 五、向量化管道（Go 原生）
+## 五、文档解析与向量化（Go 解析/状态机 + app-ts AI 核心）
+
+> 2026-12 架构调整：切块/embedding/向量写入/语义检索属于 **AI 核心**，统一由 **app-ts** 提供；
+> app-cloud 只保留**解析/OCR、Mongo 全文、`cloud_vector_tasks` 状态机与 worker 调度**。
 
 `cloud_vector_tasks` outbox + 有界 worker pool（每实例 `pipeline.workers`，默认 4 / 上限 32）：
 
@@ -77,36 +82,43 @@ PUT 分块（浏览器直传 MinIO） → complete（POST /cloud/upload/{uuid}/c
 认领：SELECT … FOR UPDATE SKIP LOCKED（任意副本并发安全）→ processing
 执行：MinIO 下载 → 解析（pdf/Office/md/html/text；图片/截图/扫描 PDF 走 vision OCR；
       加密/确实无文字件→not_supported）
-      → 语义分块（600-900 字符 overlap 80-150）→ Higress embedding（text-embedding-v4, 1024 维）
-      → Milvus 写入 → count 一致性校验（不符回滚防孤儿向量）→ done/failed
-自愈：janitor 每分钟回收 >10min 的 stale claim（崩溃/被杀自恢复，幂等重跑）
+      → Mongo cloud_drive_documents 全文（UpsertParsedDocument）
+      → 调 app-ts POST /internal/rag/ingest {uid, uploadUuid}
+        （app-ts 回拉 /internal/cloud/document-text → 切块 → embedding → 写 Milvus cloud_drive）
+      → 用返回的 chunk 数更新 vector_status/chunk_count → done/failed
+自愈：janitor 每分钟回收 >10min 的 stale claim（崩溃/被杀自恢复；app-ts 版本化写入幂等，可安全重跑）
 ```
 
+### 跨服务契约（内网直连，不经 APISIX；apikey = 共享 APISIX_CONSUMER_KEY）
+
+| 方向 | 端点 | 用途 |
+|------|------|------|
+| app-cloud → app-ts | `POST /internal/rag/ingest` `{uid, uploadUuid, sourceType?}` → `{uploadUuid, chunks}` | 触发切块/embedding/向量写入 |
+| app-cloud → app-ts | `POST /internal/rag/delete` `{uploadUuid}` | 彻底删除/回收站物理清理时删除向量 |
+| app-cloud → app-ts | `POST /internal/rag/search` `{uid, query, limit, uploadUuids?, excludeUploadUuid?}` → `{hits[]}` | 语义检索/相似文件（folder 范围解析与聚合仍在 app-cloud） |
+| app-ts → app-cloud | `GET /internal/cloud/document-text?uid=&upload_uuid=` → 解析全文 | app-ts 入库时拉取正文 |
+
+- app-cloud 配置：`app_ts.base_url`（默认 `https://app-ts:8000`）/ `app_ts.api_key` / `app_ts.timeout_ms`；
+  出网 TLS 复用 `SSL_CERT_FILE`（compose 挂载共享 CA）。
 - 视频语义：可上传/预览/播放；视频文件暂不进入向量检索（无自动转写链路），以原画播放与 HLS 为主。
-- **图片/截图/扫描 PDF**：vision OCR（默认模型 `z-ai/glm-5.3-flash`，复用 embedding 的网关连接）；
+- **图片/截图/扫描 PDF**：vision OCR（默认模型 `z-ai/glm-5.3-flash`，复用 AI 网关连接）；
   扫描 PDF 用 pdfcpu 提取页内嵌图片逐张 OCR，限制页数（默认 20）/图片数（40）/单图大小（10MiB）；
-  OCR 成功正文照常写入 Mongo/Milvus，`doc_parser=source=ocr`。
+  OCR 成功正文照常写入 Mongo，`doc_parser=source=ocr`。（OCR 仍在 Go；后续可再迁 app-ts。）
 - **L1 摘要**：每篇文档生成 overview/topics/entities/key_points/todos/answers_questions 并持久化；
   `GET /cloud/video/{uuid}/summary` 返回 available/stale/model/summary，文档更新后 content_hash
   不一致会标记 stale。默认模型 `z-ai/glm-5.3-flash`（配置 `pipeline.summary.model`）。
 - **语义检索与相似文件**：`GET /cloud/search/semantic?q=&folderId=&limit=`（文件夹子树范围）、
-  `GET /cloud/video/{uuid}/similar?limit=`；基于 cloud_drive 向量按 upload_uuid 聚合去重；
-  向量/embedding 不可用返回 503，不影响原文件名搜索 `GET /cloud/search`。
-- **M2M（app-ts）**：`GET /internal/cloud/summary`、`/internal/cloud/similar`，用
-  `internal.api_key`（compose 复用 APISIX_CONSUMER_KEY）鉴权；app-ts 的 `cloud_doc_summary`
-  工具经此读取摘要，uid 由服务端会话注入，LLM 不能指定 uid。
-
-- **M2M 文件夹（2026-11-25，agent/ 目录）**：`GET /internal/cloud/folders?uid=&parent_id=`
-  单层列出该用户云盘目录（`parent_id` 缺省=根；返回 `{"items":[{id,name,parent_id}]}`，按 name 排序）。
-  app-user 建号时据此 find-or-create 默认目录 `agent/`，app-ts 的 Office 导出把产物写进去；
-  与 `POST /internal/cloud/folders`、`/internal/cloud/files` 共用 internal.api_key + uid 鉴权。
-- **文件级 AI**：云盘详情页展示摘要/AI 标签/关键点/待办/可回答问题与相似文件；「问这份文件」进入
-  `/chat?upload_uuid=<uuid>`，聊天只以该文件为检索范围；聊天来源支持 uploadUuid 深链回云盘详情。
-- **配置**：`pipeline.ocr.*`（enabled/model/max_image_bytes/max_pdf_pages/max_images/timeout_seconds；
-  OCR 与摘要/embedding 共用 Higress 网关连接，没有独立的 base_url/api_key）、
-  `pipeline.summary.model`、`internal.api_key`。
-- **红线**：embedding 模型/维度变更 = `cloud_drive` 全量重建（启动 schema 守护会拒绝服务）
-- **启动容错（2026-10）**：Milvus 连接失败不再无限阻塞启动——10s 有界拨号后**降级**（上传标记 not_supported，日志 ERROR 响亮告警）；但 **schema 形状漂移（缺字段/dim 不符）仍然 fail loud 退出**（防检索被污染）。Mongo 不可用依旧优雅降级。
+  `GET /cloud/video/{uuid}/similar?limit=`；folder 范围解析、按 upload_uuid 聚合去重仍在 app-cloud，
+  向量检索调用 app-ts `/internal/rag/search`。app-ts 不可用返回 503，不影响原文件名搜索 `GET /cloud/search`。
+- **M2M（app-ts）**：`GET /internal/cloud/summary`、`/internal/cloud/similar`、
+  `/internal/cloud/document-text`（新增，解析全文，供 app-ts 入库）、
+  `GET /internal/cloud/folders`、`POST /internal/cloud/folders|files`；统一 `internal.api_key` 鉴权。
+- **配置**：`app_ts.*`、`pipeline.ocr.*`、`pipeline.summary.model`、`internal.api_key`；
+  embedding/Milvus 配置已从 app-cloud 移除。
+- **红线**：embedding 模型/维度变更 = `cloud_drive` 全量重建——该红线随 AI 核心迁移到 **app-ts**；
+  app-cloud 不再持有 Milvus schema 守护。
+- **启动容错（2026-10）**：Mongo 不可用优雅降级；app-ts 不可用时向量化任务 failed（可重试），
+  语义检索返回 503；app-cloud 启动不再依赖 Milvus 连接。
 
 ## 六、多实例强化（2026-10，①–⑤）
 
@@ -124,7 +136,8 @@ PUT 分块（浏览器直传 MinIO） → complete（POST /cloud/upload/{uuid}/c
 - 配置唯一入口 `default.yaml`（嵌入二进制）+ `APPCLOUD__` env 覆盖；**HLS 例外**：
   `hls:` 段只读 YAML（调优项走配置文件，不提供 `APPCLOUD__HLS__*` 覆盖）。OCR/摘要模型默认
   `z-ai/glm-5.3-flash`（需在 Higress 可路由）；敏感项复用共享 env
-  （`MINIO__*`/`REDIS__URL`/`MONGO__URI`/`AI_GATEWAY__*`/`MILVUS__*`/`APISIX_CONSUMER_KEY`）
+  （`MINIO__*`/`REDIS__URL`/`MONGO__URI`/`AI_GATEWAY__*`/`APISIX_CONSUMER_KEY`；AI 核心调用 app-ts 的
+  连接配置为 `app_ts.base_url/api_key/timeout_ms`，env 前缀 `APPCLOUD__APP_TS__*`；app-cloud 不再读 `MILVUS__*`）
 - 本地：`go run ./app-go/app-cloud`（读项目根 .env）；compose profile `["", "cloud", "full"]`
 - 扩容：`docker compose up -d --scale app-cloud=2`（宿主 8007/8008）；详见 [deployment.md](deployment.md)
 
@@ -255,7 +268,7 @@ APISIX/nginx 已按 `/cloud/*` 前缀转发，**无需网关改动**）：
 |------|------|------|
 | POST | `/cloud/videos/batch-delete` | 批量移入回收站（软删除；语义 = `DELETE /cloud/video/{uuid}`） |
 | POST | `/cloud/trash/batch-restore` | 批量恢复（语义 = `POST /cloud/trash/{uuid}/restore`） |
-| POST | `/cloud/trash/batch-purge` | 批量彻底删除（语义 = `DELETE /cloud/trash/{uuid}`：MinIO+HLS+Mongo+Milvus+DB 行） |
+| POST | `/cloud/trash/batch-purge` | 批量彻底删除（语义 = `DELETE /cloud/trash/{uuid}`：MinIO+HLS+Mongo+DB 行 + 调 app-ts `/internal/rag/delete` 删向量） |
 
 - 请求体 `{"uuids":["<upload_uuid>", ...]}`：去空白 / 去重（保序）后 1–200 项（`service.MaxBatchItems`），
   单个标识 ≤ 64 字符；空 / 超限 / 非法标识 → **422 + 中文 detail**（校验在任何存储访问之前完成）。

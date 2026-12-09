@@ -1,6 +1,6 @@
 // Package utils holds the pure helpers shared across app-cloud packages
-// (pipeline / service / repo / milvusstore). Keep it small and dependency-free
-// so it cannot become a dumping ground for business logic.
+// (pipeline / service / repo). Keep it small and dependency-free so it cannot
+// become a dumping ground for business logic.
 package utils
 
 import (
@@ -25,7 +25,7 @@ func DisplayTitle(f *model.CloudFile) string {
 
 // TruncateBytes returns s cut to at most n bytes without splitting a
 // multi-byte UTF-8 rune. Used before writing into fixed-width storage columns
-// (Milvus varchar fields, MySQL error text).
+// (cloud_vector_tasks.last_error, MySQL error text).
 func TruncateBytes(s string, n int) string {
 	if n <= 0 {
 		return ""

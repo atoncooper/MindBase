@@ -90,8 +90,8 @@ agent:
 
 ## 6. 测试
 
-- `app-ts/test/plan-graph.test.ts`：校验、环、拓扑层；
-- `app-ts/test/plan-runner.test.ts`：依赖顺序、上游注入、失败跳过；
+- `app-ts/test/agent/plan-graph.test.ts`：校验、环、拓扑层；
+- `app-ts/test/agent/plan-runner.test.ts`：依赖顺序、上游注入、失败跳过；
 - 前端 `plan-panel`：DAG 分层渲染，数据不完整/有环时降级为扁平列表。
 
 
@@ -122,11 +122,11 @@ agent:
 
 ## Eval
 
-新增 `test/plan-eval.test.ts`（确定性 golden eval，不调用 LLM）：
+新增 `test/agent/plan-eval.test.ts`（确定性 golden eval，不调用 LLM）：
 
 - 依赖链拓扑顺序
 - 失败节点隔离 + 独立分支继续
 - 多 ready 节点并行调度
 - 恢复时只执行未完成节点、复用已完成 output
 
-`test/plan-persistence.test.ts` 覆盖 PlanRun 持久化、resume、runId 与 plan 指标。
+`test/agent/plan-persistence.test.ts` 覆盖 PlanRun 持久化、resume、runId 与 plan 指标。

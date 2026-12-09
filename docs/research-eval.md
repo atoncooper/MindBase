@@ -142,7 +142,7 @@ citation-render  pandoc-bracket  FAIL  Pandoc [@key] 渲染为首现编号
 ```
 
 - `--json` 中 `cases[].failures` 有同样的期望/实际字符串；CI 只解析 `totals/metrics` 即可。
-- 失败时先看对应纯函数与单测（`test/research-citation-render.test.ts`、`test/research-compliance.test.ts`、`test/research-screening.test.ts`），eval 与单测共用同一语义。
+- 失败时先看对应纯函数与单测（`test/research/research-citation-render.test.ts`、`test/research/research-compliance.test.ts`、`test/research/research-screening.test.ts`），eval 与单测共用同一语义。
 - 新增用例：在 `scripts/research-eval.ts` 对应 `*Suite()` 的 `cases` 里加一个 `EvalCase`（`id`/`title`/自定义断言），保持确定性（固定夹具、固定时间戳，不做当前时间断言）；用例只调用纯函数，禁止出网/写库。
 - 新增套件需同步 `SuiteId`/`MetricId` 与 `buildReport` 的指标汇总。
 
@@ -150,10 +150,10 @@ citation-render  pandoc-bracket  FAIL  Pandoc [@key] 渲染为首现编号
 
 | 位置 | 作用 |
 |---|---|
-| `app-ts/test/research-citation-render.test.ts` | 引用渲染单测（边界/回归） |
-| `app-ts/test/research-compliance.test.ts` | 合规检查单测 |
-| `app-ts/test/research-screening.test.ts` | 筛选/质量评价/PRISMA 单测 |
-| `app-ts/test/research-eval.test.ts` | 科研 golden path（项目→文献→证据→稿件→校验→导出） |
+| `app-ts/test/research/research-citation-render.test.ts` | 引用渲染单测（边界/回归） |
+| `app-ts/test/research/research-compliance.test.ts` | 合规检查单测 |
+| `app-ts/test/research/research-screening.test.ts` | 筛选/质量评价/PRISMA 单测 |
+| `app-ts/test/research/research-eval.test.ts` | 科研 golden path（项目→文献→证据→稿件→校验→导出） |
 | `docs/research-agent.md` | 科研能力现状/P1-P2 章节/已知限制 |
 | `docs/research-ui-api.md` | 科研工作台 REST 契约 |
 
@@ -163,5 +163,5 @@ citation-render  pandoc-bracket  FAIL  Pandoc [@key] 渲染为首现编号
 cd app-ts
 npm run typecheck
 npm run research:eval
-npx vitest run test/research-citation-render.test.ts test/research-compliance.test.ts test/research-screening.test.ts
+npx vitest run test/research/research-citation-render.test.ts test/research/research-compliance.test.ts test/research/research-screening.test.ts
 ```

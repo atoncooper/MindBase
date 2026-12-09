@@ -319,7 +319,7 @@ mind-base:quota:external:{id}:model:{YYYYMMDD}:{model}  # Coding Plan 今日按�
 ```bash
 cd app-ts
 npm run typecheck
-npx vitest run test/quota.test.ts test/quota-chat.test.ts test/quota-coding-plan.test.ts
+npx vitest run test/quota/quota.test.ts test/quota/quota-chat.test.ts test/quota/quota-coding-plan.test.ts
 npm test
 ```
 
@@ -359,5 +359,5 @@ npm test
   手写 SVG 每日柱状趋势、主要模型列表，并提供「用量统计」抽屉入口。
 - **用量统计抽屉**：确认 `summary.enabled=false` 时历史图表照常渲染（折线 / 模型环形 / 用途条形），
   窗口卡片改为「不限」而不是 0% 假额度。
-- **验证**：`app-ts/test/chat-usage-visibility.test.ts` 断言 usage 帧出现在 SSE 流（done 之前）且
+- **验证**：`app-ts/test/chat/chat-usage-visibility.test.ts` 断言 usage 帧出现在 SSE 流（done 之前）且
   history 携带 `tokens_used` 与拆分；前端 `npx tsc --noEmit` + `npx eslint`（改动文件）。

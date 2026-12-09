@@ -112,6 +112,6 @@ action `import_docx`（参数 projectId + 来源二选一）：
 
 ## 4. 验收
 
-- app-ts：`npm run typecheck` 通过；新增 `test/manuscript-docx.test.ts`（生成→解包→含标题/章节；模板复用时 styles.xml 保留；解析 round-trip）+ 路由测试（import/export 成功与 404/503），无新增失败。
+- app-ts：`npm run typecheck` 通过；新增 `test/academic/manuscript-docx.test.ts`（生成→解包→含标题/章节；模板复用时 styles.xml 保留；解析 round-trip）+ 路由测试（import/export 成功与 404/503），无新增失败。
 - frontendv2：`npx tsc --noEmit` 通过。
 - 运行态：用真实 `.docx`（带标题样式）导入 → 章节出现 → 修改一章 → `POST .../export/docx` 返回 uploadUuid → 云盘出现文件、可 presigned 下载；`GET .../export/docx` 浏览器可下载且 Word 打开正常。

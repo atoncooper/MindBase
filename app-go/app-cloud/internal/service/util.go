@@ -33,12 +33,15 @@ type RedisPublisher interface {
 var ErrNotFound = errors.New("not found")
 
 // VectorEngine — the port the pipeline service drives (implemented by
-// internal/pipeline.Engine via structural typing). Keeping the port here
-// keeps the service package free of the milvus dependency.
+// internal/pipeline.Engine via structural typing). Keeping the port here keeps
+// the service package free of the parsing/AI-core dependencies.
+//
+// Vectorize returns the chunk count the app-ts AI core wrote (there is no
+// local vector index to cross-check anymore); DeleteVectors drops the file's
+// vectors from the AI core on the purge path.
 type VectorEngine interface {
 	Vectorize(ctx context.Context, f *model.CloudFile, hooks pipeline.VectorizeHooks) (int, error)
-	CountChunks(ctx context.Context, uploadUUID string) (int, error)
-	DeleteChunks(ctx context.Context, uploadUUID string) error
+	DeleteVectors(ctx context.Context, uploadUUID string) error
 }
 
 // Admission-control rejections (capacity layer) — the router maps both to
@@ -79,10 +82,10 @@ func urlEscape(s string) string {
 	return b.String()
 }
 
-// Pipeline is the C3 hook point: full parse→chunk→embed→vectorize engine.
-// The status machine, idempotency and consistency checks live here; the
-// actual engine (extractors + Milvus) is attached via SetEngine — when no
-// engine is configured the trigger marks files not_supported (pipeline off).
+// Pipeline is the C3 hook point: parse → Mongo full text → app-ts ingest.
+// The status machine and idempotency live here; the actual engine (extractors
+// + the app-ts AI-core client) is attached via SetEngine — when no engine is
+// configured the trigger marks files not_supported (pipeline off).
 type Pipeline struct {
 	db      *gorm.DB
 	files   *repo.FileRepo
@@ -161,9 +164,9 @@ func (p *Pipeline) tierStatus(uid int64) string {
 // SetEngine attaches the vector engine (nil disables the pipeline).
 func (p *Pipeline) SetEngine(e VectorEngine) { p.engine = e }
 
-// pipelineTimeout bounds one full pipeline run (download → extract → embed
-// → Milvus). Without it a half-open MinIO/Mongo/Milvus connection leaves the
-// row in "processing" forever.
+// pipelineTimeout bounds one full pipeline run (download → extract → Mongo →
+// app-ts ingest). Without it a half-open MinIO/Mongo/app-ts connection leaves
+// the row in "processing" forever. Comfortably above the 120s ingest budget.
 const pipelineTimeout = 5 * time.Minute
 
 // reprocessCooldown is the per-file guard against repeated manual re-ingests
@@ -217,8 +220,8 @@ func (p *Pipeline) Trigger(ctx context.Context, uploadUUID string, uid int64) er
 
 // Reprocess re-runs the pipeline for one file. The HTTP path is ENQUEUE-ONLY
 // (peak-shaving contract: no downstream calls in the request handler) — stale
-// vectors are removed by the worker itself (delete-before-write inside
-// Vectorize), so nothing here touches Milvus.
+// vectors are replaced by app-ts's versioned ingest, so nothing here touches
+// the AI core.
 func (p *Pipeline) Reprocess(ctx context.Context, uploadUUID string, uid int64) (string, error) {
 	f, err := p.files.GetByUUID(p.db, uploadUUID, uid)
 	if err != nil {
@@ -309,6 +312,7 @@ func (p *Pipeline) RunSync(ctx context.Context, f *model.CloudFile) (int, error)
 		if errors.Is(err, pipeline.ErrEncryptedPDF) || errors.Is(err, pipeline.ErrEmptyPDFText) ||
 			errors.Is(err, pipeline.ErrNoParser) || errors.Is(err, pipeline.ErrDocTooLarge) ||
 			errors.Is(err, pipeline.ErrVideoNotExtractable) ||
+			errors.Is(err, pipeline.ErrIngestRejected) ||
 			errors.Is(err, pipeline.ErrZipEntryTooLarge) || pipeline.IsPermanentOCRError(err) {
 			_ = p.files.UpdateMeta(p.db, uploadUUID, uid, map[string]any{
 				"vectorizable": false, "vector_status": "not_supported",
@@ -322,15 +326,10 @@ func (p *Pipeline) RunSync(ctx context.Context, f *model.CloudFile) (int, error)
 		return 0, err
 	}
 
-	// Consistency check: Milvus count must equal the engine's report.
-	actual, err := p.engine.CountChunks(ctx, uploadUUID)
-	slog.Info("[CLOUD_PIPELINE] consistency check", "upload_uuid", uploadUUID, "expected", count, "actual", actual, "err", err)
-	if err != nil || actual != count {
-		_ = p.engine.DeleteChunks(ctx, uploadUUID) // roll back orphan vectors
-		_ = p.files.UpdateMeta(p.db, uploadUUID, uid, map[string]any{"vector_status": "failed"})
-		p.pushStatus(ctx, uid, uploadUUID, "failed", 0, "consistency check failed")
-		return 0, errors.New("consistency check failed: milvus count mismatch")
-	}
+	// The AI core wrote the vectors and reported the chunk count; there is no
+	// local index left to cross-check, so the ingest answer IS the record.
+	// (A zero-chunk answer is rejected inside the engine as a permanent skip.)
+	slog.Info("[CLOUD_PIPELINE] vectorize done", "upload_uuid", uploadUUID, "chunks", count)
 
 	done := "done"
 	_ = p.files.UpdateMeta(p.db, uploadUUID, uid, map[string]any{
@@ -384,20 +383,13 @@ func (p *Pipeline) ReconcileStaleProcessing(f *model.CloudFile) {
 	f.VectorStatus = &failed
 }
 
-// DeleteChunks proxies to the engine (purge path; nil-safe).
-func (p *Pipeline) DeleteChunks(ctx context.Context, uploadUUID string) error {
+// DeleteVectors proxies to the engine (purge path; nil-safe): app-ts drops the
+// file's chunk vectors, so a purged upload leaves no retrievable trace.
+func (p *Pipeline) DeleteVectors(ctx context.Context, uploadUUID string) error {
 	if p.engine == nil {
 		return nil
 	}
-	return p.engine.DeleteChunks(ctx, uploadUUID)
-}
-
-// CountChunks proxies to the engine (status endpoint reconcile).
-func (p *Pipeline) CountChunks(ctx context.Context, uploadUUID string) (int, error) {
-	if p.engine == nil {
-		return 0, errors.New("pipeline disabled")
-	}
-	return p.engine.CountChunks(ctx, uploadUUID)
+	return p.engine.DeleteVectors(ctx, uploadUUID)
 }
 
 // classifyViewMode — MIME → frontend viewer mode (parity with the Python

@@ -220,7 +220,7 @@
 ### 离线评测
 
 - `cd app-ts && npm run research:eval`：38 个离线用例（引用渲染 12 / 合规 17 / PRISMA 9），失败 exit 1；指标与扩展方式见 [docs/research-eval.md](research-eval.md)。
-- 单测：`test/research-citation-render.test.ts`、`test/research-compliance.test.ts`、`test/research-screening.test.ts`、`test/research-eval.test.ts`（golden path）。
+- 单测：`test/research/research-citation-render.test.ts`、`test/research/research-compliance.test.ts`、`test/research/research-screening.test.ts`、`test/research/research-eval.test.ts`（golden path）。
 
 ---
 

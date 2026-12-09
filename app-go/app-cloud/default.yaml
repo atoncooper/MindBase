@@ -2,16 +2,17 @@
 # app-cloud (Go) - default configuration
 # ============================================================
 # Cloud drive service: chunked uploads, folders, previews, storage quotas,
-# Baidu-style sharing, trash, and the Go-native document parse→chunk→embed
-# →vectorize pipeline. Owns the cloud tables (cloud_files/cloud_folders/
-# cloud_shares) in the SHARED mind_base MySQL — schema ownership moved from
-# the Python backend (which keeps READ-ONLY access for notes/workspace/RAG).
+# Baidu-style sharing, trash, document parsing/OCR and the vectorize status
+# machine. Owns the cloud tables (cloud_files/cloud_folders/cloud_shares) in
+# the SHARED mind_base MySQL. Chunking/embedding/vector writes/semantic
+# retrieval are the AI core and live in app-ts (reached over app_ts.*).
 #
 # Merge order (later overrides earlier):
 #   1. default.yaml               <- this file (embedded in binary)
 #   2. Environment variables      <- prefix APPCLOUD__, double-underscore nesting
-#   Shared secret env vars (same names as the Python backend):
-#        MINIO__ACCESS_KEY/SECRET_KEY, REDIS__URL, MONGO__URI, AI_GATEWAY__API_KEY
+#   Shared secret env vars (same names as the other services):
+#        MINIO__ACCESS_KEY/SECRET_KEY, REDIS__URL, MONGO__URI,
+#        AI_GATEWAY__API_KEY, APISIX_CONSUMER_KEY
 # Secrets MUST be injected via env, never committed in YAML.
 # ============================================================
 
@@ -127,12 +128,26 @@ admin_review:
 
 internal:
   # Shared secret for the machine-to-machine document endpoints
-  # (/internal/cloud/summary, /internal/cloud/similar) consumed by app-ts.
+  # (/internal/cloud/summary, /internal/cloud/similar,
+  # /internal/cloud/document-text) consumed by app-ts.
   # Requests must carry it in the apikey header (Authorization: Bearer is also
   # accepted). Empty = those endpoints answer 503 (fail closed); the legacy
   # /internal/cloud/reconcile endpoint is unaffected.
   # env: APPCLOUD__INTERNAL__API_KEY (compose passes APISIX_CONSUMER_KEY)
   api_key: ""
+
+app_ts:
+  # app-ts AI core (chunking / embedding / Milvus cloud_drive writes /
+  # semantic retrieval). app-cloud only triggers ingest/delete and forwards
+  # search; it never chunks, embeds or talks to Milvus itself.
+  # Internal origin on the compose network; outbound TLS trusts the shared CA
+  # via SSL_CERT_FILE (no insecure skip-verify anywhere).
+  # env: APPCLOUD__APP_TS__{BASE_URL,API_KEY,TIMEOUT_MS,INGEST_TIMEOUT_MS}
+  # api_key defaults to the shared APISIX_CONSUMER_KEY (M2M key).
+  base_url: https://app-ts:8000
+  api_key: ""                # inject via APPCLOUD__APP_TS__API_KEY / APISIX_CONSUMER_KEY
+  timeout_ms: 15000          # delete/search budget (15s)
+  ingest_timeout_ms: 120000  # one document's chunk+embed+write budget (120s)
 
 quota:
   # tier → storage quota (bytes). Lookup: app-pay /internal/pay/membership/{uid}
@@ -192,28 +207,22 @@ trash:
   sweep_interval_seconds: 3600
 
 pipeline:
-  enabled: true              # Go-native parse→chunk→embed→vectorize pipeline
+  enabled: true              # document pipeline: parse/OCR → Mongo full text → app-ts ingest
   max_doc_size: 52428800     # 50 MB; larger files are marked non-vectorizable
   workers: 4                 # per-instance vectorize worker pool; 0/negative = default 4, cap 32
   max_workers: 16            # elastic ceiling: workers grow toward this when the queue backs up
   autoscale: true            # grow workers (never shrink) while pending depth is high
   admission:
-    # Capacity layer: protect the downstream LLM/embedding gateways from
+    # Capacity layer: protect app-ts (and the model gateways behind it) from
     # unbounded trigger bursts. 0 disables the check.
     max_per_uid: 3           # max in-flight vectorize tasks per user
     max_queue_depth: 50000   # global pending+processing hard cap (429 beyond)
   embedding:
-    base_url: https://higress:8443/v1  # override via AI_GATEWAY__BASE_URL (OpenAI-compatible HTTPS; trust via SSL_CERT_FILE)
+    # Shared outbound AI gateway connection (Higress, OpenAI-compatible HTTPS;
+    # trusted via SSL_CERT_FILE). Only the L1 summary stage and vision OCR
+    # call it now — chunking/embedding/vectors belong to app-ts, see app_ts.*.
+    base_url: https://higress:8443/v1  # override via AI_GATEWAY__BASE_URL
     api_key: ""              # inject via AI_GATEWAY__API_KEY (.env)
-    model: text-embedding-v4 # RED LINE: change = Milvus cloud_drive full rebuild
-    dimension: 1024          # must match the existing cloud_drive collection
-    batch_size: 10           # texts per /v1/embeddings call
-  milvus:
-    enabled: true
-    uri: ""                  # inject via MILVUS__URI (e.g. http://milvus:19530)
-    token: ""                # inject via MILVUS__TOKEN if auth enabled
-    collection: cloud_drive  # existing collection (schema owned by the pipeline, guarded)
-    analyzer: chinese        # BM25 analyzer; must match the existing collection
   summary:
     # L1 routing payload: a small-model structured summary
     # stored with the parsed document (Mongo) for doc-level retrieval.
