@@ -45,6 +45,13 @@ appCloud:
   apiKey: ${APISIX_CONSUMER_KEY}
   timeoutMs: 8000
 
+internal:
+  # app-cloud → app-ts 内部 RAG M2M 面（POST /internal/rag/{ingest,delete,search}）
+  # 的共享 apikey。空 = fail-closed（所有请求 503）。
+  # 环境变量覆盖：INTERNAL__API_KEY（默认复用 APISIX_CONSUMER_KEY，与其余
+  # internal 面同一把共享 key）。
+  apiKey: ${APISIX_CONSUMER_KEY:}
+
 aiTasks:
   # 用户级 AI 定时任务：新闻摘要 / 文献追踪 / 周期汇报 / 自定义 Prompt。
   # 调度器只读取 nextRunAt，实际执行复用正常 chat agent（独立 session）。

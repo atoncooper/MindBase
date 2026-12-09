@@ -1,0 +1,95 @@
+# =============================================================================
+# Agent 质量评估配置（test/agent-eval）
+#
+# 目标：对 app-ts 的 agent 编排（main/note/code/quiz/board + DAG）做质量回归，
+# 而不只是"循环机制不崩"。分阶段落地：
+#   阶段 1（当前）：配置 + 加载器 + 单测；
+#   阶段 2：golden 任务集 tasks.jsonl + replay 录制；
+#   阶段 3：replay/live 执行器 + 指标（任务成功率/工具选择/步数/token/judge）；
+#   阶段 4：报告、门禁、CI。
+#
+# 加载器：./config.ts（loadAgentEvalConfig / normalizeAgentEvalConfig），zod 严格校验：
+#   - 未知字段、重复工具/metrics/报告格式、非法阈值、缺 replay 目录一律报错；
+#   - dataset.path / replayDir / judge.rubricPath / run.cacheDir / report.dir
+#     的相对路径一律按「本配置文件所在目录」解析。
+# =============================================================================
+
+version: 1
+
+dataset:
+  # golden 任务集：jsonl 每行一个 task；json 为数组（dataset.ts 加载校验）
+  # case 约定：{ id, agent?, task, expect: { tools?, artifacts?, interaction?, rules?, judge? }, tags?, notes? }
+  # 规则 DSL 见 README（text_non_empty / must_cite_sources / artifact:<kind> / max_tool_calls:<n> ...）
+  path: ./dataset/tasks.jsonl
+  format: jsonl
+  # case 中任务描述字段名（换字段名不用改代码）
+  taskField: task
+  # replay 录制目录：<replayDir>/<caseId>.jsonl（模型流/工具轨迹录制）
+  # run.mode=replay 时必填；CI 用录制回放保证确定性，不调真实模型
+  replayDir: ./dataset/replay
+
+agent:
+  # 被测 agent（花名册：main/note/code/quiz/board）
+  name: main
+  # 指定模型；留空 = 平台默认模型（评测口径写入报告）
+  model: ""
+  # 工具白名单/黑名单（留空 = 用 agent 自身白名单）；两者不可重叠
+  allowTools: []
+  denyTools: []
+  # 单任务最大步数（防跑飞）与时间预算
+  maxSteps: 20
+  timeoutMs: 300000
+
+# 指标维度：taskSuccess / toolSelection / steps / tokens / judge
+metrics: [taskSuccess, toolSelection, steps, tokens, judge]
+
+# 门禁阈值：key = 指标名，value ∈ [0,1]；空 = 只出报告不卡门禁。示例：
+#   thresholds:
+#     taskSuccess: 0.80
+#     toolSelection: 0.90
+thresholds: {}
+
+# 答案质量判分（可选，默认关闭；需要独立模型/Key，不适合进 PR 阻塞门禁）
+# 判分走独立 OpenAI 兼容端点，apiKey 与 model 在配置文件中显式指定（避免同源偏差）。
+judge:
+  enabled: false
+  model: ""
+  # 判分端点（OpenAI 兼容 base URL）；留空 = https://api.openai.com/v1。
+  # 配自定义端点时仍走 enabled 校验（model/apiKey 必填），建议用独立判分 Key。
+  baseUrl: ""
+  # 判分专用 API Key：直接填写（字面量，不做环境变量替换）；真实密钥勿提交
+  apiKey: ""
+  # 最低平均分（0–5，0 = 只记录不卡门禁）
+  minScore: 0
+  # 最多送判的 case 数；0 = 全量
+  maxCases: 0
+  # 评分 rubric 文件（相对本配置目录），留空 = 用执行器内置 rubric
+  rubricPath: ""
+
+run:
+  # replay = 读录制（确定性，CI 可跑，零 token 成本）；live = 真实模型/网关
+  mode: replay
+  concurrency: 2
+  # 录制/缓存目录（相对本配置目录；生成物 gitignore）
+  cacheDir: ./dataset/.cache
+
+# live 模式：调用已运行的 app-ts 聊天 SSE 端点（直连、不经 APISIX），并把帧流录制成回放。
+# 本地/夜间跑；需要 app-ts 及其依赖（网关/Milvus/Mongo 等）可用。
+live:
+  # app-ts 基址（本机默认 8000）
+  baseUrl: http://127.0.0.1:8000
+  # 聊天 SSE 路由（app-ts 原生名；前端契约路径为 /chat/ask/agent/stream）
+  path: /chat/ask/stream
+  # 评测专用 uid（X-Uid；建议专用账号，数据隔离）
+  uid: "990001"
+  # 每任务 session_id = <prefix>-<caseId>，避免跨任务串话
+  sessionIdPrefix: agent-eval
+  # 单任务超时（毫秒；真实 agent 可能多步/多工具）
+  timeoutMs: 600000
+  # 额外请求头（如 X-Roles；X-Uid 由上面固定，不允许覆盖）
+  headers: {}
+
+report:
+  formats: [json, markdown]
+  # 报告输出目录（相对本配置目录；生成物 gitignore，baseline* 可入库）
+  dir: ./reports

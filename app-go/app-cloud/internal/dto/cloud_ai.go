@@ -73,6 +73,22 @@ type KGDocumentsResponse struct {
 	NextCursor *string           `json:"next_cursor"`
 }
 
+// DocumentTextResponse is the M2M parsed-document payload
+// (GET /internal/cloud/document-text) that app-ts pulls before chunking +
+// embedding. text is the full parsed body — deliberately NOT truncated for
+// normal documents (only an 8 MiB safety cap rejects absurd parses) — because
+// the AI core chunks it itself. filename/title/mime_type carry the drive's
+// display identity; content_hash is the idempotency key when present.
+type DocumentTextResponse struct {
+	UploadUUID  string `json:"upload_uuid"`
+	UID         int64  `json:"uid"`
+	Filename    string `json:"filename"`
+	Title       string `json:"title"`
+	MimeType    string `json:"mime_type"`
+	ContentHash string `json:"content_hash,omitempty"`
+	Text        string `json:"text"`
+}
+
 // KGDocumentResponse is one parsed document with its body text (truncated
 // server-side to the KG extraction budget). size_chars counts the full text,
 // not the returned slice, so callers can tell truncated documents apart.

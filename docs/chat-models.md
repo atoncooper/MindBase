@@ -78,7 +78,7 @@ GET /chat/models
   `reasoning_effort` 枚举（`<30 minimal` / `<55 low` / `<80 medium` / `≥80 high`），
   因此滑块是连续的，实际生效粒度受上游模型能力限制；不支持该字段的模型会忽略。
 - 相关实现：`frontendv2/components/chat/effort-slider.tsx`、
-  `app-ts/src/agent/reasoning-effort.ts`（单测 `app-ts/test/reasoning-effort.test.ts`）。
+  `app-ts/src/agent/reasoning-effort.ts`（单测 `app-ts/test/agent/reasoning-effort.test.ts`）。
 
 ## 5. 新增/调整模型
 

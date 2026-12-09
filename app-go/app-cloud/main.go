@@ -21,10 +21,10 @@ import (
 
 	_ "time/tzdata" // embed IANA tz database so Asia/Shanghai works in distroless
 
+	"app-cloud/internal/clients/appts"
 	"app-cloud/internal/config"
 	"app-cloud/internal/infra/cache/factory"
 	"app-cloud/internal/infra/db"
-	"app-cloud/internal/infra/milvusstore"
 	"app-cloud/internal/infra/minio"
 	"app-cloud/internal/infra/mongostore"
 	"app-cloud/internal/joblock"
@@ -207,38 +207,29 @@ func main() {
 	summarySvc := service.NewSummaryService(db.DB, mongoStore)
 	pipe := service.NewPipeline(db.DB, mongoStore, redisPublisher{rdb}, cfg.WSBridge.Channel, quotaSvc,
 		docSummary, cfg.Pipeline.Admission.MaxPerUID, cfg.Pipeline.Admission.MaxQueueDepth)
-	// Engine: extractors (text + OCR) → chunk → embed (Higress) → Milvus
-	// cloud_drive. The same collection/embedding also serves the read path
-	// (semantic search / similar files) when attached below.
+	// AI core: chunking/embedding/vector writes/semantic retrieval live in
+	// app-ts. One client serves both the ingest pipeline (write path) and the
+	// semantic read path; app-cloud itself never chunks, embeds or talks to
+	// Milvus. Boot does not depend on app-ts being reachable: ingest/search
+	// failures degrade per call (failed task / 503) exactly as before.
+	apptsClient := appts.New(cfg.AppTS)
 	var searchSvc *service.SearchService
-
-	if cfg.Pipeline.Enabled && cfg.Pipeline.Milvus.Enabled && strings.TrimSpace(cfg.Pipeline.Milvus.URI) != "" {
-		// Bounded dial: Milvus unreachable (e.g. storage profile not started)
-		// must not hang boot forever — 10s then degrade, mirroring the
-		// pipeline-disabled state. SCHEMA-SHAPE drift keeps the fail-loud
-		// exit (a dim/field mismatch would silently poison retrieval).
-		milvusCtx, milvusCancel := context.WithTimeout(ctx, 10*time.Second)
-		milvusStore, merr := milvusstore.NewMilvusStore(milvusCtx, cfg.Pipeline.Milvus, cfg.Pipeline.Embedding.Dimension)
-		milvusCancel()
-		switch {
-		case merr == nil:
-			embedder := pipelinepkg.NewEmbedder(cfg.Pipeline.Embedding)
-			engine := pipelinepkg.NewEngine(db.DB, mc, mongoStore, milvusStore,
-				embedder, cfg.Pipeline.MaxDocSize)
-			engine.SetOCR(ocrClient)
-			pipe.SetEngine(engine)
-			// Read path over the same vectors: query-time only, uid filtered.
-			searchSvc = service.NewSearchService(db.DB, embedder, milvusStore, summarySvc)
-			slog.Info("[PIPELINE] vector engine attached", "collection", cfg.Pipeline.Milvus.Collection,
-				"model", cfg.Pipeline.Embedding.Model, "dim", cfg.Pipeline.Embedding.Dimension)
-		case strings.HasPrefix(merr.Error(), "MILVUS SCHEMA GUARD"):
-			slog.Error("milvus schema guard failed — refusing degraded vector writes", "err", merr)
-			os.Exit(1)
-		default:
-			slog.Error("[PIPELINE] milvus unreachable at boot — vectorization DEGRADED "+
-				"(uploads will be marked not_supported; start the storage profile or set APPCLOUD__PIPELINE__ENABLED=false to silence)",
-				"err", merr)
-		}
+	if apptsClient != nil {
+		// Read path is independent of the local vectorize switch: vectors may
+		// already exist even when this deployment does not ingest new ones.
+		searchSvc = service.NewSearchService(db.DB, apptsClient, summarySvc)
+	}
+	if cfg.Pipeline.Enabled && apptsClient != nil {
+		// Engine: extractors (text + vision OCR) → Mongo full text → app-ts
+		// ingest (chunk/embed/write vectors, returns the chunk count).
+		engine := pipelinepkg.NewEngine(db.DB, mc, mongoStore, apptsClient, cfg.Pipeline.MaxDocSize)
+		engine.SetOCR(ocrClient)
+		pipe.SetEngine(engine)
+		slog.Info("[PIPELINE] app-ts AI-core ingest attached", "app_ts", cfg.AppTS.BaseURL,
+			"ingest_timeout_ms", cfg.AppTS.IngestTimeoutMs)
+	} else if cfg.Pipeline.Enabled {
+		slog.Warn("[PIPELINE] app-ts AI core not configured (APPCLOUD__APP_TS__BASE_URL / API_KEY) — " +
+			"vectorization and semantic search disabled; uploads will be marked not_supported")
 	} else {
 		slog.Warn("[PIPELINE] disabled — uploads will be marked not_supported for vectorization")
 	}

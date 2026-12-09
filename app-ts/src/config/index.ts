@@ -43,6 +43,15 @@ export interface AppConfig {
     apiKey: string;
     timeoutMs: number;
   };
+  internal: {
+    /**
+     * Shared apikey for the app-cloud → app-ts M2M RAG face
+     * (/internal/rag/{ingest,delete,search}). Empty = fail-closed: every call is
+     * rejected with 503. Env override: INTERNAL__API_KEY (default.yaml expands
+     * APISIX_CONSUMER_KEY so one shared key covers all internal faces).
+     */
+    apiKey: string;
+  };
   aiTasks: {
     /** Master switch for user-scheduled AI tasks. */
     enabled: boolean;

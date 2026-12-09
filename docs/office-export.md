@@ -159,8 +159,8 @@ Word 版式系统（模板 + 模块，2026-11）：
 
 | 层 | 方式 |
 |----|------|
-| 单测 | test/office-export.test.ts（生成包结构、模板、尺寸、工具意图）；test/office-folders.test.ts（agent/ 创建/复用/嵌套/并发/错误映射、默认与显式目标目录）；test/office-render.test.ts（假 runner 跑通 soffice→PDF→PNG、页码选择、超时与失败映射、可用性探测）；test/pptx-detail.test.ts / test/xlsx-detail.test.ts（解析器）；test/office-review.test.ts（读取与视觉复核编排） |
-| 版式/预览 | test/office-export.test.ts 的 docx layout 用例（cover/metrics/kv/callout 渲染、resume 主题、margins）+ test/office-document.test.ts（结构化回退契约/路由） |
+| 单测 | test/office/office-export.test.ts（生成包结构、模板、尺寸、工具意图）；test/office/office-folders.test.ts（agent/ 创建/复用/嵌套/并发/错误映射、默认与显式目标目录）；test/office/office-render.test.ts（假 runner 跑通 soffice→PDF→PNG、页码选择、超时与失败映射、可用性探测）；test/documents/pptx-detail.test.ts / test/documents/xlsx-detail.test.ts（解析器）；test/office/office-review.test.ts（读取与视觉复核编排） |
+| 版式/预览 | test/office/office-export.test.ts 的 docx layout 用例（cover/metrics/kv/callout 渲染、resume 主题、margins）+ test/office/office-document.test.ts（结构化回退契约/路由） |
 | 类型 | npm run typecheck |
 | 真实文件 | 生成后 LibreOffice 渲染逐页核对，并用 python-docx / python-pptx / openpyxl 打开校验；office_recalculate 验证公式 |
 | 回归 | npm test 全量 |

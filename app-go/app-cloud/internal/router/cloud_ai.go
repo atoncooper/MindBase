@@ -40,6 +40,10 @@ func registerInternalCloudAI(e *gin.Engine, d Deps) {
 	internal.Use(middleware.RequireInternalKey(d.Cfg), middleware.RequireInternalUID())
 	internal.GET("/summary", middleware.RequireCapability(d.Summary != nil, "摘要服务暂不可用"), internalSummary(d))
 	internal.GET("/similar", middleware.RequireCapability(d.Search != nil, "语义检索暂不可用"), internalSimilar(d))
+	// Parsed full text for the app-ts AI core (ingest pulls the body from here).
+	// No capability gate: a disabled Mongo store answers 503 from the handler
+	// and a missing document answers 404 — exactly the contract app-ts needs.
+	internal.GET("/document-text", DocumentTextHandler(d.Mongo, d.Files, d.DB))
 	// KG cloud-document reads (app-ts → cloud-drive knowledge points). No
 	// capability gate: a disabled Mongo store degrades to "no documents" /
 	// 404 exactly like the other nil-safe Mongo readers.

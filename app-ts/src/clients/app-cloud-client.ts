@@ -37,6 +37,21 @@ export interface CloudSummaryResponse {
   original_name?: string;
 }
 
+/** One cloud-drive document with parsed full text — the app-ts ingestion source (app-cloud M2M face). */
+export interface CloudDocumentText {
+  uploadUuid: string;
+  uid: string;
+  /** Original file name (display). */
+  filename: string;
+  /** Human title derived by the drive; often empty. */
+  title: string;
+  mimeType: string;
+  /** app-cloud content hash; absent when the service did not report one. */
+  contentHash?: string;
+  /** Parsed plain text; app-cloud does NOT truncate it (app-ts chunks it itself). */
+  text: string;
+}
+
 /** One ranked cloud-drive file returned by semantic search / similar files. */
 export interface CloudSemanticHit {
   upload_uuid: string;
@@ -103,6 +118,13 @@ function stringList(value: unknown): string[] {
 
 function optionalText(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+/** Identity field: Go may encode int64 uid as a JSON number; keep it string-shaped. */
+function identityText(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim() !== "") return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return undefined;
 }
 
 function finiteNumber(value: unknown, fallback: number): number {
@@ -365,6 +387,38 @@ export class AppCloudClient extends InternalServiceClient {
       throw new AppCloudError(
         `云盘摘要服务调用失败：${err instanceof Error ? err.message : String(err)}`,
       );
+    }
+  }
+
+  /**
+   * Read one document's parsed full text for `uid` (the ingestion source, M2M).
+   *
+   * app-cloud stays the authority for parsing and for the Mongo full-text store;
+   * app-ts only consumes the text (chunking/embedding/vector writing are app-ts's
+   * job). Failures map to AppCloudError, callers decide the HTTP status.
+   */
+  async getDocumentText(uid: string, uploadUuid: string): Promise<CloudDocumentText> {
+    const query = new URLSearchParams({ uid, upload_uuid: uploadUuid });
+    try {
+      const res = await this.request(
+        "GET",
+        `/internal/cloud/document-text?${query.toString()}`,
+        undefined,
+        uid,
+      );
+      const raw = await this.json<Record<string, unknown>>(res, "云盘文档正文读取失败");
+      const contentHash = optionalText(raw.content_hash) ?? optionalText(raw.contentHash);
+      return {
+        uploadUuid: optionalText(raw.upload_uuid) ?? optionalText(raw.uploadUuid) ?? uploadUuid,
+        uid: identityText(raw.uid) ?? uid,
+        filename: optionalText(raw.filename) ?? optionalText(raw.name) ?? "",
+        title: optionalText(raw.title) ?? "",
+        mimeType: optionalText(raw.mime_type) ?? optionalText(raw.mimeType) ?? "",
+        ...(contentHash !== undefined ? { contentHash } : {}),
+        text: typeof raw.text === "string" ? raw.text : "",
+      };
+    } catch (err) {
+      throw this.wrapCallFailure("云盘文档正文调用失败", err);
     }
   }
 

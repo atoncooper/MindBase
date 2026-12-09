@@ -1,9 +1,11 @@
-// Engine — the vectorization machinery: MinIO download → extraction →
-// chunk → embed → Milvus insert (+ Mongo full text), with the Python
-// pipeline's idempotency and rollback semantics. Pure machinery by design:
-// orchestration concerns (L1 summary, routing-graph writes) live in the
-// service layer and are injected through VectorizeHooks — this package must
-// not import the service package.
+// Engine — the document pipeline machinery: MinIO download → extraction
+// (text parsers + vision OCR) → Mongo full text → app-ts AI-core ingest.
+//
+// Chunking, embedding, vector writes and the Milvus cloud_drive collection
+// belong to app-ts; app-cloud parses, persists the body and triggers ingest.
+// Pure machinery by design: orchestration concerns (L1 summary, routing-graph
+// writes) live in the service layer and are injected through VectorizeHooks —
+// this package must not import the service package.
 package pipeline
 
 import (
@@ -14,43 +16,44 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
-	"time"
 
+	"app-cloud/internal/clients/appts"
 	"app-cloud/internal/infra/minio"
 	"app-cloud/internal/infra/mongostore"
 	"app-cloud/internal/metrics"
 	"app-cloud/internal/model"
 	"app-cloud/internal/repo"
-	"app-cloud/internal/utils"
 
 	"gorm.io/gorm"
 )
 
-// VectorStore — the port for vector persistence (implemented by
-// internal/milvusstore.MilvusStore). Keeping it here keeps this package free
-// of the milvus SDK, so its tests run on every platform.
-type VectorStore interface {
-	CountByUploadUUID(ctx context.Context, uploadUUID string) (int, error)
-	DeleteByUploadUUID(ctx context.Context, uploadUUID string) error
-	// DeleteByUploadUUIDExcept removes old chunks while keeping the current
-	// index version (chunk_id prefix) so a failed insert can never erase the
-	// previous usable index.
-	DeleteByUploadUUIDExcept(ctx context.Context, uploadUUID, keepChunkIDPrefix string) error
-	InsertChunks(ctx context.Context, uploadUUID string, uid int64, partition time.Time, rows []model.ChunkRow) error
+// AICore — the app-ts AI-core port used by the pipeline (implemented by
+// *appts.Client): Ingest chunks/embeds/writes one parsed document's vectors,
+// Delete drops every vector of a file. Keeping the port here keeps this
+// package free of the HTTP client while still owning its contract.
+type AICore interface {
+	Ingest(ctx context.Context, uid int64, uploadUUID, sourceType string) (int, error)
+	Delete(ctx context.Context, uploadUUID string) error
 }
+
+// MaxParsedTextBytes is the largest parsed body accepted for one document.
+// The AI core pulls the whole text through /internal/cloud/document-text
+// during ingest, so this single cap bounds both the M2M response and the
+// ingest work: 8 MiB of UTF-8 is far beyond any legitimate drive document.
+// Documents above it are a permanent skip (not_supported), never truncated —
+// a silently truncated body would be indexed as if it were the whole file.
+const MaxParsedTextBytes = 8 << 20
 
 // Engine implements the service layer's VectorEngine port (structural
 // typing — this package never imports service).
 type Engine struct {
-	db       *gorm.DB
-	minio    *minio.Client
-	mongo    *mongostore.MongoStore
-	milvus   VectorStore
-	embedder *Embedder
-	files    *repo.FileRepo
-	maxDoc   int64
+	db     *gorm.DB
+	minio  *minio.Client
+	mongo  *mongostore.MongoStore
+	ai     AICore
+	files  *repo.FileRepo
+	maxDoc int64
 	// ocr reads images and image-only PDFs; nil/unconfigured keeps those
 	// files not_supported (the pre-OCR behaviour).
 	ocr *OCRClient
@@ -60,9 +63,9 @@ type Engine struct {
 }
 
 func NewEngine(db *gorm.DB, mc *minio.Client, mongo *mongostore.MongoStore,
-	milvus VectorStore, embedder *Embedder, maxDoc int64) *Engine {
-	return &Engine{db: db, minio: mc, mongo: mongo, milvus: milvus,
-		embedder: embedder, files: repo.NewFileRepo(), maxDoc: maxDoc,
+	ai AICore, maxDoc int64) *Engine {
+	return &Engine{db: db, minio: mc, mongo: mongo, ai: ai,
+		files: repo.NewFileRepo(), maxDoc: maxDoc,
 		extractPDFImages: extractPDFImagesPDFCPU}
 }
 
@@ -80,9 +83,14 @@ type VectorizeHooks struct {
 	AfterExtract func(ctx context.Context, f *model.CloudFile, text, contentHash string)
 }
 
-// Vectorize runs the full pipeline for one file. Returns the chunk count in
-// Milvus (the existing count when the idempotency guard short-circuits).
+// Vectorize runs the full pipeline for one file: parse → Mongo full text →
+// app-ts ingest (chunk/embed/versioned vector writes) → metadata. Returns the
+// chunk count the AI core wrote (the persisted count when the idempotency
+// guard short-circuits).
 func (e *Engine) Vectorize(ctx context.Context, f *model.CloudFile, hooks VectorizeHooks) (int, error) {
+	if e.ai == nil {
+		return 0, fmt.Errorf("%w: app-ts AI core is not configured", ErrIngestUnavailable)
+	}
 	// Pre-check the STORED size before reading the object into memory: the
 	// upload path allows multi-GB objects for vectorizable mimes (e.g. a huge
 	// pdf), and a full read of one would exhaust worker memory.
@@ -99,18 +107,16 @@ func (e *Engine) Vectorize(ctx context.Context, f *model.CloudFile, hooks Vector
 	}
 
 	contentHash := sha256Hex(data)
-	// Idempotency: done + same hash must mean Milvus actually has vectors —
-	// verify, otherwise re-run (collection may have been recreated).
+	// Idempotency: done + same hash means the AI core already holds this
+	// document's vectors. The old Milvus count cross-check is gone with the
+	// local index — the persisted chunk count is the authoritative record, and
+	// a lost collection is repaired by an explicit reprocess.
 	if f.VectorStatus != nil && *f.VectorStatus == "done" && f.ContentHash != nil && *f.ContentHash == contentHash {
-		actual, cerr := e.milvus.CountByUploadUUID(ctx, f.UploadUUID)
-		if cerr == nil && actual > 0 {
-			slog.Info("[PIPELINE] already vectorized, content unchanged", "upload_uuid", f.UploadUUID)
-			if f.VectorChunkCount != nil {
-				return *f.VectorChunkCount, nil
-			}
-			return actual, nil
+		slog.Info("[PIPELINE] already vectorized, content unchanged", "upload_uuid", f.UploadUUID)
+		if f.VectorChunkCount != nil {
+			return *f.VectorChunkCount, nil
 		}
-		slog.Warn("[PIPELINE] marked done but Milvus empty — re-vectorizing", "upload_uuid", f.UploadUUID)
+		return 0, nil
 	}
 
 	// ── Phase 1: extract text → Mongo ──
@@ -127,57 +133,23 @@ func (e *Engine) Vectorize(ctx context.Context, f *model.CloudFile, hooks Vector
 		hooks.AfterExtract(ctx, f, cleaned, contentHash)
 	}
 
-	// ── Phase 2: chunking ──
-	chunker := NewChunker()
-	chunks := chunker.ChunkWithHeadings(cleaned, headings)
-	if len(chunks) == 0 {
-		return 0, fmt.Errorf("chunking produced no chunks for %s", f.UploadUUID)
-	}
-
-	// ── Phase 3: embedding ──
-	embedTexts := make([]string, len(chunks))
-	for i, ch := range chunks {
-		embedTexts[i] = EmbeddingText(ch.Text, ch.SectionTitle, utils.DisplayTitle(f))
-	}
-	vectors, err := e.embedder.Embed(ctx, embedTexts)
+	// ── Phase 2: AI core ingest ──
+	// app-ts pulls the body back from /internal/cloud/document-text, then
+	// chunks, embeds and versions the Milvus cloud_drive rows. A 4xx answer
+	// means this request/document can never succeed (permanent for this
+	// content → not_supported upstream); 5xx/transport/timeout stays retryable.
+	chunks, err := e.ai.Ingest(ctx, f.UID, f.UploadUUID, sourceType)
 	if err != nil {
-		return 0, fmt.Errorf("embedding: %w", err)
-	}
-
-	// ── Phase 4: Milvus insert (partition = file.created_at month) ──
-	// New rows get a version prefix; insert FIRST, delete old versions only
-	// after the insert succeeded. The previous order (delete-then-insert) lost
-	// the whole document index whenever Milvus rejected the new batch.
-	partition := time.Now()
-	if f.CreatedAt != nil {
-		partition = *f.CreatedAt
-	}
-	version := strconv.FormatInt(time.Now().UnixNano(), 10)
-	versionPrefix := f.UploadUUID + ":" + version + ":"
-	rows := make([]model.ChunkRow, len(chunks))
-	for i, ch := range chunks {
-		rows[i] = model.ChunkRow{
-			ChunkIndex:   i,
-			ChunkID:      versionPrefix + itoa(i),
-			Title:        utils.DisplayTitle(f),
-			Source:       source,
-			SourceType:   sourceType,
-			SectionTitle: ch.SectionTitle,
-			ContentType:  ch.ContentType,
-			Text:         embedTexts[i],
-			Vector:       vectors[i],
+		if appts.IsDocumentProblem(err) {
+			return 0, fmt.Errorf("%w: %v", ErrIngestRejected, err)
 		}
+		return 0, fmt.Errorf("app-ts ingest: %w", err)
 	}
-	if err := e.milvus.InsertChunks(ctx, f.UploadUUID, f.UID, partition, rows); err != nil {
-		return 0, err
-	}
-	// Best-effort cleanup of older versions; failure leaves a duplicate window
-	// (new index is already usable) and is retried by a later vectorize run.
-	if err := e.milvus.DeleteByUploadUUIDExcept(ctx, f.UploadUUID, versionPrefix); err != nil {
-		slog.Warn("[PIPELINE] old chunk cleanup failed", "upload_uuid", f.UploadUUID, "err", err)
+	if chunks <= 0 {
+		return 0, fmt.Errorf("%w: %s produced no chunks", ErrIngestRejected, f.UploadUUID)
 	}
 
-	// ── Phase 5: metadata (doc_parser + doc_meta + content_hash, success only) ──
+	// ── Phase 3: metadata (doc_parser + doc_meta + content_hash, success only) ──
 	// content_hash closes the idempotency gate above: the next run of the
 	// same unchanged content short-circuits instead of re-embedding.
 	docMeta := map[string]any{}
@@ -194,7 +166,7 @@ func (e *Engine) Vectorize(ctx context.Context, f *model.CloudFile, hooks Vector
 		"content_hash": contentHash,
 	})
 
-	return len(chunks), nil
+	return chunks, nil
 }
 
 // extractText extracts and persists the full text to Mongo. Video files have
@@ -205,6 +177,13 @@ func (e *Engine) extractText(ctx context.Context, f *model.CloudFile, data []byt
 	parsed, err := e.parseDocument(ctx, f, data)
 	if err != nil {
 		return "", "", nil, err
+	}
+	// The AI core reads this body back through the M2M endpoint, which rejects
+	// oversized answers; classify it here as a permanent skip instead of
+	// persisting text no ingest could ever consume.
+	if len(parsed.Text) > MaxParsedTextBytes {
+		return "", "", nil, fmt.Errorf("%w: parsed text %d bytes > ingest limit %d",
+			ErrDocTooLarge, len(parsed.Text), MaxParsedTextBytes)
 	}
 	if err := e.mongo.UpsertParsedDocument(ctx, f.UploadUUID, f.UID,
 		f.OriginalName, sourceType, parsed.Source, parsed.Text, contentHash,
@@ -318,13 +297,13 @@ func (e *Engine) ocrScannedPDF(ctx context.Context, f *model.CloudFile, data []b
 	return &Parsed{Text: strings.TrimSpace(b.String()), Source: "ocr"}, nil
 }
 
-// CountChunks / DeleteChunks — the service layer's reconciliation surface.
-func (e *Engine) CountChunks(ctx context.Context, uploadUUID string) (int, error) {
-	return e.milvus.CountByUploadUUID(ctx, uploadUUID)
-}
-
-func (e *Engine) DeleteChunks(ctx context.Context, uploadUUID string) error {
-	return e.milvus.DeleteByUploadUUID(ctx, uploadUUID)
+// DeleteVectors removes every vector of one file from the AI core (purge
+// path). Best-effort by contract: the caller logs and continues.
+func (e *Engine) DeleteVectors(ctx context.Context, uploadUUID string) error {
+	if e.ai == nil {
+		return nil
+	}
+	return e.ai.Delete(ctx, uploadUUID)
 }
 
 func sha256Hex(b []byte) string {
@@ -340,20 +319,6 @@ func headingsToAny(hs []Heading) []map[string]any {
 	return out
 }
 
-func itoa(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	pos := len(buf)
-	for i > 0 {
-		pos--
-		buf[pos] = byte('0' + i%10)
-		i /= 10
-	}
-	return string(buf[pos:])
-}
-
 // ErrDocTooLarge marks a stored document beyond the vectorization size
 // limit — permanent for this content (mapped to not_supported upstream).
 var ErrDocTooLarge = errors.New("document exceeds the vectorization size limit")
@@ -361,3 +326,12 @@ var ErrDocTooLarge = errors.New("document exceeds the vectorization size limit")
 // ErrVideoNotExtractable marks video files: the Bilibili/ASR domain was
 // removed, so there is no transcript source. Permanent for this content.
 var ErrVideoNotExtractable = errors.New("video files have no extractable text (ASR domain removed)")
+
+// ErrIngestRejected marks a document the app-ts AI core refused (HTTP 4xx) or
+// that chunked to nothing. Permanent for this content: mapping it to
+// not_supported stops the file from re-entering the pipeline forever.
+var ErrIngestRejected = errors.New("AI core rejected the document")
+
+// ErrIngestUnavailable marks a pipeline run with no AI-core client wired. Only
+// reachable through a mis-assembled engine; retryable once the wiring is fixed.
+var ErrIngestUnavailable = errors.New("AI core unavailable")

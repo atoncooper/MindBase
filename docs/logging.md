@@ -1,6 +1,6 @@
 # app-ts 日志规范（结构化 / 请求关联 / 脱敏 / 轮转压缩）
 
-> 适用：`app-ts`（AI 域服务）。实现见 `app-ts/src/logger.ts`、`app-ts/src/transport/http/server.ts`、`app-ts/src/bootstrap/process-errors.ts`；配置见 `app-ts/config/default.yaml` 的 `log:` 段。测试：`app-ts/test/logging.test.ts`。
+> 适用：`app-ts`（AI 域服务）。实现见 `app-ts/src/logger.ts`、`app-ts/src/transport/http/server.ts`、`app-ts/src/bootstrap/process-errors.ts`；配置见 `app-ts/config/default.yaml` 的 `log:` 段。测试：`app-ts/test/infra/logging.test.ts`。
 
 ---
 
@@ -170,7 +170,7 @@ docker compose exec app-ts sh -c 'cat /app/logs/app-ts.log | jq -r "select(.leve
 ## 10. 测试
 
 ```bash
-cd app-ts && npx vitest run test/logging.test.ts
+cd app-ts && npx vitest run test/infra/logging.test.ts
 ```
 
 覆盖：URL 脱敏（敏感 query / 分享 token / 预签名路径 / 长度截断）、pino 选项（redact/mixin/base/timestamp/err 序列化）、JSON 行断言（`service`/`module`/`request_id`/`uid` 与密码脱敏）、轮转（极小 size 触发 `.gz` 并可 gunzip、`maxFiles` 保留上限）、无轮转时的单文件降级。

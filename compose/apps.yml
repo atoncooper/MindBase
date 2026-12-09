@@ -122,6 +122,7 @@ services:
       - APP_QUIZ__BASE_URL=https://apisix:9443/internal/quiz
       - SANDBOX__BASE_URL=https://apisix:9443/internal/sandbox
       - CONTENT_MCP__URL=https://app-content-mcp:8019/mcp
+      - INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - SERVER__TLS__ENABLED=true
       - SERVER__TLS__CERT=/app/certs/server.crt
       - SERVER__TLS__KEY=/app/certs/server.key
@@ -308,10 +309,11 @@ services:
       - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
       - APPCLOUD__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
+      # 向量化/语义检索已迁到 app-ts（AI 核心）；app-cloud 只做解析/状态机/调度
+      - APPCLOUD__APP_TS__BASE_URL=https://app-ts:8000
+      - APPCLOUD__APP_TS__API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - AI_GATEWAY__BASE_URL=http://106.53.220.71:18080/v1
-      - MILVUS__URI=${MILVUS__URI:-http://milvus:19530}
-      - MILVUS__SSL=true
       - APPCLOUD__LOG__OUTPUT=both
       - APPCLOUD__SERVER__TLS__ENABLED=true
       - APPCLOUD__SERVER__TLS__CERT=/app/certs/server.crt

@@ -32,7 +32,7 @@ Results are written under `results/` and are git-ignored.
   the gateway-injected `X-Uid` header. The plans send `X-Uid` from `uids.csv`.
 - Use only the test environment. The plans do not require login, but they do
   write upload sessions for `upload-init`.
-- `app-cloud-search.jmx` requires the Search capability; if Milvus/AI wiring is
+- `app-cloud-search.jmx` requires the Search capability; if app-ts AI core wiring is
   disabled the endpoint correctly returns 503 and the plan will fail its 200
   assertion. Run it only in a full-capability test environment.
 

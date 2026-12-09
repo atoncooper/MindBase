@@ -2,7 +2,7 @@
 //
 // Why: runTrashSweeper / runDailyReconciler are in-process tickers. With more
 // than one app-cloud replica every instance would run the same sweep — N
-// replicas racing over the same purge batch (MinIO/Mongo/Milvus deletes).
+// replicas racing over the same purge batch (MinIO/Mongo/app-ts vector deletes).
 // A short-lived Redis lease (SET NX PX + token-guarded release) makes each
 // tick single-winner with no extra coordination service: the first SET wins,
 // every other replica's tick is a no-op for that round.

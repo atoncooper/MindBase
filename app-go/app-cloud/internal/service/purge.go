@@ -18,8 +18,8 @@ func logErr(msg, op, uploadUUID string, v any) {
 	slog.Error(msg, "op", op, "upload_uuid", uploadUUID, "detail", v)
 }
 
-// PurgeService — physical deletion across all three stores (MinIO object,
-// Mongo parsed text, Milvus vectors) + hard DB row delete. Used by the trash
+// PurgeService — physical deletion across all stores (MinIO object, Mongo
+// parsed text, app-ts AI-core vectors) + hard DB row delete. Used by the trash
 // sweeper (deleted_at older than purge_after_days) and the explicit purge
 // endpoints.
 type PurgeService struct {
@@ -27,7 +27,7 @@ type PurgeService struct {
 	minio    *minio.Client
 	mongo    *mongostore.MongoStore
 	files    *repo.FileRepo
-	pipeline *Pipeline   // nil-tolerant: Milvus delete skipped when absent
+	pipeline *Pipeline   // nil-tolerant: AI-core vector delete skipped when absent
 	hls      *HLSService // nil-tolerant: HLS assets/state cleanup skipped when absent
 }
 
@@ -97,10 +97,10 @@ func (s *PurgeService) purgeRow(ctx context.Context, f *model.CloudFile) error {
 	if s.hls != nil {
 		s.hls.DeleteAssets(ctx, f.UID, f.UploadUUID)
 	}
-	// 2. Milvus vectors
+	// 2. AI-core vectors (app-ts /internal/rag/delete)
 	if s.pipeline != nil {
-		if err := s.pipeline.DeleteChunks(ctx, f.UploadUUID); err != nil {
-			slog.Warn("[CLOUD_PURGE] milvus delete failed", "upload_uuid", f.UploadUUID, "err", err)
+		if err := s.pipeline.DeleteVectors(ctx, f.UploadUUID); err != nil {
+			slog.Warn("[CLOUD_PURGE] vector delete failed", "upload_uuid", f.UploadUUID, "err", err)
 		}
 	}
 	// 3. Mongo parsed text

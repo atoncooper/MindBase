@@ -47,6 +47,14 @@ func (m *MongoStore) Close(ctx context.Context) error {
 	return m.client.Disconnect(ctx)
 }
 
+// Available reports whether the store is connected. A disabled store (no
+// MONGO__URI at boot, or a boot-time connect failure) still answers reads with
+// nil-safe empties; endpoints that must distinguish "no such document" from
+// "Mongo is unavailable" check this first (e.g. the M2M document-text read).
+func (m *MongoStore) Available() bool {
+	return m != nil && m.db != nil
+}
+
 // DocumentPreview returns a cleaned slice of the parsed document text stored
 // in cloud_drive_documents (HTML tags stripped — parity with the Python
 // preview endpoint).

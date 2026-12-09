@@ -110,7 +110,7 @@ func PartitionByOwnership(requested []string, owned []model.CloudFile) (rows []m
 // BatchService — 批量文件操作：把一次批量请求拆成逐项执行、逐项隔离失败，复用
 // 单文件端点的语义：
 //
-//   - 移入回收站 = 软删除（保留 MinIO/Mongo/Milvus 对象，30 天后 sweeper 清理），
+//   - 移入回收站 = 软删除（保留 MinIO 对象 / Mongo 正文 / app-ts 向量，30 天后 sweeper 清理），
 //     并撤销该文件的 HLS 播放令牌与全部分享（与 DELETE /cloud/video/{uuid} 一致）；
 //   - 恢复 = 撤销软删除并回补配额（复用 FileRepo.Restore）；
 //   - 彻底删除 = PurgeService 的三存储物理清理 + 硬删行 + HLS 资产清理（复用
@@ -191,7 +191,7 @@ func (s *BatchService) RestoreMany(_ context.Context, uid int64, uuids []string)
 }
 
 // PurgeMany 彻底删除回收站中选中的文件（MinIO 对象 + HLS 资产/令牌 + Mongo 解析
-// 文本 + Milvus 向量 + DB 行）。单项失败保留该行，回收站 sweeper 仍会重试。
+// 文本 + app-ts 向量 + DB 行）。单项失败保留该行，回收站 sweeper 仍会重试。
 func (s *BatchService) PurgeMany(ctx context.Context, uid int64, uuids []string) []BatchItem {
 	if s == nil || s.purge == nil {
 		return batchFailAll(uuids, batchServiceErrorDetail)
