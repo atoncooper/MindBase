@@ -6,11 +6,15 @@ on:
     paths:
       - "app-ts/**"
       - "proto/**"
+      - ".dockerignore"
+      - "scripts/check-app-ts-build-context.sh"
       - ".github/workflows/ci-app-ts.yml"
   pull_request:
     paths:
       - "app-ts/**"
       - "proto/**"
+      - ".dockerignore"
+      - "scripts/check-app-ts-build-context.sh"
       - ".github/workflows/ci-app-ts.yml"
 
 jobs:
@@ -21,6 +25,10 @@ jobs:
         working-directory: app-ts
     steps:
       - uses: actions/checkout@v4
+
+      # 镜像构建上下文安全检查：本地 .env / 测试密钥 / local.yaml 不得进入 app-ts 镜像。
+      - name: Docker build context secret guard
+        run: bash ../scripts/check-app-ts-build-context.sh
 
       - uses: actions/setup-node@v4
         with:

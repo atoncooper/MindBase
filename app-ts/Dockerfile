@@ -9,7 +9,7 @@ WORKDIR /app
 COPY app-ts/package.json app-ts/package-lock.json* ./
 # 默认 npmmirror；需要官方源时 --build-arg NPM_REGISTRY=https://registry.npmjs.org
 ARG NPM_REGISTRY=https://registry.npmmirror.com
-RUN npm install --registry=$NPM_REGISTRY
+RUN npm ci --registry=$NPM_REGISTRY
 
 ENV NODE_ENV=production
 ENV LANG=C.UTF-8

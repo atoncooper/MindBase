@@ -78,6 +78,7 @@ chmod 600 secrets/api_key_encryption_key
 | `LLM__API_KEY` | **无需配置** | 平台 AI 统一经 Higress 出网，只用 `AI_GATEWAY__API_KEY` |
 
 - 密钥不落日志；`.env`、`secrets/` 已在 `.gitignore`，禁止提交/贴群。改 `.env` 后用 `docker compose up -d`（必要时加 `--force-recreate`）让新环境变量生效。
+- **镜像构建**：根 `.dockerignore` 全局排除 `**/.env`、`**/.env.*`、`**/config/local.yaml`、`**/*.local.yaml`、`**/test/`、`**/opencode_go_key.txt`、`**/logs/`、`**/data/`；CI 运行 `scripts/check-app-ts-build-context.sh` 防回归。不要绕过根 `.dockerignore`（例如把 `app-ts/` 单独作为构建上下文）；**若某个历史镜像曾包含 `.env`，按密钥泄露处理并轮换所有相关密钥**。
 
 ## 4. Profiles 启动矩阵
 

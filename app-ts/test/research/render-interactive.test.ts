@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { asSchema } from "ai";
 import {
   buildChartArtifact,
   buildComparisonArtifact,
@@ -452,6 +453,18 @@ describe("3D (three) artifact specs", () => {
 });
 
 describe("render_three tool", () => {
+  it("emits array-item JSON Schema for vec3 fields (upstream rejects draft-07 tuple items)", () => {
+    const schema = asSchema(threeArgsSchema).jsonSchema as {
+      properties?: { camera?: { properties?: { position?: { items?: unknown; minItems?: number; maxItems?: number } } } };
+    };
+    const pos = schema.properties?.camera?.properties?.position;
+    expect(pos).toBeTruthy();
+    expect(Array.isArray(pos?.items)).toBe(false);
+    expect(pos?.items).toMatchObject({ type: "number" });
+    expect(pos?.minItems).toBe(3);
+    expect(pos?.maxItems).toBe(3);
+  });
+
   it("returns text + three artifact and reports invalid specs", async () => {
     const tool = createRenderThreeTool();
     const ok = await tool.execute(threeArgs as never, {} as never);
