@@ -15,7 +15,8 @@ pay:
     # production red line: the MOCK channel must be off
     enabled: false
   alipay:
-    enabled: ${ALIPAY_ENABLED:false}
+    enabled: true
+    # 支付宝生产网关；沙箱/测试网关请改这里（或显式设置 ALIPAY_GATEWAY_URL env 覆盖）
     gateway-url: ${ALIPAY_GATEWAY_URL:https://openapi.alipay.com/gateway.do}
     app-id: ${ALIPAY_APP_ID:}
     # application private key (signs requests); platform-public-key = Alipay public key (provided by the platform, verifies responses/callbacks; not the application public key)

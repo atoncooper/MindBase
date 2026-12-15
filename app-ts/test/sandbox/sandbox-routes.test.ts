@@ -5,7 +5,7 @@ import { registerSandboxRoutes } from "../../src/transport/http/routes/sandbox.j
 
 /**
  * Route-level tests for the sandbox control-plane proxy
- * (docs/research-ui-api.md §7). The upstream is a fake fetch, so nothing
+ * (app-ts/README.md). The upstream is a fake fetch, so nothing
  * leaves the process: enabled/disabled answers, header forwarding, detail
  * passthrough and the 503 failure policy are all exercised offline.
  */

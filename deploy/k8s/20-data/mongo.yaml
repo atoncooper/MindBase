@@ -38,8 +38,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           # 生产标准：entrypoint 渲染模板并按 Pod cgroup 内存计算 WiredTiger cache。
           command: ["/bin/sh", "/opt/mindbase/entrypoint-autosize.sh"]
           env:

@@ -122,7 +122,7 @@ key-auth + consumer-restriction；用户路由有 forward-auth；没有 catch_al
   ⚠️ **不能在 `proxy-rewrite` 里 remove `Authorization`**：该插件在 forward-auth 之前执行，会把 Bearer 提前删掉，forward-auth 读不到凭证 → 不注入 `X-Uid` → 下游（如 app-pay）返回 401；
   身份头只信网关注入值，支付服务本身不解析 Authorization。
 - 禁止 `catch_all`；核心路由 `auth_user/cloud_user/workspaces_user/notes_user/pay_user` 齐全；公开端点（`system_ts /health`、`pay_callback`、分享页经宽松 forward-auth）必须有显式注释与限流；
-- API 面清单见 [docs/api-inventory.md](../docs/api-inventory.md)，新增接口需同步 APISIX 路由 + edge location + 清单；
+- API 概览见 [docs/reference/api.md](../docs/reference/api.md)，新增接口需同步 APISIX 路由 + edge location + 文档；
 - 全局规则必须包含 `real-ip`（否则按 IP 限流失效）、`prometheus`、`response-rewrite`；
 - 运行时文件必须以 `#END` 结尾；渲染失败/占位符残留时 entrypoint 直接退出（不要带病启动）。
 

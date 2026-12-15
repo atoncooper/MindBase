@@ -69,7 +69,7 @@ export class PlanRunEngine {
     return this.repo.getLatestBySession(chatSessionId);
   }
 
-  /** Newest-first uid-scoped history (GET /chat/plans; docs/research-ui-api.md §6). */
+  /** Newest-first uid-scoped history (GET /chat/plans; app-ts/README.md). */
   async list(uid: string, limit?: number, chatSessionId?: string, projectId?: string): Promise<PlanRunRecord[]> {
     return this.repo.listByUid(uid, limit, chatSessionId, projectId);
   }

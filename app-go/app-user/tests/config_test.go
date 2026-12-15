@@ -45,8 +45,8 @@ func TestCodingPlanAppPayConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load config: %v", err)
 	}
-	if cfg.Auth.AppPay.BaseURL != "http://apisix:9080" {
-		t.Errorf("app_pay base_url = %q, want http://apisix:9080", cfg.Auth.AppPay.BaseURL)
+	if cfg.Auth.AppPay.BaseURL != "https://apisix:9443" {
+		t.Errorf("app_pay base_url = %q, want https://apisix:9443", cfg.Auth.AppPay.BaseURL)
 	}
 	if cfg.Auth.AppPay.Key != "shared-consumer-key" {
 		t.Errorf("app_pay key fallback = %q", cfg.Auth.AppPay.Key)

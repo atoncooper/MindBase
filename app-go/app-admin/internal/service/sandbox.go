@@ -29,7 +29,7 @@ import (
 const (
 	AuditSandboxExecutionCancel = "sandbox.execution.cancel"
 	AuditSandboxLeaseRelease    = "sandbox.lease.release"
-	// Smart-sandbox supply chain / storage writes (docs/smart-sandbox.md §4/§5).
+	// Smart-sandbox supply chain / storage writes (app-go/app-sandbox/README.md).
 	AuditSandboxPackageResolve  = "sandbox.package.resolve"
 	AuditSandboxPackageInstall  = "sandbox.package.install"
 	AuditSandboxPackageRollback = "sandbox.package.rollback"

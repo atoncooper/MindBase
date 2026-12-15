@@ -193,7 +193,7 @@ export class ChatService {
       sessionId?: string;
     }) => Promise<{ model: LanguageModel; modelId: string } | undefined>,
     /**
-     * Turn-scoped scratch files (docs/temp-files.md). Only disposeRequest is
+     * Turn-scoped scratch files (app-ts/README.md). Only disposeRequest is
      * needed here: the program deletes the turn's directory when the whole
      * harness turn ends — tools/models have no delete path at all.
      */

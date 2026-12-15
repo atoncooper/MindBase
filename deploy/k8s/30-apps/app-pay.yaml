@@ -1,7 +1,7 @@
 # app-pay — Java Spring Boot trade/membership service (port 8002, HTTPS-only).
 # Config lives in its application.yaml (docker profile); credentials come
-# from the mindbase-env Secret (PAY_MYSQL_* / ALIPAY_*). TLS certs mounted
-# from the app-pay-tls Secret at the default path /app/certs.
+# from the mindbase-env Secret (PAY_MYSQL_* / ALIPAY_*). TLS certs + truststore
+# mounted from the app-pay-tls Secret at the default path /app/certs.
 # Cluster-internal only: must be reached via APISIX, never exposed directly.
 apiVersion: v1
 kind: Service
@@ -46,8 +46,32 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
+          env:
+            # Explicit secret refs only (no whole-Secret envFrom).
+            - name: PAY_MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: PAY_MYSQL_PASSWORD }
+            - name: APISIX_CONSUMER_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: APISIX_CONSUMER_KEY, optional: true }
+            - name: PAY_INTERNAL_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: PAY_INTERNAL_KEY, optional: true }
+            - name: ALIPAY_APP_ID
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: ALIPAY_APP_ID, optional: true }
+            - name: ALIPAY_APP_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: ALIPAY_APP_PRIVATE_KEY, optional: true }
+            - name: ALIPAY_PLATFORM_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: ALIPAY_PLATFORM_PUBLIC_KEY, optional: true }
+            - name: ALIPAY_GATEWAY_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: ALIPAY_GATEWAY_URL, optional: true }
+            - name: ALIPAY_NOTIFY_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: ALIPAY_NOTIFY_URL, optional: true }
           ports:
             - containerPort: 8002
           volumeMounts:
@@ -85,3 +109,5 @@ spec:
                 path: pay.crt
               - key: pay.key
                 path: pay.key
+              - key: truststore.p12
+                path: truststore.p12

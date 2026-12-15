@@ -54,8 +54,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
             # DSNs derived from Secret passwords (envFrom values are invisible to $(VAR)).
             - name: MYSQL_PASSWORD
@@ -69,10 +67,7 @@ spec:
             - name: APPADMIN__PAY_RDBMS__URL
               value: "mysql+aiomysql://app_pay:$(PAY_MYSQL_PASSWORD)@app-pay-mysql:3306/app_pay"
             # Seed console account (insert-once; first login forces a password
-            # change). Override in .env: APPADMIN__SEED__USERNAME/PASSWORD.
-            - name: APPADMIN__SEED__USERNAME
-              valueFrom:
-                secretKeyRef: { name: mindbase-env, key: APPADMIN__SEED__USERNAME, optional: true }
+            # change). Username is fixed as "admin" in default.yaml; password comes from .env/Secret.
             - name: APPADMIN__SEED__PASSWORD
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: APPADMIN__SEED__PASSWORD, optional: true }
@@ -94,9 +89,14 @@ spec:
             - name: APPADMIN__PAY__OPS__KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: PAY_OPS_KEY, optional: true }
+            # Share-content preview proxy: app-cloud internal HTTP listener; token
+            # is the same shared secret app-cloud reads as APPCLOUD__ADMIN_REVIEW__TOKEN.
+            - name: APPADMIN__CLOUD_REVIEW__BASE_URL
+              value: "http://app-cloud:8007"
+            - name: APPADMIN__CLOUD_REVIEW__TOKEN
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: APP_CLOUD_ADMIN_REVIEW_TOKEN, optional: true }
             # Fund audit JSONL hash chain (grants / refund confirmations, 365d).
-            - name: APPADMIN__PAY__AUDIT_FILE
-              value: /app/logs/pay-audit.jsonl
             - name: APPADMIN__LOG__OUTPUT
               value: "both"
           ports:

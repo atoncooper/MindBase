@@ -2,7 +2,7 @@
 
 > 适用：2026-11 起的 Go/TS/Java 服务栈（Python backend 已于 2026-10 退役）。
 > 机器可读规格：[openapi.yaml](openapi.yaml)（OpenAPI 3.1，共 313 个操作）；交互式调试：[swagger-ui.html](swagger-ui.html)。
-> 请求入口与鉴权速览见 [docs/api.md](../docs/api.md)；服务边界见 [docs/architecture.md](../docs/architecture.md)。
+> 请求入口与鉴权速览见 [docs/reference/api.md](../docs/reference/api.md)；服务边界见 [docs/architecture/architecture.md](../docs/architecture/architecture.md)。
 
 ## 1. 架构与入口
 
@@ -555,7 +555,7 @@ Swagger UI 的 server 默认为 `/mindbase/api/v1`；本地直连 APISIX 时在 
 
 ## 10. 与其他文档的关系
 
-- [docs/api.md](../docs/api.md)：请求入口、鉴权、前缀、SSE 与错误约定（概览）；
-- [docs/architecture.md](../docs/architecture.md)：服务边界与部署拓扑；
-- [docs/openresty-edge.md](../docs/openresty-edge.md)：edge 限流/缓存/purge；
+- [docs/reference/api.md](../docs/reference/api.md)：请求入口、鉴权、前缀、SSE 与错误约定（概览）；
+- [docs/architecture/architecture.md](../docs/architecture/architecture.md)：服务边界与部署拓扑；
+- [docs/architecture/openresty-edge.md](../docs/architecture/openresty-edge.md)：edge 限流/缓存/purge；
 - [apisix/README.md](../apisix/README.md)：网关路由策略与运维。

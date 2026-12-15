@@ -36,7 +36,7 @@ import (
 	"app-cloud/internal/config"
 )
 
-// Internal paths served by app-ts (see docs/app-cloud.md §跨服务契约).
+// Internal paths served by app-ts (see app-go/app-cloud/README.md).
 const (
 	pathIngest = "/internal/rag/ingest"
 	pathDelete = "/internal/rag/delete"

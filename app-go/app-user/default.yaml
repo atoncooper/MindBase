@@ -104,7 +104,7 @@ auth:
   # key falls back to the shared APISIX_CONSUMER_KEY env when empty; an empty
   # key makes every membership check fail closed (Coding Plan unavailable).
   app_pay:
-    base_url: "http://apisix:9080"
+    base_url: "https://apisix:9443"
     key: ""
 
   email:
@@ -213,7 +213,7 @@ settings:
   # 头像对象存储归 app-cloud（MinIO 凭据只留在 app-cloud）。
   # app-user 只调用 /internal/cloud/avatar；base_url 指向 app-cloud 服务。
   app_cloud:
-    base_url: "http://app-cloud:8007"
+    base_url: "https://app-cloud:8007"
     api_key: ""
     timeout_ms: 30000
 

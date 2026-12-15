@@ -26,7 +26,6 @@ services:
       # 仅宿主回环：对外流量统一走 openresty:80/443，8000/3000 不直接暴露。
       - "127.0.0.1:3000:3000"
     environment:
-      - NODE_ENV=production
       - NEXT_PUBLIC_API_URL=https://localhost
       - NEXT_PUBLIC_API_PREFIX=/mindbase/api/v1
       - NEXT_PUBLIC_APISIX_HOST=nginx:80
@@ -34,7 +33,6 @@ services:
       - SHARE_DOMAIN=minbase.top
       - SHARE_PUBLIC_IP=
       - INTERNAL_API_URL=https://openresty:443
-      - NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
     volumes:
       - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
@@ -98,41 +96,24 @@ services:
       postgres:
         condition: service_healthy
         required: false   # --profile ts 单独起 app-ts 时不强制带向量库（不可用时按契约降级为空检索）
-    env_file:
-      - ../.env
     environment:
+      - LANGSMITH_API_KEY=${LANGSMITH_API_KEY:-}
+      - SKILL_STORE_API_KEY=${SKILL_STORE_API_KEY:-}
+      - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
-      # Rendering backend: soffice (in image) or http (Gotenberg sidecar, profile office).
-      - OFFICERENDER__BACKEND=${APP_TS_OFFICE_RENDER_BACKEND:-http}
-      - OFFICERENDER__HTTP__URL=${APP_TS_OFFICE_RENDER_HTTP_URL:-http://gotenberg:3000}
       - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:?set_MINIO_ACCESS_KEY_in_.env}
       - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
       - MONGO__URI=${MONGO__URI:?set_MONGO__URI_in_.env}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
-      - AI_GATEWAY__BASE_URL=http://106.53.220.71:18080/v1
-      - LANGCHAIN_TRACING_V2=true
-      - LANGSMITH_TRACING=true
-      - LANGSMITH_PROJECT=MindBase
-      - LANGSMITH_ENDPOINT=https://api.smith.langchain.com
+      # 网关地址默认在 app-ts/config/default.yaml；外部网关改 YAML 或 compose override
       - SANDBOX__ENABLED=true
       - SANDBOX__API_KEY=${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}}
       - CONTENT_MCP__API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:-}}
-      - LOG__DIR=/app/logs
-      - NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
-      - APP_AUTH__BASE_URL=https://app-user:8006
-      - APP_USER_SETTINGS__BASE_URL=https://app-user:8006
-      - APP_PAY__BASE_URL=https://apisix:9443/internal/pay
-      - APP_QUIZ__BASE_URL=https://apisix:9443/internal/quiz
-      - SANDBOX__BASE_URL=https://apisix:9443/internal/sandbox
-      - CONTENT_MCP__URL=https://app-content-mcp:8019/mcp
-      - INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - SERVER__TLS__ENABLED=true
       - SERVER__TLS__CERT=/app/certs/server.crt
       - SERVER__TLS__KEY=/app/certs/server.key
       # PostgreSQL/pgvector 向量库（服务端仅 hostssl；CA = /app/certs/dev-ca.crt，SAN=postgres）
       - POSTGRES__PASSWORD=${POSTGRES__PASSWORD:?set_POSTGRES__PASSWORD_in_.env}
-      - MINIO__ENDPOINT=https://minio:9000
-      - MINIO__SECURE=true
     ulimits:
       nofile:
         soft: 8192
@@ -166,37 +147,23 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    env_file:
-      - ../.env
     environment:
+      - GOOGLE__CLIENT_ID=${GOOGLE__CLIENT_ID:-}
+      - GOOGLE__CLIENT_SECRET=${GOOGLE__CLIENT_SECRET:-}
       - APPAUTH__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
-      - SECURITY__API_KEY_ENCRYPTION_KEY=${SECURITY__API_KEY_ENCRYPTION_KEY:-}
       - SECURITY__API_KEY_ENCRYPTION_KEY_FILE=/run/secrets/api_key_encryption_key
-      - EMAIL__ENABLED=true
       - EMAIL__API_KEY=${EMAIL__API_KEY:-}
       - APPAUTH__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
-      - APPAUTH__WORKER_ID=2
+      - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - APPAUTH__LOG__OUTPUT=both
-      - APPAUTH__APP_PAY__BASE_URL=https://apisix:9443
-      - APPSETTINGS__APP_CLOUD__BASE_URL=https://app-cloud:8007
-      - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
       - MONGO__URI=${MONGO__URI:?set_MONGO__URI_in_.env}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - APPSETTINGS__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
-      - MINIO__ENDPOINT=
-      - MINIO__ACCESS_KEY=
-      - MINIO__SECRET_KEY=
-      - MINIO__BUCKET=
-      - MINIO__PUBLIC_ENDPOINT=
-      - MINIO__PUBLIC_HOST=
-      - MINIO_ACCESS_KEY=
-      - MINIO_SECRET_KEY=
       - APP_CLOUD_API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - APPSETTINGS__LOG__OUTPUT=both
       - REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
       - TLS__CERT_FILE=/certs/server.crt
       - TLS__KEY_FILE=/certs/server.key
-      - EMAIL__FROM_EMAIL=onboarding@resend.dev
       - MYSQL_TLS_MODE=skip-verify
     ports:
       - "127.0.0.1:8006:8006"
@@ -223,46 +190,16 @@ services:
         condition: service_healthy   # artifacts.store=minio uploads executed outputs here
       opensandbox-server:
         condition: service_healthy
-        required: false   # SANDBOX_RUNTIME_TYPE=fake 时可单独调试控制层
-    env_file:
-      - ../.env
+        required: false   # default.yaml 的 runtime.type=fake 时可单独调试控制层
     environment:
       - SANDBOX__DATABASE__DSN=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - SANDBOX__AUTH__API_KEY=${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}}
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
-      - SANDBOX__RUNTIME__TYPE=opensandbox
-      - SANDBOX__RUNTIME__OPENSANDBOX__LIFECYCLE_BASE_URL=http://opensandbox-server:8080/v1
       - SANDBOX__RUNTIME__OPENSANDBOX__API_KEY=${OPENSANDBOX_API_KEY:-}
-      # Smart sandbox runtime image: hardened python (no pip/ensurepip, pip shim, read-only
-      # site-packages; see deploy/sandbox/). Build it locally with deploy/sandbox/build.sh;
-      # set SANDBOX_RUNTIME_IMAGE to override (e.g. a registry-pushed tag).
-      - SANDBOX__RUNTIME__IMAGE=${SANDBOX_RUNTIME_IMAGE:-mindbase-sandbox-python:3.12-hardened}
-      # Smart sandbox workloads include numpy/pandas/matplotlib (and pip installs in
-      # the package builder), which need more than the old 250m/256Mi. Override per
-      # deployment when the host is small; values must stay >= builder needs.
-      - SANDBOX__RUNTIME__RESOURCES__CPU=${SANDBOX_RUNTIME_CPU:-1}
-      - SANDBOX__RUNTIME__RESOURCES__MEMORY=${SANDBOX_RUNTIME_MEMORY:-1Gi}
-      # Admin-provisioned package layer (docs/smart-sandbox.md §7). The layer volume is
-      # created by the runtime on first install; user sandboxes mount it read-only.
-      - SANDBOX__PACKAGES__ENABLED=${SANDBOX_PACKAGES_ENABLED:-true}
-      - SANDBOX__PACKAGES__LAYER_VOLUME=${SANDBOX_PACKAGES_LAYER_VOLUME:-sandbox-packages}
-      - SANDBOX__PACKAGES__BUILDER_IMAGE=${SANDBOX_PACKAGES_BUILDER_IMAGE:-python:3.12}
-      - SANDBOX__PACKAGES__PIP_INDEX_URL=${SANDBOX_PACKAGES_PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple}
-      # Optional host proxy for pip downloads in the builder sandbox only
-      # (e.g. http://host.docker.internal:10808 when Docker Desktop forces a proxy).
-      - SANDBOX__PACKAGES__BUILDER_PROXY=${SANDBOX_PACKAGES_BUILDER_PROXY:-}
-      # Optional proxy for the admin package-search index / version lookups.
-      - SANDBOX__PACKAGES__SEARCH_PROXY=${SANDBOX_PACKAGES_SEARCH_PROXY:-}
-      # Runtime install blocking: telemetry events + package-index egress deny for user
-      # sandboxes (builder sandboxes are always exempt and need network access).
-      - SANDBOX__PIP_GUARD__ENABLED=${SANDBOX_PIP_GUARD_ENABLED:-true}
-      - SANDBOX__PIP_GUARD__BLOCK_PACKAGE_INDEX_EGRESS=${SANDBOX_PIP_GUARD_BLOCK_EGRESS:-true}
-      - MINIO__ENDPOINT=https://minio:9000
+      # 镜像、资源、包层、pip guard、产物等默认值见 app-go/app-sandbox/default.yaml；
+      # 这里只注入密钥/连接串与少量部署覆盖。
       - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:?set_MINIO_ACCESS_KEY_in_.env}
       - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
-      - SANDBOX__ARTIFACTS__STORE=minio
-      - SANDBOX__MINIO__BUCKET=sandbox-artifacts
-      - SANDBOX__MINIO__PUBLIC_ENDPOINT=/minio-proxy
       - SANDBOX__ADMIN__TOKEN=${SANDBOX_ADMIN_TOKEN:-}
       - MYSQL_TLS_MODE=skip-verify
       - SANDBOX__LOG__OUTPUT=both
@@ -299,8 +236,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    env_file:
-      - ../.env
     environment:
       - APPCLOUD__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - MYSQL_TLS_MODE=skip-verify
@@ -311,26 +246,17 @@ services:
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
       - APPCLOUD__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       # 向量化/语义检索已迁到 app-ts（AI 核心）；app-cloud 只做解析/状态机/调度
-      - APPCLOUD__APP_TS__BASE_URL=https://app-ts:8000
       - APPCLOUD__APP_TS__API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
-      - AI_GATEWAY__BASE_URL=http://106.53.220.71:18080/v1
       - APPCLOUD__LOG__OUTPUT=both
       - APPCLOUD__SERVER__TLS__ENABLED=true
       - APPCLOUD__SERVER__TLS__CERT=/app/certs/server.crt
       - APPCLOUD__SERVER__TLS__KEY=/app/certs/server.key
-      - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
       - SECURITY__API_KEY_ENCRYPTION_KEY_FILE=/run/secrets/api_key_encryption_key
       - APPCLOUD__ATTEST__SECRET=${APP_CLOUD_ATTEST_SECRET:-}
       - MINIO__PUBLIC_ENDPOINT=https://localhost/mindbase/api/v1/media
       # 空值 = MinIO 事件结算端点 fail-closed（503）；上传仍可由 complete 端点结算。生产建议配置
       - MINIO__EVENT_TOKEN=${MINIO_EVENT_TOKEN:-}
-      - APPCLOUD__ORPHAN__AUTO_DELETE=true
-      - APPCLOUD__ORPHAN__GRACE_HOURS=48
-      - APPCLOUD__UPLOAD__SWEEP_INTERVAL_SECONDS=5
-      - APPCLOUD__UPLOAD__SWEEP_BATCH=200
-      - APPCLOUD__UPLOAD__SWEEP_VISIBILITY_SECONDS=60
-      - APPCLOUD__UPLOAD__SWEEP_RECENT_GUARD_SECONDS=300
       - APPCLOUD__ADMIN_REVIEW__TOKEN=${APP_CLOUD_ADMIN_REVIEW_TOKEN:-}
     ports:
       - "127.0.0.1:8007-8009:8007"
@@ -358,22 +284,16 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    env_file:
-      - ../.env
     environment:
       - CONTENT__DATABASE__MYSQL__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - CONTENT__DATABASE__MONGO__URI=${MONGO__URI:?set_MONGO__URI_in_.env}
-      - CONTENT__DATABASE__MONGO__DATABASE=mind_base
-      - CONTENT__DATABASE__MONGO__BOARD_DATABASE=MindBase
       - CONTENT__DATABASE__REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
-      - "CONTENT__DATABASE__REDIS__KEY_PREFIX=mind-base:"
       - CONTENT__LOG__OUTPUT=both
       - CONTENT__SERVER__TLS__CERT_DIR=/app/certs
       - CONTENT__SERVER__TLS__CERT=/app/certs/server.crt
       - CONTENT__SERVER__TLS__KEY=/app/certs/server.key
       - CONTENT__INTERNAL_API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - MYSQL_TLS_MODE=skip-verify
-      - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
     ports:
       - "127.0.0.1:8004:8004"
     volumes:
@@ -397,13 +317,13 @@ services:
         condition: service_healthy
       cert-truststore:
         condition: service_completed_successfully
-    env_file:
-      - ../.env
     environment:
-      - JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai -Djavax.net.ssl.trustStore=/app/certs/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Djavax.net.ssl.trustStoreType=PKCS12
-      - ALIPAY_ENABLED=true
-      - ALIPAY_GATEWAY_URL=https://openapi-sandbox.dl.alipaydev.com/gateway.do
-      - ALIPAY_NOTIFY_URL=
+      - PAY_MYSQL_PASSWORD=${PAY_MYSQL_PASSWORD:?set_PAY_MYSQL_PASSWORD_in_.env}
+      - ALIPAY_APP_ID=${ALIPAY_APP_ID:-}
+      - ALIPAY_APP_PRIVATE_KEY=${ALIPAY_APP_PRIVATE_KEY:-}
+      - ALIPAY_PLATFORM_PUBLIC_KEY=${ALIPAY_PLATFORM_PUBLIC_KEY:-}
+      - PAY_INTERNAL_KEY=${PAY_INTERNAL_KEY:-}
+      - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
     command:
       - --spring.profiles.active=docker
       - --pay.rdbms.url=jdbc:mysql://app-pay-mysql:3306/app_pay?sslMode=REQUIRED&useSSL=true&requireSSL=true&verifyServerCertificate=false&allowPublicKeyRetrieval=true&connectTimeout=3000&socketTimeout=15000
@@ -428,17 +348,11 @@ services:
     environment:
       - CONTENTMCP__UPSTREAM__BASE_URL=https://apisix:9443
       - CONTENTMCP__UPSTREAM__API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
-      - CONTENTMCP__UPSTREAM__UID=
       - CONTENTMCP__SERVER__AUTH_TOKEN=${CONTENT_MCP_AUTH_TOKEN:-}
       - CONTENTMCP__SERVER__SERVICE_API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
       - CONTENTMCP__SERVER__TLS__ENABLED=true
-      - CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS=
-      - CONTENTMCP__SERVER__TLS__CERT_DIR=/app/certs
       - CONTENTMCP__SERVER__TLS__CERT_FILE=/app/certs/server.crt
       - CONTENTMCP__SERVER__TLS__KEY_FILE=/app/certs/server.key
-      - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
-      - CONTENTMCP__LOG__OUTPUT=both
-      - CONTENTMCP__LOG__FILE=/app/logs/app-content-mcp.log
     ports:
       - "127.0.0.1:8019:8019"
     volumes:
@@ -491,28 +405,19 @@ services:
       app-pay-mysql:
         condition: service_healthy
         required: false             # 支付运营是可选面板；未启用支付时 /api/pay/* 返回 503
-    env_file:
-      - ../.env
     environment:
       - APPADMIN__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - MYSQL_TLS_MODE=skip-verify
-      - APPADMIN__SEED__USERNAME=admin
       # 空值 = app-admin-api 启动自检拒绝（Validate: seed password 为空即失败），不再回落到 app-admin
       - APPADMIN__SEED__PASSWORD=${APPADMIN__SEED__PASSWORD:-}
-      - APPADMIN__SECURITY__IP_ALLOWLIST=
       - APPADMIN__SECURITY__TRUSTED_PROXIES=172.16.0.0/12
-      - APPADMIN__CLOUD_REVIEW__BASE_URL=https://app-cloud:8007
       - APPADMIN__CLOUD_REVIEW__TOKEN=${APP_CLOUD_ADMIN_REVIEW_TOKEN:-}
-      - APPADMIN__SANDBOX_ADMIN__BASE_URL=https://app-sandbox:8443
       - APPADMIN__SANDBOX_ADMIN__TOKEN=${SANDBOX_ADMIN_TOKEN:-}
       - APPADMIN__PAY_RDBMS__URL=${PAY_ADMIN_RDBMS_URL:-mysql+aiomysql://app_pay:${PAY_MYSQL_PASSWORD:?set_PAY_MYSQL_PASSWORD_in_.env}@app-pay-mysql:3306/app_pay}
-      - APPADMIN__PAY__OPS__BASE_URL=https://apisix:9443
       - APPADMIN__PAY__OPS__KEY=${PAY_OPS_KEY:-}
-      - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
       - APPADMIN__SERVER__TLS__ENABLED=true
       - APPADMIN__SERVER__TLS__CERT=/app/certs/server.crt
       - APPADMIN__SERVER__TLS__KEY=/app/certs/server.key
-      - APPADMIN__PAY__AUDIT_FILE=/app/logs/pay-audit.jsonl
       - APPADMIN__LOG__OUTPUT=both
     ports:
       - "127.0.0.1:8016:8016"

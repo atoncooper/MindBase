@@ -192,9 +192,9 @@ func Load() (*Config, error) {
 		Log: LogConfig{
 			Level:  envOr("CONTENTMCP__LOG__LEVEL", "info"),
 			Format: envOr("CONTENTMCP__LOG__FORMAT", "json"),
-			Output: envOr("CONTENTMCP__LOG__OUTPUT", "stderr"),
+			Output: envOr("CONTENTMCP__LOG__OUTPUT", "both"),
 			File: LogFileConfig{
-				Path:       envOr("CONTENTMCP__LOG__FILE", "/app/logs/app-content-mcp.log"),
+				Path:       envOr("CONTENTMCP__LOG__FILE", "logs/app-content-mcp.log"),
 				MaxSize:    envIntOr("CONTENTMCP__LOG__FILE_MAX_SIZE", 100),
 				MaxBackups: envIntOr("CONTENTMCP__LOG__FILE_MAX_BACKUPS", 7),
 				MaxAge:     envIntOr("CONTENTMCP__LOG__FILE_MAX_AGE", 30),
@@ -289,7 +289,7 @@ func (c *Config) WarnMissing(log *slog.Logger) {
 }
 
 // ErrNotConfigured is returned by tools when credentials are missing.
-var ErrNotConfigured = errors.New("app-content-mcp is not configured: set CONTENTMCP__UPSTREAM__API_KEY plus either CONTENTMCP__UPSTREAM__UID (bearer clients) or CONTENTMCP__SERVER__SERVICE_API_KEY with a per-request X-Uid (service mode); see docs/app-content-mcp.md")
+var ErrNotConfigured = errors.New("app-content-mcp is not configured: set CONTENTMCP__UPSTREAM__API_KEY plus either CONTENTMCP__UPSTREAM__UID (bearer clients) or CONTENTMCP__SERVER__SERVICE_API_KEY with a per-request X-Uid (service mode); see app-go/app-content-mcp/README.md")
 
 // loadDotenv loads the project-root .env, walking up from the working
 // directory. Existing process env wins (godotenv never overrides), so

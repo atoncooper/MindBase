@@ -59,15 +59,15 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
+            - name: RDBMS__URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: RDBMS__URL }
+            - name: APISIX_CONSUMER_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: APISIX_CONSUMER_KEY }
             # Quota tier lookup must reach app-pay; without it every SVIP/VIP
             # silently falls back to the free-tier limits.
-            - name: APP_PAY_BASE_URL
-              value: http://apisix:9080/internal/pay
-            - name: SANDBOX__RUNTIME__TYPE
-              value: opensandbox
             - name: SANDBOX__RUNTIME__OPENSANDBOX__LIFECYCLE_BASE_URL
               value: http://opensandbox-server.opensandbox-system.svc.cluster.local:80
             - name: SANDBOX__RUNTIME__OPENSANDBOX__EXECD_PORT
@@ -85,6 +85,17 @@ spec:
                   name: mindbase-env
                   key: SANDBOX_ADMIN_TOKEN
                   optional: true
+            # MinIO artifact store: shared endpoint/secure come from mindbase-defaults;
+            # map .env MINIO_ACCESS_KEY/SECRET_KEY to the MINIO__* names app-sandbox reads;
+            # keep the sandbox bucket separate from app-cloud drive-videos.
+            - name: MINIO__ACCESS_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MINIO_ACCESS_KEY }
+            - name: MINIO__SECRET_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MINIO_SECRET_KEY }
+            - name: SANDBOX__MINIO__BUCKET
+              value: sandbox-artifacts
             - name: SANDBOX__LOG__OUTPUT
               value: "both"
           ports:

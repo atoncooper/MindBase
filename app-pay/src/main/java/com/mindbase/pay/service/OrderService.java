@@ -90,7 +90,7 @@ public class OrderService {
     private static final long PAY_PARAMS_TTL_MS = 5 * 60_000L;
     private static final int PAY_PARAMS_MAX_ENTRIES = 4096;
 
-    /** 全局下单闸门的固定窗口状态（单实例内有效；多实例各自计数，见 docs/app-pay.md）。 */
+    /** 全局下单闸门的固定窗口状态（单实例内有效；多实例各自计数，见 app-pay/README.md）。 */
     private final AtomicInteger gateCount = new AtomicInteger();
     private volatile long gateWindowStart;
     private final Object gateLock = new Object();
@@ -429,7 +429,7 @@ public class OrderService {
     /**
      * 全局下单闸门：单实例每分钟建单上限的固定窗口计数。Sybil 洪水（大量账号 × 10 单/uid）
      * 的第一道闸 —— 不开事务直接拒绝，攻击者烧不到渠道配额。多实例各自计数（强度 = limit × N），
-     * 集中化需引入 Redis，评估结论见 docs/app-pay.md。0 = 关闭。
+     * 集中化需引入 Redis，评估结论见 app-pay/README.md。0 = 关闭。
      */
     private void enforceGlobalOrderGate() {
         PayProperties.Risk risk = payProperties.risk();

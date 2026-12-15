@@ -1,7 +1,7 @@
 package tests
 
 // app-admin package search/version proxy tests: the install dialog's PyPI
-// discovery endpoints (docs/smart-sandbox.md §4/§5) are viewer-readable,
+// discovery endpoints (app-go/app-sandbox/README.md) are viewer-readable,
 // forward only the whitelisted query params, pass the upstream body through
 // byte for byte and preserve the control plane's 4xx {detail} / 5xx mapping.
 

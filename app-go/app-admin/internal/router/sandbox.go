@@ -40,7 +40,7 @@ func (r *Router) registerSandboxRoutes(api *gin.RouterGroup) {
 	read.GET("/audit", r.apiSandboxAudit)
 	read.GET("/config", r.apiSandboxConfig)
 
-	// Smart-sandbox supply chain (依赖管理, docs/smart-sandbox.md §4/§5):
+	// Smart-sandbox supply chain (依赖管理, app-go/app-sandbox/README.md):
 	// read-only inventory/events/jobs for viewers, resolve/install/rollback for
 	// admins only.
 	read.GET("/packages", r.apiSandboxPackages)

@@ -6,7 +6,7 @@ import (
 	"app-sandbox/internal/model"
 )
 
-// Package-layer admin facade (docs/smart-sandbox.md §4). The heavy lifting lives
+// Package-layer admin facade (app-go/app-sandbox/README.md). The heavy lifting lives
 // in PackageService; AdminService only forwards so the HTTP layer keeps a single
 // admin dependency and every admin read stays in one place.
 
@@ -59,7 +59,7 @@ func (s *AdminService) PackageJob(ctx context.Context, id string) (*model.Sandbo
 }
 
 // SearchPackages filters the cached PyPI project-name index for the admin
-// "安装依赖" search box (docs/smart-sandbox.md §4).
+// "安装依赖" search box (app-go/app-sandbox/README.md).
 func (s *AdminService) SearchPackages(ctx context.Context, query string, limit int) ([]PackageSearchHit, error) {
 	if s.packages == nil {
 		return nil, packageSearchError(ErrPackageIndexUnavailable, "包索引不可用，请检查沙箱出口网络/代理")

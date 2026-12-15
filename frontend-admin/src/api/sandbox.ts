@@ -211,7 +211,7 @@ export interface SandboxAuditQuery {
 
 
 // ---------------------------------------------------------------------------
-// 依赖管理（智能沙箱，docs/smart-sandbox.md §4/§5）
+// 依赖管理（智能沙箱，app-go/app-sandbox/README.md
 //
 // 上游 app-sandbox 的 packages/storage 视图统一 snake_case；app-admin 只做
 // 透传，所以这里的类型直接按控制层字段命名。字段全部可选/可空：更新版本的

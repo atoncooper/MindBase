@@ -3,7 +3,7 @@ package tests
 // Smart-sandbox admin proxy tests (migrated from the former inline
 // internal/router/sandbox_smart_test.go): dependency management (/packages*)
 // and storage (/storage*) endpoints added by the smart-sandbox plan
-// (docs/smart-sandbox.md §4/§5). The fake upstream is scripted per
+// (app-go/app-sandbox/README.md). The fake upstream is scripted per
 // METHOD+path so one engine can serve the package/storage read views, the job
 // POST responses and an upstream rejection at the same time.
 

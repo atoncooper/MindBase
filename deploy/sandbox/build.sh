@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Build + smoke-test the hardened sandbox runtime image (docs/smart-sandbox.md §7).
+# Build + smoke-test the hardened sandbox runtime image (app-go/app-sandbox/README.md).
 #
 #   ./deploy/sandbox/build.sh                 # build the default tag
 #   ./deploy/sandbox/build.sh my/image:tag    # build a custom tag
 #
-# The image is local-only: compose passes its name via SANDBOX_RUNTIME_IMAGE and
-# the OpenSandbox runtime creates sibling containers from it. This script never
-# builds automatically (a running sandbox must not be replaced under a lease).
+# The image is local-only: app-sandbox uses default.yaml runtime.image (or a
+# SANDBOX__RUNTIME__IMAGE override) and the OpenSandbox runtime creates sibling
+# containers from it. This script never builds automatically (a running sandbox
+# must not be replaced under a lease).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -47,4 +48,4 @@ docker run --rm --tmpfs /workspace:rw,mode=1777 "${IMAGE}" sh -lc '
 '
 
 echo "[sandbox] OK -> ${IMAGE}"
-echo "[sandbox] set SANDBOX_RUNTIME_IMAGE=${IMAGE} for compose (compose/apps.yml default already matches)"
+echo "[sandbox] image=${IMAGE}; update app-go/app-sandbox/default.yaml runtime.image or override SANDBOX__RUNTIME__IMAGE if you changed the tag"

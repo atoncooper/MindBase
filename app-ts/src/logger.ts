@@ -14,7 +14,7 @@ import { config } from "./config/index.js";
 import { getRequestContext } from "./context/request-context.js";
 
 /**
- * Logging infrastructure (enterprise baseline; see docs/logging.md).
+ * Logging infrastructure (enterprise baseline; see docs/architecture/logging.md).
  *
  * - stdout always emits pino JSON lines (container log collection).
  * - `log.fileEnabled` adds a rotating file sink: size/interval rotation, gzip

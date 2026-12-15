@@ -7,7 +7,7 @@ import (
 	"app-sandbox/internal/service"
 )
 
-// Package-layer admin wire contract (docs/smart-sandbox.md §4): GET/POST
+// Package-layer admin wire contract (app-go/app-sandbox/README.md): GET/POST
 // /internal/admin/packages*. snake_case; the admin console (frontend-admin
 // src/api/sandbox.ts) consumes these fields directly through the app-admin
 // pass-through proxy. Optional fields stay nullable rather than being omitted,

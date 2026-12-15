@@ -20,7 +20,7 @@ import type { QuotaService } from "../../../services/quota.js";
 import type { ResearchMetrics } from "../../../services/research/metrics.js";
 
 /**
- * /academic/*科研工作台 REST extension (docs/research-ui-api.md §1–§5):
+ * /academic/*科研工作台 REST extension (app-ts/README.md):
  * experiments, evidence, validation, analysis and the academic-workspace tree.
  *
  * Route layer only: uid from the gateway (X-Uid → request context), uid-scoped

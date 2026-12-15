@@ -16,7 +16,7 @@ import { OFFICE_LIMITS, type SheetCell, type XlsxSheet } from "./types.js";
  * sharedStrings table entirely: one less part to keep in sync and no dedupe
  * bookkeeping for a document that is generated once and never appended to.
  *
- * Cell conventions (contract: docs/office-export.md):
+ * Cell conventions (contract: app-ts/src/services/office/):
  *  - number   -> numeric cell, formatted with thousands separators
  *  - boolean  -> t="b"
  *  - string starting with "=" -> formula (the "=" is stripped)

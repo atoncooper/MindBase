@@ -12,7 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Package-layer admin endpoints (docs/smart-sandbox.md §4): token-protected,
+// Package-layer admin endpoints (app-go/app-sandbox/README.md): token-protected,
 // snake_case, Chinese {detail} errors and sandbox_audit actions package.*.
 // viewer/admin separation is enforced by app-admin; app-sandbox only checks the
 // shared admin token.

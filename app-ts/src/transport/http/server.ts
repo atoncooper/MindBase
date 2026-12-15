@@ -154,7 +154,7 @@ export interface BuildServerOptions {
   /** read-only Research Copilot suggestions (search strategy/summary/screening/review/
    * citations); absent = /academic/**\/ai/* not registered */
   academicAi?: AcademicAiRouteDeps;
-  /** Word import/export (docs/manuscript-docx.md); absent = those routes are not registered */
+  /** Word import/export (app-ts/src/services/research/manuscript-docx.ts); absent = those routes are not registered */
   manuscriptDocx?: import("../../services/research/manuscript-docx.js").ManuscriptDocxService;
   approvals?: import("../../services/research/research-approval.js").ResearchApprovalService;
   /** stage gates + controlled autoMode; absent = gates endpoints return 503 */
@@ -177,7 +177,7 @@ export interface BuildServerOptions {
   reviewResponse?: import("../../services/research/review-response.js").ReviewResponseService;
   /**
    * research workbench REST extension (experiments/evidence/validation/analysis/
-   * workspace; docs/research-ui-api.md §1–§5). Needs `academic` for project
+   * workspace; app-ts/README.md). Needs `academic` for project
    * ownership/title; absent = those routes are not registered.
    */
   research?: Omit<ResearchRouteDeps, "academic">;

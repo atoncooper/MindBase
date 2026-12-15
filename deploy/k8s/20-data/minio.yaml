@@ -42,8 +42,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
             # 镜像只认 MINIO_ROOT_*；.env 用 MINIO_ACCESS_KEY/SECRET_KEY 命名，
             # 这里映射一次（凭据只存在 Secret，不进 ConfigMap）。

@@ -11,7 +11,7 @@ import (
 	. "app-sandbox/internal/service"
 )
 
-// Pip-guard telemetry tests (docs/smart-sandbox.md §6): install-attempt
+// Pip-guard telemetry tests (app-go/app-sandbox/README.md): install-attempt
 // detection, import-error parsing, module->distribution aliasing and the
 // sandbox_package_event count upsert. No external network.
 

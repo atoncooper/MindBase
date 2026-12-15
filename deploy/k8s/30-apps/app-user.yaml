@@ -1,8 +1,8 @@
-# app-user — user-domain service (auth 8006 / bili 8010 / settings 8015; Go + Gin).
-# Consolidated from the former app-auth / app-bili / app-settings Deployments:
-# one workload, one Service, three listener ports. Port/path semantics are
+# app-user — user-domain service (auth 8006 / settings 8015; Go + Gin).
+# Consolidated from the former app-auth / app-settings Deployments:
+# one workload, one Service, two listener ports. Port/path semantics are
 # unchanged — 8006 = auth routes + APISIX forward-auth verify (/internal/auth/verify),
-# 端口：8006 = auth，8015 = settings（preferences/avatar）；B 站域已移除。
+# 8015 = settings（preferences/avatar）；B 站域已移除。
 # Env parity with docker-compose.yml service 'app-user' (union of the three old
 # services' env); secrets come from the mindbase-env Secret (created once via
 # kubectl create secret from .env).
@@ -19,9 +19,6 @@ spec:
     - name: http-auth
       port: 8006
       targetPort: 8006
-    - name: http-bili
-      port: 8010
-      targetPort: 8010
     - name: http-settings
       port: 8015
       targetPort: 8015
@@ -53,9 +50,37 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
+            - name: REDIS__URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: REDIS__URL }
+            - name: MONGO__URI
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MONGO__URI }
+            - name: EMAIL__API_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: EMAIL__API_KEY, optional: true }
+            - name: EMAIL__FROM_EMAIL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: EMAIL__FROM_EMAIL, optional: true }
+            - name: EMAIL__FRONTEND_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: EMAIL__FRONTEND_URL, optional: true }
+            - name: GOOGLE__CLIENT_ID
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: GOOGLE__CLIENT_ID, optional: true }
+            - name: GOOGLE__CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: GOOGLE__CLIENT_SECRET, optional: true }
+            - name: GOOGLE__ENABLED
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: GOOGLE__ENABLED, optional: true }
+            - name: GOOGLE__REDIRECT_URI
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: GOOGLE__REDIRECT_URI, optional: true }
+            - name: AI_GATEWAY__API_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: AI_GATEWAY__API_KEY, optional: true }
             # mindbase-env provides MYSQL_PASSWORD; the per-service DSN names are
             # derived from it with $(VAR) expansion (envFrom values are invisible
             # to $(VAR), so the password is declared explicitly first).
@@ -66,16 +91,16 @@ spec:
               value: "mysql+aiomysql://mind_base:$(MYSQL_PASSWORD)@mysql:3306/mind_base"
             - name: APPSETTINGS__RDBMS__URL
               value: "mysql+aiomysql://mind_base:$(MYSQL_PASSWORD)@mysql:3306/mind_base"
+            # K8s 内网为 HTTP：覆盖 default.yaml 面向 Compose HTTPS 拓扑的默认值。
+            - name: APPAUTH__APP_PAY__BASE_URL
+              value: "http://apisix:9080"
+            - name: APPSETTINGS__APP_CLOUD__BASE_URL
+              value: "http://app-cloud:8007"
             # Master key (SESSDATA decrypt) via the _FILE convention; the .env
             # *_FILE path is host-relative and invalid in-container, so point at
             # the mounted Secret path.
             - name: SECURITY__API_KEY_ENCRYPTION_KEY_FILE
               value: "/run/secrets/api_key_encryption_key"
-            # vendor key lives in the gateway).
-            - name: AI_GATEWAY__BASE_URL
-              value: "http://higress:8080/api/v1"
-            - name: APPAUTH__WORKER_ID
-              value: "2"
             - name: APPAUTH__LOG__OUTPUT
               value: "both"
             - name: APPSETTINGS__LOG__OUTPUT

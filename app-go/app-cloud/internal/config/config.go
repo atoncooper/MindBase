@@ -517,6 +517,12 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	// compose shares these under the bare MINIO__ names; APPCLOUD__-prefixed
 	// overrides below take precedence.
+	if v := get("MINIO__ENDPOINT"); v != "" {
+		cfg.Minio.Endpoint = v
+	}
+	if b, ok := getBool("MINIO__SECURE"); ok {
+		cfg.Minio.Secure = b
+	}
 	if v := get("MINIO__PUBLIC_ENDPOINT"); v != "" {
 		cfg.Minio.PublicEndpoint = v
 	}
@@ -576,6 +582,12 @@ func applyEnvOverrides(cfg *Config) {
 	if v := get("APPCLOUD__MINIO__PUBLIC_ENDPOINT"); v != "" {
 		cfg.Minio.PublicEndpoint = v
 	}
+	if v := get("APPCLOUD__MINIO__ENDPOINT"); v != "" {
+		cfg.Minio.Endpoint = v
+	}
+	if b, ok := getBool("APPCLOUD__MINIO__SECURE"); ok {
+		cfg.Minio.Secure = b
+	}
 	if v := get("APPCLOUD__MINIO__PUBLIC_HOST"); v != "" {
 		cfg.Minio.PublicHost = v
 	}
@@ -611,6 +623,9 @@ func applyEnvOverrides(cfg *Config) {
 	atoi("APPCLOUD__PIPELINE__OCR__TIMEOUT_SECONDS", &cfg.Pipeline.OCR.TimeoutSecs)
 	if v := get("APPCLOUD__APP_TS__BASE_URL"); v != "" {
 		cfg.AppTS.BaseURL = v
+	}
+	if v := get("APPCLOUD__QUOTA__MEMBERSHIP_BASE_URL"); v != "" {
+		cfg.Quota.MembershipBaseURL = v
 	}
 	if v := get("APPCLOUD__APP_TS__API_KEY"); v != "" {
 		cfg.AppTS.APIKey = v

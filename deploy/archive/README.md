@@ -5,7 +5,7 @@
 现行可信部署路径只有两套：
 
 1. **单机 / 单栈**：仓库根 `docker-compose.yml` + `compose/*.yml`（默认 profile 28 容器，`--profile full` 34 容器）——
-   服务清单、端口、路由的权威版本见 [docs/architecture.md](../../docs/architecture.md)；
+   服务清单、端口、路由的权威版本见 [docs/architecture/architecture.md](../../docs/architecture/architecture.md)；
 2. **Kubernetes**：`deploy/k8s/`（kustomize；入口为 OpenResty，清单见 `deploy/k8s/30-apps/openresty.yaml`）。
 
 多机拆分（`deploy/docker/`，overlay 两机）是受支持的第三种形态，但只随根 compose 同步演进。

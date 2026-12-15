@@ -6,7 +6,7 @@ import (
 	"app-sandbox/internal/service"
 )
 
-// Admin ops terminal wire contract (docs/smart-sandbox.md §4). snake_case on
+// Admin ops terminal wire contract (app-go/app-sandbox/README.md). snake_case on
 // purpose: app-admin proxies these payloads verbatim and frontend-admin reads
 // them directly. Fields may be added but never renamed or removed.
 

@@ -144,7 +144,7 @@ NVIDIA Corporation/
 
 # 本地测试临时产物
 tmp-gotest/
-# 本地临时产物（派生镜像构建上下文 binary/conf 注入、验证截图等，见 docs/tls.md）
+# 本地临时产物（派生镜像构建上下文 binary/conf 注入、验证截图等，见 docs/architecture/tls.md）
 tmp/
 # gh CLI 本地配置（hosts.yml 可能含 OAuth token）
 .config/

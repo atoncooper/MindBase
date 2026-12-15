@@ -143,7 +143,7 @@ export interface AcademicDocumentSummary {
   title: string;
   sectionCount: number;
   wordCount: number;
-  /** original user-uploaded Word file (Word import path only; docs/manuscript-docx.md §1) */
+  /** original user-uploaded Word file (Word import path only; app-ts/src/services/research/manuscript-docx.ts) */
   source?: AcademicDocumentSource;
   /** latest generated Word saved back into the cloud drive (§2.3) */
   lastExport?: AcademicDocumentExport;

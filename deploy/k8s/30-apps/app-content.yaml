@@ -63,9 +63,16 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
+            - name: RDBMS__URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: RDBMS__URL }
+            - name: MONGO__URI
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MONGO__URI }
+            - name: REDIS__URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: REDIS__URL }
             # 统一数据源来自 mindbase-defaults（CONTENT__DATABASE__*：一个 MySQL
             # 池 / 一个 Mongo client / 一个 Redis client）；.env 同名键可覆盖。
             # /internal/* M2M 二次校验（与 APISIX consumer key 同值，fail-closed）

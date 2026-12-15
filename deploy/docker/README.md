@@ -1,5 +1,7 @@
 # deploy/docker — 两机分离部署（每服务一份 compose）
 
+> 部署文档包入口：[docs/deploy/README.md](../../docs/deploy/README.md) · 包交付说明：[docs/deploy/packages.md](../../docs/deploy/packages.md) · 规范化生产部署：[docs/deploy/standard.md](../../docs/deploy/standard.md)。
+
 > 每个服务一个独立 compose 文件（独立 project，可单独 up/down/看日志），全部挂同一张
 > **attachable overlay 网络 mind-base-overlay**——server1 与 server2 上的容器按服务名互通
 > （compose 自动把服务名注册为 overlay DNS alias），OpenResty 的 resolver 与 apisix 的

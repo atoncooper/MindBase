@@ -41,11 +41,20 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
             - name: MYSQL_DATABASE
               value: app_pay
+            # 私有实例使用 PAY_MYSQL_*（envFrom 里另有主库 MYSQL_*，必须显式覆盖；
+            # 否则 MySQL 镜像会用主库 root/用户初始化 app_pay 实例）。
+            - name: MYSQL_USER
+              valueFrom:
+                configMapKeyRef: { name: mindbase-defaults, key: PAY_MYSQL_USER }
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: PAY_MYSQL_PASSWORD }
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: PAY_MYSQL_ROOT_PASSWORD }
           volumeMounts:
             - name: data
               mountPath: /var/lib/mysql

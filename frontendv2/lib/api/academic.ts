@@ -524,7 +524,7 @@ export interface AcademicWorkspaceFilePage {
 }
 
 // ---------------------------------------------------------------------------
-// 项目文件聚合（project files，契约 docs/project-files.md §1）
+// 项目文件聚合（project files，契约 app-ts/src/services/research/manuscript-docx.ts
 // ---------------------------------------------------------------------------
 
 /** 文件来源：学术空间目录 / 写作文档原始上传稿 / 写作文档回存稿。 */

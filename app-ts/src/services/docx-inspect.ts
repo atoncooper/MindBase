@@ -49,7 +49,7 @@ export interface DocxInspectServiceDeps {
   /** app-cloud M2M client used to download a cloud-drive file. */
   cloud?: Pick<AppCloudClient, "configured" | "downloadFile">;
   /**
-   * Create-only temp-file capability (docs/temp-files.md). Present = the original
+   * Create-only temp-file capability (app-ts/README.md). Present = the original
    * is downloaded into a local scratch file and parsed from disk; absent = the
    * bytes are parsed in memory. The service can NEVER delete a scratch file: the
    * program disposes the turn directory when the whole agent turn ends.

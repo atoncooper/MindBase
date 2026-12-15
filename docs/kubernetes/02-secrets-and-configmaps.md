@@ -1,0 +1,228 @@
+# Secret、ConfigMap 与证书（部署前一次性准备）
+
+> K8s 的 Secret/ConfigMap **不随 git 分发**，必须在 `kubectl apply -k deploy/k8s` 之前创建。本文所有命令在仓库根目录执行。
+
+## 1. 配置分层
+
+| 层 | 来源 | 内容 | 谁消费 |
+|---|---|---|---|
+| `mindbase-env` Secret | `.env.k8s`（`kubectl create secret --from-env-file=.env.k8s`） | 所有密钥/凭证/含密码 DSN/内部 token | 各组件清单按需显式 `secretKeyRef` 引用（**不整包 `envFrom`**） |
+| `mindbase-defaults` ConfigMap | `deploy/k8s/kustomization.yaml` 的 `literals` | 非敏感兜底：用户名、库名、`MINIO__ENDPOINT`/`MINIO__SECURE`/`MINIO__BUCKET`、`APPADMIN__SECURITY__TRUSTED_PROXIES`、`AI_GATEWAY__BASE_URL` 等 | 服务的 `envFrom.configMapRef`（显式 `env:` 优先） |
+| 组件 ConfigMap | `kubectl create configmap`（见 §4） | 配置文件：MySQL/Mongo/Redis/Postgres 配置、APISIX 模板、OpenResty 配置/Lua、初始化 SQL | 对应 Pod 挂载或启动渲染 |
+| 组件 Secret | `kubectl create secret`（见 §3） | TLS 证书/私钥、主密钥、OpenSandbox API Key | 对应 Pod 挂载或 env |
+| 镜像内 YAML | `app-go/*/default.yaml`、`app-ts/config/default.yaml`、`app-pay/.../application-docker.yaml` | 普通配置默认值（端口、阈值、开关、超时、TLS 开关/路径等） | 服务进程；改它需重建镜像 |
+
+**原则**：`.env` 只放密钥/凭证/连接串；非敏感项写服务 YAML、ConfigMap 或清单字面量。`.env.example` 是密钥清单一览；`logs`、`secrets/` 不入库。
+
+## 2. `.env` 必需键与 K8s 特别注意
+
+可先 `bash scripts/init-env.sh` 生成 `.env` 与 `secrets/api_key_encryption_key`（会打印 admin 初始密码和 AI 网关 key）。K8s 创建 `mindbase-env` 前请核对：
+
+| 键 | 用于 | 说明 |
+|---|---|---|
+| `APISIX_CONSUMER_KEY` | 所有 M2M/内部接口；APISIX consumer；app-ts/app-user/app-cloud/app-content/app-content-mcp/app-sandbox | **硬必需**；缺失会导致 APISIX 渲染失败及多个 Pod 起不来 |
+| `PAY_READONLY_KEY` / `PAY_OPS_KEY` / `PAY_INTERNAL_KEY` | APISIX pay consumer；app-admin 退款复核；app-pay internal X-Internal-Key | 可选；`PAY_OPS_KEY` 为空则管理台退款复核组隐藏 |
+| `PURGE_TOKEN` | OpenResty `/_purge` | 可选；空 = 禁用 purge |
+| `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` / `RDBMS__URL` | MySQL 主库；app-user/cloud/admin/app-content/app-sandbox | K8s 主库为明文 3306；`RDBMS__URL` 给 app-content/app-sandbox 等共享读取 |
+| `PAY_MYSQL_PASSWORD` / `PAY_MYSQL_ROOT_PASSWORD` | app-pay-mysql；app-pay；app-admin 派生支付库 DSN | `PAY_MYSQL_USER` 在 ConfigMap 中固定为 `app_pay` |
+| `MONGO_PASSWORD` / `MONGO__URI` | Mongo 初始化；app-ts/app-user/app-cloud/app-content | URI 中的用户为 `admin`（`mindbase-defaults.MONGO_USER`） |
+| `REDIS_PASSWORD` / `REDIS__URL` | Redis 认证；app-ts/app-user/app-cloud/app-content/app-sandbox；MinIO 事件通知；OpenResty HLS | **K8s Redis 是明文 6379**；若 `.env` 由 `init-env.sh` 为 Compose 生成 `rediss://`，请为 K8s 使用 `redis://:<REDIS_PASSWORD>@redis:6379/0`（可复制 `.env` 为 `.env.k8s` 后改这一行再创建 Secret） |
+| `POSTGRES__PASSWORD` | PostgreSQL + app-ts | PostgreSQL 仅 hostssl；证书由 `postgres-tls` 提供 |
+| `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | MinIO 根账号；app-ts/app-cloud/app-sandbox | K8s 中这些服务通过显式 `MINIO__ACCESS_KEY`/`MINIO__SECRET_KEY` 映射读取；不要改 Secret 键名 |
+| `MINIO_EVENT_TOKEN` | MinIO 事件 webhook → app-cloud 校验 | 映射为 `MINIO__EVENT_TOKEN`；为空时结算端点 fail-closed |
+| `AI_GATEWAY__API_KEY` | app-ts / app-cloud / app-user | 必须与 Higress consumer `mindbase-backend` 的 key 一致 |
+| `LANGSMITH_API_KEY`、`SKILL_STORE_API_KEY` | app-ts 可选能力 | 留空即关闭对应可选功能 |
+| `SANDBOX_ADMIN_TOKEN`、`OPENSANDBOX_API_KEY` | app-sandbox/app-admin 管理面；OpenSandbox lifecycle | 沙箱运行时安装见 [components/opensandbox.md](components/opensandbox.md)；`OPENSANDBOX_API_KEY` 会由安装脚本写入两个 namespace 的 `opensandbox-api-key` |
+| `APP_CLOUD_ADMIN_REVIEW_TOKEN`、`APP_CLOUD_ATTEST_SECRET` | app-cloud ↔ app-admin 受控预览；分享下载/预览签名 | 建议随机；缺少时对应能力禁用或失败 |
+| `CONTENT_MCP_AUTH_TOKEN` | app-content-mcp 外部 Bearer 宿主（可选） | 服务模式不依赖；服务模式用 `APISIX_CONSUMER_KEY` |
+| `APPADMIN__SEED__PASSWORD` | app-admin 首次种子管理员 `admin` 密码 | 必须显式设随机值；首次登录强制改密 |
+| `EMAIL__API_KEY`、`GOOGLE__CLIENT_ID`/`GOOGLE__CLIENT_SECRET`、`ALIPAY_*` | 登录 / 支付可选能力 | 启用方式与发件人/回调/网关配置见 [app-user.md](components/app-user.md)、[app-pay.md](components/app-pay.md) |
+
+> 注意：`.env` 里的 `MINIO_ACCESS_KEY`、`APP_CLOUD_ADMIN_REVIEW_TOKEN` 等键名与部分服务内部读取的 `MINIO__ACCESS_KEY`、`APPCLOUD__ADMIN_REVIEW__TOKEN` 不同；组件清单已用 `secretKeyRef` 做映射。新增服务时请检查键名是否一致。
+
+> **旧 `.env` 说明**：K8s 清单不再把 `mindbase-env` 整包 `envFrom` 给所有服务；只有组件清单显式 `secretKeyRef` 映射的键才会进入容器。未映射的历史键（如 `APISIX_MCP_KEY`、`APISIX_SANDBOX_KEY`、旧的非密钥配置）不会生效；但**已映射的可选覆盖键仍会生效**（如 `AI_GATEWAY__BASE_URL`、`ALIPAY_GATEWAY_URL`、`EMAIL__FROM_EMAIL`/`EMAIL__FRONTEND_URL`、`GOOGLE__*`、`SHARE_DOMAIN`、`MINIO__PUBLIC_ENDPOINT` 等），因此请基于 `.env.example` 清理并逐项确认 `.env.k8s`，不要直接沿用旧 `.env`。
+
+## 3. 创建 Secret
+
+### 3.1 命名空间与主 Secret
+
+```bash
+kubectl apply -f deploy/k8s/00-namespace.yaml
+
+# 复制 .env 为 K8s 专用文件，并把 Redis URL 改为明文（K8s Redis 是单端口 6379 明文；
+# init-env.sh 为 Compose 生成的是 rediss://TLS URL）。执行后确认该行以 redis:// 开头：
+cp .env .env.k8s
+sed -i 's#^REDIS__URL=rediss://#REDIS__URL=redis://#' .env.k8s
+grep -E '^REDIS__URL=' .env.k8s | sed 's#//:.*@#//:<redacted>@#'
+kubectl -n mind-base create secret generic mindbase-env --from-env-file=.env.k8s
+
+# 生成/保存 API key 加密主密钥（app-user / app-cloud 共用；文件与 .env 无关）
+kubectl -n mind-base create secret generic api-key-encryption-key \
+  --from-file=api_key_encryption_key=secrets/api_key_encryption_key
+```
+
+主密钥也已由 `scripts/init-env.sh` 生成到 `secrets/api_key_encryption_key`；请离线备份该文件，丢失后已加密的敏感数据无法解密。
+
+### 3.2 TLS Secrets
+
+证书默认由 Compose 的 `cert-gen` 生成（或生产正式证书替换）；`app-pay` 的 `truststore.p12` 由 `cert-truststore` 服务用 app-pay 镜像的 JRE `cacerts` + 内部 `dev-ca` 生成（需先构建 `app-pay` 镜像）。可先在仓库根执行：
+
+```bash
+docker compose build cert-gen app-pay
+docker compose run --rm --no-deps cert-gen all
+docker compose run --rm --no-deps cert-truststore
+```
+
+文件路径如下。**生产替换为正式证书后**保留内部 `dev-ca.crt` 链（用于内部 TLS 校验）。
+
+```bash
+# OpenResty 入口（全链 + 私钥 + 内部 CA）
+kubectl -n mind-base create secret generic openresty-tls \
+  --from-file=fullchain.pem=secrets/certs/openresty/fullchain.pem \
+  --from-file=privkey.pem=secrets/certs/openresty/privkey.pem \
+  --from-file=dev-ca.crt=secrets/certs/openresty/dev-ca.crt
+
+# APISIX 9443（server cert/key + dev CA）
+kubectl -n mind-base create secret generic apisix-tls \
+  --from-file=server.crt=secrets/certs/apisix/server.crt \
+  --from-file=server.key=secrets/certs/apisix/server.key \
+  --from-file=dev-ca.crt=secrets/certs/apisix/dev-ca.crt
+
+# app-content HTTPS + APISIX 上游 trust anchor（名字保留历史 app-board-certs）
+kubectl -n mind-base create secret generic app-board-certs \
+  --from-file=dev-ca.crt=secrets/certs/app-content/dev-ca.crt \
+  --from-file=server.crt=secrets/certs/app-content/server.crt \
+  --from-file=server.key=secrets/certs/app-content/server.key
+
+# app-pay HTTPS + truststore（Dockerfile 的 JAVA_TOOL_OPTIONS 需要 /app/certs/truststore.p12）
+kubectl -n mind-base create secret generic app-pay-tls \
+  --from-file=pay.crt=app-pay/certs/pay.crt \
+  --from-file=pay.key=app-pay/certs/pay.key \
+  --from-file=ca.crt=app-pay/certs/ca.crt \
+  --from-file=truststore.p12=app-pay/certs/truststore.p12
+
+# PostgreSQL 服务端证书；initContainer 会复制到 emptyDir 并修正为 postgres(999)/0600
+kubectl -n mind-base create secret generic postgres-tls \
+  --from-file=server.crt=secrets/certs/postgres/server.crt \
+  --from-file=server.key=secrets/certs/postgres/server.key \
+  --from-file=dev-ca.crt=secrets/certs/postgres/dev-ca.crt
+
+# 可选：app-content-mcp TLS（默认关闭；启用见 components/app-content-mcp.md）
+kubectl -n mind-base create secret generic app-content-mcp-certs \
+  --from-file=dev-ca.crt=secrets/certs/app-content-mcp/dev-ca.crt \
+  --from-file=server.crt=secrets/certs/app-content-mcp/server.crt \
+  --from-file=server.key=secrets/certs/app-content-mcp/server.key
+```
+
+- `postgres-tls` 的文件属主问题已由 initContainer 处理，无需为创建 Secret 使用 root；若本地证书文件仅 root 可读，才需要 `sudo`。
+- `app-content-mcp-certs` 缺失时对应卷为 `optional: true`，Pod 仍能启动（TLS 关闭）；启用 TLS 时需同时创建并设置 `CONTENTMCP__SERVER__TLS__ENABLED=true`。
+- 入口证书（`openresty-tls`）的 SAN 必须包含业务域名；正式证书替换后重启 `deploy/openresty`。
+
+### 3.3 OpenSandbox Secret（安装运行时自动创建）
+
+`deploy/k8s/40-sandbox/install.sh` 会创建：
+
+- `opensandbox-system/opensandbox-api-key`（Helm values 引用，key 为 `api-key`）
+- `mind-base/opensandbox-api-key`（app-sandbox 通过 `SANDBOX__RUNTIME__OPENSANDBOX__API_KEY` 读取）
+
+两个 Secret 的值来自环境变量 `OPENSANDBOX_API_KEY`；请保存该值，轮换时同步更新两个 namespace。详见 [components/opensandbox.md](components/opensandbox.md)。
+
+## 4. 创建 ConfigMap
+
+由 kustomize 自动生成：`mindbase-defaults`（无需手工创建）。以下 7 个必须手工创建（kustomize load restrictor 不允许引用目录外源文件）：
+
+```bash
+# MySQL 初始化 SQL 与配置/自动调参入口
+kubectl -n mind-base create configmap mysql-init-sql --from-file=system.sql=db/system.sql
+kubectl -n mind-base create configmap mysql-conf \
+  --from-file=00-base.cnf=deploy/config/mysql/conf.d/00-base.cnf \
+  --from-file=95-binlog.cnf=deploy/config/mysql/conf.d/95-binlog.cnf \
+  --from-file=entrypoint.sh=deploy/config/mysql/entrypoint-autosize.sh
+
+# MongoDB / Redis / PostgreSQL
+kubectl -n mind-base create configmap mongo-conf \
+  --from-file=mongod.tmpl.conf=deploy/config/mongodb/mongod.tmpl.conf \
+  --from-file=entrypoint.sh=deploy/config/mongodb/entrypoint-autosize.sh
+kubectl -n mind-base create configmap redis-conf \
+  --from-file=redis.conf=deploy/config/redis/redis.plain.conf \
+  --from-file=entrypoint.sh=deploy/config/redis/entrypoint-autosize.sh
+kubectl -n mind-base create configmap postgres-conf \
+  --from-file=postgresql.conf=deploy/config/postgresql/postgresql.conf \
+  --from-file=pg_hba.conf=deploy/config/postgresql/pg_hba.conf \
+  --from-file=01-vector.sql=deploy/config/postgresql/init/01-vector.sql
+
+# APISIX standalone 渲染源（config.k8s.yaml + 路由模板 + 渲染脚本）
+kubectl -n mind-base create configmap apisix-config \
+  --from-file=config.yaml=apisix/config.k8s.yaml \
+  --from-file=apisix.yaml.template=apisix/apisix.yaml.template \
+  --from-file=render-config.sh=apisix/render-config.sh
+
+# OpenResty 配置与 Lua
+kubectl -n mind-base create configmap openresty-conf \
+  --from-file=nginx.conf=openresty/nginx.conf \
+  --from-file=locations.conf=openresty/locations.conf \
+  --from-file=public-page-cache.conf=openresty/public-page-cache.conf
+kubectl -n mind-base create configmap openresty-lua --from-file=openresty/lua
+```
+
+`mindbase-defaults` 当前包含（见 [`deploy/k8s/kustomization.yaml`](../../deploy/k8s/kustomization.yaml)）：
+
+```text
+MYSQL_USER=mind_base
+MONGO_USER=admin
+CONTENT__DATABASE__MONGO__DATABASE=mind_base
+CONTENT__DATABASE__MONGO__BOARD_DATABASE=MindBase
+CONTENT__DATABASE__REDIS__KEY_PREFIX=mind-base:
+MINIO__ENDPOINT=http://minio:9000
+MINIO__SECURE=false
+MINIO__BUCKET=drive-videos
+APPADMIN__SECURITY__TRUSTED_PROXIES=10.0.0.0/8
+PAY_MYSQL_USER=app_pay
+AI_GATEWAY__BASE_URL=http://higress:8080/v1
+```
+
+> `MINIO__SECURE=false` 必须保留：K8s MinIO 为 ClusterIP 明文 9000，而镜像内默认值面向 Compose 的 HTTPS MinIO。`AI_GATEWAY__BASE_URL` 是默认本机 Higress 地址；外部网关时由 Secret 可选键（app-ts/app-cloud 均映射）或改此 ConfigMap 值覆盖。
+
+## 5. 各组件 Secret/ConfigMap 映射
+
+所有 Secret 键均由组件清单显式 `secretKeyRef` 注入（无整包 Secret `envFrom`）；`mindbase-defaults` 仍通过 `configMapRef` 注入；其余配置来自镜像内 YAML。关键映射如下，完整列表见各组件文档。
+
+| 组件 | 显式 Secret/Config 映射（关键项） | 原因/说明 |
+|---|---|---|
+| 数据层 | mysql：`MYSQL_ROOT_PASSWORD`、`MYSQL_PASSWORD`；app-pay-mysql：`PAY_MYSQL_PASSWORD`、`PAY_MYSQL_ROOT_PASSWORD`、`PAY_MYSQL_USER`（ConfigMap）；mongo：`MONGO_INITDB_ROOT_PASSWORD`；minio：`MINIO_ACCESS_KEY`/`MINIO_SECRET_KEY`、`REDIS_PASSWORD`；postgres：`POSTGRES_PASSWORD`；redis：`REDIS_PASSWORD` | 数据层只读取自身需要的密钥；`mindbase-defaults` 提供非敏感用户名/默认值 |
+| app-ts | Secret：`POSTGRES__PASSWORD`、`MONGO__URI`、`REDIS__URL`、`MINIO__ACCESS_KEY/SECRET_KEY`、`APISIX_CONSUMER_KEY`、可选 `AI_GATEWAY__API_KEY`/`AI_GATEWAY__BASE_URL`/`LANGSMITH_API_KEY`/`SKILL_STORE_API_KEY`；配置：`APP_CLOUD__BASE_URL`、`APP_AUTH__BASE_URL`、`APP_USER_SETTINGS__BASE_URL`、`APP_PAY__BASE_URL`、`APP_QUIZ__BASE_URL`、`SANDBOX__ENABLED/BASE_URL`、`LOG__FILEENABLED=false` | 覆盖 YAML 面向 Compose HTTPS 的默认值；K8s 内部 HTTP；`SANDBOX__ENABLED` 镜像默认 false |
+| app-user | Secret：`MYSQL_PASSWORD`、`REDIS__URL`、`MONGO__URI`、`APISIX_CONSUMER_KEY`、可选 `EMAIL__API_KEY`/`EMAIL__FROM_EMAIL`/`EMAIL__FRONTEND_URL`/`GOOGLE__CLIENT_ID`/`GOOGLE__CLIENT_SECRET`/`GOOGLE__ENABLED`/`GOOGLE__REDIRECT_URI`/`AI_GATEWAY__API_KEY`；派生 `APPAUTH__RDBMS__URL`/`APPSETTINGS__RDBMS__URL`；HTTP 覆盖 `APPAUTH__APP_PAY__BASE_URL`/`APPSETTINGS__APP_CLOUD__BASE_URL`；主密钥文件路径；日志 both | `$(VAR)` 只能引用同一 `env:` 列表先出现的变量；K8s 内网 HTTP |
+| app-cloud | Secret：`MYSQL_PASSWORD`、`REDIS__URL`、`MONGO__URI`、`APISIX_CONSUMER_KEY`、`MINIO__ACCESS_KEY/SECRET_KEY`、可选 `AI_GATEWAY__API_KEY`/`AI_GATEWAY__BASE_URL`/`MINIO__PUBLIC_ENDPOINT`/`MINIO__PUBLIC_HOST`/`APP_CLOUD_ATTEST_SECRET`/`APP_CLOUD_ADMIN_REVIEW_TOKEN`/`MINIO_EVENT_TOKEN`；配置：`APPCLOUD__APP_TS__BASE_URL`、`APPCLOUD__QUOTA__MEMBERSHIP_BASE_URL`、主密钥路径、日志 both | K8s MinIO 凭据/事件 token 映射；内部 HTTP；`MINIO__*` 来自 `mindbase-defaults` |
+| app-admin | Secret：`MYSQL_PASSWORD`、`PAY_MYSQL_PASSWORD`、`APPADMIN__SEED__PASSWORD`、`PAY_OPS_KEY`、`SANDBOX_ADMIN_TOKEN`、`APP_CLOUD_ADMIN_REVIEW_TOKEN`；派生主库/支付库 DSN；沙箱/支付运营/预览 base + token；日志 both | 直连 app-cloud/app-sandbox/APISIX 与派生 DSN |
+| app-content | Secret：`RDBMS__URL`、`MONGO__URI`、`REDIS__URL`、`APISIX_CONSUMER_KEY`；配置：`CONTENT__INTERNAL_API_KEY`、`CONTENT__LOG__OUTPUT=both`、TLS enabled/cert/key | DB URL 显式注入；TLS 文件路径与内部 key |
+| app-content-mcp | Secret：`APISIX_CONSUMER_KEY`、可选 `CONTENT_MCP_AUTH_TOKEN`/`CONTENT_MCP_UID`；配置：`CONTENTMCP__UPSTREAM__BASE_URL=http://apisix:9080`、上游/服务 key、TLS 开关/路径 | 上游地址、M2M key、可选外部 Bearer；TLS 默认关 |
+| app-sandbox | Secret：`RDBMS__URL`、`APISIX_CONSUMER_KEY`、`SANDBOX_ADMIN_TOKEN`、`opensandbox-api-key`（`api-key`）、`MINIO_ACCESS_KEY/SECRET_KEY`；配置：`SANDBOX__RUNTIME__OPENSANDBOX__*`（lifecycle URL、execd 端口、poolRef、API key）、`SANDBOX__MINIO__BUCKET=sandbox-artifacts`、日志 both | OpenSandbox 连接、MinIO 凭据映射、桶隔离 |
+| app-pay | Secret：`PAY_MYSQL_PASSWORD`、可选 `APISIX_CONSUMER_KEY`/`PAY_INTERNAL_KEY`/`ALIPAY_APP_ID`/`ALIPAY_APP_PRIVATE_KEY`/`ALIPAY_PLATFORM_PUBLIC_KEY`/`ALIPAY_GATEWAY_URL`/`ALIPAY_NOTIFY_URL`；ConfigMap `PAY_MYSQL_USER`；`args: --spring.profiles.active=docker`；TLS 挂载 `app-pay-tls` | `application-docker.yaml` 默认开启渠道/生产网关/空 notify；env 覆盖可选；truststore 由 Secret 提供 |
+| frontend | Secret（可选）：`SHARE_DOMAIN`、`SHARE_PUBLIC_IP`、`NEXT_PUBLIC_API_URL`；配置：`NEXT_PUBLIC_APISIX_HOST=nginx:80`、`MINIO_PROXY_DEST=http://nginx:80` | 分享域名/同源代理；public API URL 仍以构建期为准 |
+| apisix / openresty / higress | 见各组件文档（`APISIX_CONSUMER_KEY`/`PAY_*`、`PURGE_TOKEN`/`REDIS_PASSWORD`、Higress 显式端口与 NO_PROXY） | 入口配置/渲染/缓存；Higress 默认注释 |
+## 6. 更新 Secret / ConfigMap
+
+```bash
+# 1) 重建 Secret（不改命令语义，用 dry-run 生成后 apply，避免删除重建期间不可用）
+kubectl -n mind-base create secret generic mindbase-env --from-env-file=.env.k8s --dry-run=client -o yaml | kubectl apply -f -
+# 2) 滚动重启受影响的服务（或全部 rollout restart deploy）
+kubectl -n mind-base rollout restart deploy/app-ts deploy/app-cloud deploy/app-user deploy/app-admin deploy/app-content deploy/app-content-mcp deploy/app-sandbox deploy/app-pay deploy/apisix deploy/openresty
+kubectl -n mind-base rollout status deploy/app-ts
+
+# 3) ConfigMap 更新（例如改 APISIX 路由模板后）
+kubectl -n mind-base create configmap apisix-config \
+  --from-file=config.yaml=apisix/config.k8s.yaml \
+  --from-file=apisix.yaml.template=apisix/apisix.yaml.template \
+  --from-file=render-config.sh=apisix/render-config.sh \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n mind-base rollout restart deploy/apisix
+
+# 4) TLS Secret 更新（例如替换 openresty-tls / apisix-tls / app-board-certs / app-pay-tls）
+kubectl -n mind-base rollout restart deploy/openresty deploy/apisix deploy/app-content deploy/app-pay statefulset/postgres
+```
+
+- Secret/ConfigMap 以 env 形式注入的服务，改后必须滚动重启才会读到新值；挂载卷可能自动更新，但进程是否热加载取决于实现（APISIX 每秒轮询 apisix.yaml；nginx 配置需重启）。
+- PostgreSQL 的 `POSTGRES_PASSWORD` 只在空数据目录初始化时生效；更换需库内 `ALTER ROLE` 并同步 Secret，不能只改 Secret。
+- MySQL/Mongo root 密码同理：初始化后改 Secret 不会改库内密码；需先在库内改密并同步。
+- `APPADMIN__SEED__PASSWORD` 是首次种子账户密码；初始化后修改 Secret 不会重置已有账户密码（请用管理台改密）。
+- 主密钥 `api-key-encryption-key` 轮换需要重加密存量数据，不能直接替换 Secret；见 [04-operations.md](04-operations.md)。

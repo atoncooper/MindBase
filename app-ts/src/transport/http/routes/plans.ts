@@ -14,7 +14,7 @@ export interface PlanRouteDeps {
  * runId instead of losing the turn-local SSE snapshot. Resume is exposed for
  * callers that want to continue a crashed/incomplete run explicitly.
  *
- * GET /chat/plans lists the caller's recent runs (docs/research-ui-api.md §6):
+ * GET /chat/plans lists the caller's recent runs (app-ts/README.md):
  * uid is mandatory (gateway X-Uid) and nodeCounts is derived from nodes[].status.
  */
 export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): void {

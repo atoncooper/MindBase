@@ -35,6 +35,36 @@ func TestAttestKeyBytes(t *testing.T) {
 	}
 }
 
+// The shared MinIO/APISIX names (used by Compose and K8s) must override the
+// shipped HTTPS defaults, with APPCLOUD__MINIO__* taking precedence; K8s relies
+// on this to reach its plaintext MinIO service.
+func TestSharedMinioAndMembershipEnvOverrides(t *testing.T) {
+	clearOCRTestEnv(t)
+	t.Setenv("MINIO__ENDPOINT", "http://minio:9000")
+	t.Setenv("MINIO__SECURE", "false")
+	t.Setenv("APPCLOUD__QUOTA__MEMBERSHIP_BASE_URL", "http://apisix:9080/internal/pay")
+	cfg, err := Load([]byte("app:\n  name: test\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Minio.Endpoint != "http://minio:9000" || cfg.Minio.Secure {
+		t.Fatalf("shared minio env not applied: %+v", cfg.Minio)
+	}
+	if cfg.Quota.MembershipBaseURL != "http://apisix:9080/internal/pay" {
+		t.Fatalf("membership base env not applied: %q", cfg.Quota.MembershipBaseURL)
+	}
+	// APPCLOUD__-prefixed overrides win over the shared fallbacks.
+	t.Setenv("APPCLOUD__MINIO__ENDPOINT", "https://minio.internal:9000")
+	t.Setenv("APPCLOUD__MINIO__SECURE", "true")
+	cfg, err = Load([]byte("app:\n  name: test\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Minio.Endpoint != "https://minio.internal:9000" || !cfg.Minio.Secure {
+		t.Fatalf("APPCLOUD__MINIO__* override not applied: %+v", cfg.Minio)
+	}
+}
+
 // clearOCRTestEnv keeps the assertions deterministic regardless of the host or
 // project-root .env (godotenv loads it on a best-effort basis).
 func clearOCRTestEnv(t *testing.T) {
@@ -182,10 +212,10 @@ func TestShippedDefaultYAMLCarriesContractDefaults(t *testing.T) {
 		cfg.Server.TLS.Key != "/app/certs/server.key" {
 		t.Fatalf("server.tls defaults = %+v", cfg.Server.TLS)
 	}
-	// Outbound defaults are HTTPS (APISIX 9443 / Higress 8443 / app-ts 8000).
+	// Outbound defaults: APISIX 9443 HTTPS, local Higress 8080 HTTP, app-ts 8000 HTTPS.
 	if cfg.Quota.MembershipBaseURL != "https://apisix:9443/internal/pay" ||
-		cfg.Pipeline.Embedding.BaseURL != "https://higress:8443/v1" {
-		t.Fatalf("outbound https defaults: quota=%q embedding=%q",
+		cfg.Pipeline.Embedding.BaseURL != "http://higress:8080/v1" {
+		t.Fatalf("outbound defaults: quota=%q embedding=%q",
 			cfg.Quota.MembershipBaseURL, cfg.Pipeline.Embedding.BaseURL)
 	}
 	// app-ts AI core: internal HTTPS origin + the documented timeouts. The

@@ -12,7 +12,7 @@ import (
 	"app-sandbox/internal/config"
 )
 
-// Admin package-search API tests (docs/smart-sandbox.md §4/§11): the PyPI
+// Admin package-search API tests (app-go/app-sandbox/README.md): the PyPI
 // project-name index is served by a local httptest "PEP 691 JSON" endpoint and
 // the version API by a fake /pypi/{name}/json, so nothing here touches the
 // network. Pins the index Accept header, prefix/substring ordering, the 1..20

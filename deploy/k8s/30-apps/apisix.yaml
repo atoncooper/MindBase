@@ -6,11 +6,11 @@
 # 重建 ConfigMap → 滚动重启 Deployment。没有 etcd、没有 Admin API（9180）、没有 Dashboard，
 # 因此也没有 apisix-admin Service / 管理端口。
 #
-# Prerequisites (see deploy/k8s/README.md):
+# Prerequisites (see docs/kubernetes/02-secrets-and-configmaps.md):
 #   secret mindbase-env   : APISIX_CONSUMER_KEY, PAY_* optional
 #   secret apisix-tls     : server.crt, server.key（9443 监听证书，渲染进 ssls 资源）
 #   secret app-board-certs: dev-ca.crt（上游 app-content HTTPS 的信任锚，entrypoint 并入 CA bundle）
-#   configmap apisix-config: config.yaml / apisix.yaml.template / render-config.sh（见 README §1b）
+#   configmap apisix-config: config.yaml / apisix.yaml.template / render-config.sh（见 docs/kubernetes/02-secrets-and-configmaps.md）
 apiVersion: v1
 kind: Service
 metadata:
@@ -65,6 +65,11 @@ spec:
             - name: PAY_OPS_KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: PAY_OPS_KEY, optional: true }
+            # Rendered as X-Internal-Key on /internal/pay/* routes; must match app-pay's
+            # PAY_INTERNAL_KEY (empty => both sides fall back to APISIX_CONSUMER_KEY).
+            - name: PAY_INTERNAL_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: PAY_INTERNAL_KEY, optional: true }
             # stock apisix-docker 入口按此变量区分 standalone：true 时只跑 apisix init，
             # 不会连接/初始化 etcd（镜像 entrypoint 也会兜底设为 true）。
             - name: APISIX_STAND_ALONE

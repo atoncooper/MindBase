@@ -7,7 +7,7 @@
  * and site-packages is read-only. Only packages provisioned by an administrator
  * (read-only package layer) are importable. Every blocked install and every
  * stderr `ModuleNotFoundError` is aggregated into the admin "missing dependency"
- * workbench (docs/smart-sandbox.md §6).
+ * workbench (app-go/app-sandbox/README.md).
  *
  * When an execution output carries such a marker the tool layer must append one
  * honest Chinese guidance block instead of letting the model retry installs or

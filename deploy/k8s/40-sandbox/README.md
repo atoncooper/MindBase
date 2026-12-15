@@ -1,5 +1,7 @@
 # OpenSandbox — Kubernetes 部署（MindBase 沙箱运行时）
 
+> 部署文档包入口：[docs/deploy/README.md](../../../docs/deploy/README.md) · K8s 手册：[docs/kubernetes/README.md](../../../docs/kubernetes/README.md) · OpenSandbox 分册：[docs/kubernetes/components/opensandbox.md](../../../docs/kubernetes/components/opensandbox.md) · 沙箱运行时包：[docs/deploy/packages.md](../../../docs/deploy/packages.md)。
+
 本目录负责 **OpenSandbox 控制面 + 沙箱工作负载** 的集群侧安装；MindBase 控制层
 `app-sandbox` 仍由 `deploy/k8s/30-apps/app-sandbox.yaml` 部署。
 

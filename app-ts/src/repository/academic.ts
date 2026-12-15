@@ -608,7 +608,7 @@ export interface AcademicSectionInput {
 
 /**
  * Origin of a document that was imported from a user-supplied Word file
- * (docs/manuscript-docx.md §1). The upload lives in the project cloud drive
+ * (app-ts/src/services/research/manuscript-docx.ts). The upload lives in the project cloud drive
  * (05_论文); it is also the template every later export reuses, which is what
  * preserves the user's styles/theme/headers/page setup.
  */
@@ -623,7 +623,7 @@ export interface AcademicDocumentSource {
 
 /**
  * Record of the latest "save back to the cloud drive" of a generated Word file
- * (docs/manuscript-docx.md §1/§2.3). Written by the manuscript Word export;
+ * (app-ts/src/services/research/manuscript-docx.ts). Written by the manuscript Word export;
  * informational for the UI (download link + "最近回存" line).
  */
 export interface AcademicDocumentExport {
@@ -673,7 +673,7 @@ export interface AcademicDocumentRepository {
       kind: AcademicDocumentKind;
       title: string;
       sections?: AcademicSectionInput[];
-      /** set only by the Word import path (docs/manuscript-docx.md §2.1) */
+      /** set only by the Word import path (app-ts/src/services/research/manuscript-docx.ts) */
       source?: AcademicDocumentSource;
     },
   ): Promise<AcademicDocument>;

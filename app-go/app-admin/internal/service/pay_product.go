@@ -1,6 +1,6 @@
 // Pay product service: the authoritative SKU catalog write path (admin console).
 //
-// Ownership split (documented in docs/app-admin.md / docs/app-pay.md):
+// Ownership split (documented in app-go/app-admin/README.md / app-pay/README.md):
 //   - schema + one-shot seed: app-pay (Flyway V1 table, V11 INSERT IGNORE seed);
 //   - console CRUD: THIS service (create / update / disable / delete);
 //   - catalog reads for checkout: app-pay ProductService (5s active-SKU cache),

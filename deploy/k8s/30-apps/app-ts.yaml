@@ -41,27 +41,48 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
-            - name: SERVER__HOST
-              value: "0.0.0.0"
-            - name: APP_CLOUD_BASE_URL
-              value: "http://app-cloud:8007"
-            - name: APP_AUTH_BASE_URL
-              value: "http://app-user:8006"
-            # .env 覆盖 AI_GATEWAY__BASE_URL 需 patch 此处（显式 env 优先于 envFrom）
+            # Required secrets: explicit refs (no whole-Secret envFrom).
+            - name: POSTGRES__PASSWORD
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: POSTGRES__PASSWORD }
+            - name: MONGO__URI
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MONGO__URI }
+            - name: REDIS__URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: REDIS__URL }
+            - name: AI_GATEWAY__API_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: AI_GATEWAY__API_KEY, optional: true }
+            # 可选：与 app-cloud 共用同一 AI_GATEWAY__BASE_URL 覆盖；缺省走 mindbase-defaults。
             - name: AI_GATEWAY__BASE_URL
-              value: "http://higress:8080/v1"
-            - name: OCR__ENABLED
-              value: "true"
-            # GLM-5.3-flash vision-capable（qwen3-max 已被上游下线，勿改回）
-            - name: OCR__MODEL
-              value: "z-ai/glm-5.3-flash"
-            - name: APP_PAY_BASE_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: AI_GATEWAY__BASE_URL, optional: true }
+            - name: LANGSMITH_API_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: LANGSMITH_API_KEY, optional: true }
+            - name: SKILL_STORE_API_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: SKILL_STORE_API_KEY, optional: true }
+            # app-ts config loader maps appCloud.baseUrl → APP_CLOUD__BASE_URL, etc.
+            # (双下划线 = YAML 嵌套分隔；显式 env 优先于 envFrom)。
+            - name: APP_CLOUD__BASE_URL
+              value: "http://app-cloud:8007"
+            - name: APP_AUTH__BASE_URL
+              value: "http://app-user:8006"
+            - name: APP_USER_SETTINGS__BASE_URL
+              value: "http://app-user:8006"
+            - name: APP_PAY__BASE_URL
               value: "http://apisix:9080/internal/pay"
-            - name: APP_QUIZ_BASE_URL
+            - name: APP_QUIZ__BASE_URL
               value: "http://apisix:9080/internal/quiz"
+            # Code-execution sandbox: APISIX internal HTTP route → app-sandbox:8017.
+            # Set to false if app-sandbox/OpenSandbox are not deployed.
+            - name: SANDBOX__ENABLED
+              value: "true"
+            - name: SANDBOX__BASE_URL
+              value: "http://apisix:9080/internal/sandbox"
             # stdout-only：镜像 /app/logs 属主未修复前文件日志 EACCES 会崩进程
             - name: LOG__FILEENABLED
               value: "false"
@@ -74,6 +95,13 @@ spec:
               value: "http://app-content-mcp:8019/mcp"
             - name: CONTENT_MCP__API_KEY
               value: "$(APISIX_CONSUMER_KEY)"
+            # .env uses MINIO_ACCESS_KEY/MINIO_SECRET_KEY; services read MINIO__* names.
+            - name: MINIO__ACCESS_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MINIO_ACCESS_KEY }
+            - name: MINIO__SECRET_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MINIO_SECRET_KEY }
           ports:
             - containerPort: 8000
           volumeMounts:
@@ -115,4 +143,3 @@ spec:
             items:
               - key: dev-ca.crt
                 path: dev-ca.crt
-

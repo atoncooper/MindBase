@@ -2,7 +2,7 @@
 # =============================================================================
 # mindbase-sandbox-python:3.12-hardened
 # =============================================================================
-# Runtime image for user sandboxes (smart sandbox, docs/smart-sandbox.md §7).
+# Runtime image for user sandboxes (smart sandbox, app-go/app-sandbox/README.md).
 #
 # Difference from stock python:3.12 — the image deliberately has NO installer:
 #   * pip / setuptools / wheel removed from site-packages;

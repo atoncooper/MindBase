@@ -81,7 +81,7 @@ const (
 	AuditPackageInstall        = "package.install"
 	AuditPackageRollback       = "package.rollback"
 	// AuditConsoleExec is the admin ops terminal: one shell command executed in a
-	// live lease's runtime sandbox (docs/smart-sandbox.md §4).
+	// live lease's runtime sandbox (app-go/app-sandbox/README.md).
 	AuditConsoleExec = "console.exec"
 )
 

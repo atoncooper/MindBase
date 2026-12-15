@@ -55,8 +55,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
             # $(VAR) 只能引用 env 列表内变量（envFrom 不可见）——先取源值再派生；
             # ⚠️ optional secretKeyRef 的键在 Secret 缺失时变量整体省略，下游 $(VAR) 会
@@ -81,20 +79,12 @@ spec:
             # TLS 默认关）。显式文件路径避免 distroless 内 auto 模式重建 dev CA。
             - name: CONTENTMCP__SERVER__TLS__ENABLED
               value: "false"
-            - name: CONTENTMCP__SERVER__TLS__CERT_DIR
-              value: "/app/certs"
             - name: CONTENTMCP__SERVER__TLS__CERT_FILE
               value: "/app/certs/server.crt"
             - name: CONTENTMCP__SERVER__TLS__KEY_FILE
               value: "/app/certs/server.key"
             # 外部 Bearer 宿主的工具白名单（空 = 全部 12 个工具；服务模式不受限）。
             # 需要最小权限时改成逗号分隔的工具名，例如 "list_boards,get_board"。
-            - name: CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS
-              value: ""
-            - name: CONTENTMCP__LOG__OUTPUT
-              value: "both"
-            - name: CONTENTMCP__LOG__FILE
-              value: "/app/logs/app-content-mcp.log"
           ports:
             - containerPort: 8019
           volumeMounts:

@@ -14,7 +14,7 @@ import (
 	"app-sandbox/internal/runtime"
 )
 
-// Pip-guard telemetry (docs/smart-sandbox.md §6).
+// Pip-guard telemetry (app-go/app-sandbox/README.md).
 //
 // The hardened runtime image has no installer: pip/pip3 are shims that append
 // their argv to BlockedInstallLogPath and exit 1. app-sandbox observes every

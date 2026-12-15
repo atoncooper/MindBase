@@ -32,7 +32,7 @@ import type { ResearchFolderKind, ResearchWorkspaceService } from "./research-wo
 
 const log = createLogger("MANUSCRIPT-DOCX");
 
-/** Upload cap for an existing manuscript (contract: docs/manuscript-docx.md §2.1). */
+/** Upload cap for an existing manuscript (contract: app-ts/src/services/research/manuscript-docx.ts). */
 export const MAX_DOCX_BYTES = 20 * 1024 * 1024;
 
 /** Sections are clamped to the same ceiling the section-save endpoint enforces. */
@@ -75,7 +75,7 @@ export interface ManuscriptDocxSaveResult {
 
 /**
  * Ordered project folders of the academic workspace (contract:
- * docs/project-files.md §1). The labels are product strings (Chinese) and the
+ * app-ts/src/services/research/manuscript-docx.ts). The labels are product strings (Chinese) and the
  * order is the list order the UI relies on.
  */
 const PROJECT_FILE_FOLDERS: ReadonlyArray<{ kind: ResearchFolderKind; label: string }> = [
@@ -91,7 +91,7 @@ const PROJECT_FILE_FOLDERS: ReadonlyArray<{ kind: ResearchFolderKind; label: str
 /** Fixed read-path message when the cloud drive cannot answer for a project with a workspace. */
 const CLOUD_UNAVAILABLE_READ = "云盘服务暂不可用，无法读取项目文件";
 
-/** Where one aggregated project file entry came from (contract: docs/project-files.md §1). */
+/** Where one aggregated project file entry came from (contract: app-ts/src/services/research/manuscript-docx.ts). */
 export type ProjectFileOrigin = "workspace" | "document-source" | "document-export";
 
 /** One row of the aggregated project file list. */
@@ -210,7 +210,7 @@ function parseDocumentKind(value: string | undefined): AcademicDocumentKind {
 /**
  * Word (.docx) import / export for the academic manuscript workspace.
  *
- * Layer: service orchestration (contract: docs/manuscript-docx.md). It owns the
+ * Layer: service orchestration (contract: app-ts/src/services/research/manuscript-docx.ts). It owns the
  * cloud-drive mapping (05_论文 via ResearchWorkspaceService), the template
  * round-trip (an imported document keeps its own .docx package as the export
  * template) and the document/source/lastExport bookkeeping; OOXML authoring stays
@@ -489,7 +489,7 @@ export class ManuscriptDocxService {
   }
 
   /**
-   * Aggregated project file list (contract: docs/project-files.md §1): the seven
+   * Aggregated project file list (contract: app-ts/src/services/research/manuscript-docx.ts): the seven
    * cloud-drive folders of the project workspace plus the manuscript documents'
    * source/lastExport uploads.
    *

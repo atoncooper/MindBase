@@ -1,0 +1,59 @@
+# app-content-mcp（内容域 MCP server）部署
+
+> 清单：[`deploy/k8s/30-apps/app-content-mcp.yaml`](../../../deploy/k8s/30-apps/app-content-mcp.yaml)。实现：[app-go/app-content-mcp/README.md](../../../app-go/app-content-mcp/README.md)。
+
+## 1. 作用与依赖
+
+单一 MCP server（Go + mcp-go）：board 6 + note 4 + quiz 2 共 12 工具，单端口 8019；app-ts 经 APISIX（/mcp）或服务模式调用，经 APISIX 内部 HTTP 上游访问 app-content/app-user 等。依赖 APISIX Service（上游 `http://apisix:9080`）与 `APISIX_CONSUMER_KEY`。
+
+## 2. 清单与资源
+
+- Service `app-content-mcp`：ClusterIP，8019；Deployment `app-content-mcp`：1 副本；镜像 `atoncooper/mind-base-app-content-mcp:latest`（`Always`）。
+- Pod securityContext：`runAsNonRoot`、`65532:65532`、`fsGroup: 65532`；容器 drop ALL、`allowPrivilegeEscalation: false`。
+- initContainer `wait-deps`（busybox）：等 `apisix:9080`。
+- envFrom 仅 `mindbase-defaults`；显式 Secret/env：
+  - `APISIX_CONSUMER_KEY`（Secret）；
+  - `CONTENTMCP__UPSTREAM__BASE_URL=http://apisix:9080`；`CONTENTMCP__UPSTREAM__API_KEY=$(APISIX_CONSUMER_KEY)`；`CONTENTMCP__UPSTREAM__UID`（Secret `CONTENT_MCP_UID`，optional，默认 0）；
+  - `CONTENTMCP__SERVER__AUTH_TOKEN`（Secret `CONTENT_MCP_AUTH_TOKEN`，optional）；`CONTENTMCP__SERVER__SERVICE_API_KEY=$(APISIX_CONSUMER_KEY)`；
+  - `CONTENTMCP__SERVER__TLS__ENABLED=false`、`CONTENTMCP__SERVER__TLS__CERT_FILE=/app/certs/server.crt`、`KEY_FILE=/app/certs/server.key`；
+  - 日志默认 `both`、`logs/app-content-mcp.log`（代码默认；K8s 未再显式注入）；
+  - 可选外部 Bearer 工具白名单 `CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS`（默认空 = 全部 12 工具）。
+- 挂载：`logs` emptyDir→`/app/logs`；`tls` Secret `app-content-mcp-certs`（optional）→`/app/certs`（只读）。
+- 探针：startup/readiness/liveness `GET /health`（8019；5s×12 / 10s / 30s）。
+- 资源：requests 50m/128Mi，limits 500m/256Mi。
+
+## 3. 部署步骤
+
+```bash
+# 前置：mindbase-env（APISIX_CONSUMER_KEY；可选 CONTENT_MCP_AUTH_TOKEN/CONTENT_MCP_UID）；APISIX Ready
+kubectl apply -k deploy/k8s
+kubectl -n mind-base rollout status deploy/app-content-mcp --timeout=180s
+```
+
+## 4. 验证
+
+```bash
+kubectl -n mind-base get deploy,pod -l app=app-content-mcp -o wide
+kubectl -n mind-base logs deploy/app-content-mcp --tail=100
+kubectl -n mind-base port-forward svc/app-content-mcp 8019:8019 &
+curl -fsS http://127.0.0.1:8019/health
+# 通过 app-ts 的工具调用验证 board/note/quiz 工具与 12 工具面
+```
+
+期望：Pod Ready；`/health` 200；日志无 APISIX/上游连接错误、无 401（key 不一致）；app-ts 的 `list_boards/get_board` 等工具可用。
+
+## 5. 开启 TLS（跨主机/外部 MCP 客户端）
+
+1. 准备 `secrets/certs/app-content-mcp/` 证书并创建 Secret `app-content-mcp-certs`（见 [../02-secrets-and-configmaps.md](../02-secrets-and-configmaps.md)）；
+2. 将 `app-content-mcp.yaml` 的 `CONTENTMCP__SERVER__TLS__ENABLED` 改为 `"true"`，并同步 APISIX/调用方使用 HTTPS；
+3. apply 并滚动重启，验证 `curl -kfsS https://127.0.0.1:8019/health`；
+4. 跨主机暴露时注意 NetworkPolicy/入口限制；默认 TLS 关闭仅适合集群内 HTTP。
+
+## 6. 扩缩容、升级与排障
+
+- **扩缩容**：无状态，可水平扩；每个副本经 APISIX 调上游，注意上游 APISIX 与后端连接；无 PDB。
+- **升级/回滚**：固定镜像 tag；工具契约/参数冻结（12 工具），改工具需同步 app-ts wrapper；升级前确认 APISIX 路由模板。
+- **Init 卡住**：APISIX 未 Ready/Service 不可解析；先确保 `svc/apisix` 存在。
+- **401/403**：`APISIX_CONSUMER_KEY` 与 APISIX 消费者、app-content-mcp 的 `UPSTREAM__API_KEY`/`SERVICE_API_KEY` 一致；外部 Bearer 模式检查 `CONTENT_MCP_AUTH_TOKEN` 与 `AUTH_TOKEN` 一致；服务模式请求头 `X-Api-Key`。
+- **工具调用 502/超时**：上游 app-content/app-user 不可达、APISIX 路由/HTTPS 证书问题；看 APISIX 与 app-content 日志；`UPSTREAM__BASE_URL` 必须为 HTTP `http://apisix:9080`（K8s）。
+- **日志权限**：Pod 用 65532/fsGroup；日志卷为 emptyDir，确保 `/app/logs` 可写（清单已设）；保留 `CONTENTMCP__LOG__OUTPUT` 默认 both。

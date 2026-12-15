@@ -147,7 +147,7 @@ function isMultipartTooLarge(err: unknown): boolean {
  * JSON bodies passed to AcademicService, domain errors mapped to
  * { status, detail }. Ownership/validation live in the service.
  *
- * Word (.docx) endpoints (contract: docs/manuscript-docx.md §2): import an
+ * Word (.docx) endpoints (contract: app-ts/src/services/research/manuscript-docx.ts): import an
  * existing manuscript, download the document as .docx and save it back to the
  * project cloud drive. They are registered only when the composition root
  * injected ManuscriptDocxService (cloud drive assembled), so an academic-only
@@ -624,8 +624,8 @@ export function registerAcademicRoutes(
     );
   });
 
-  // ---- Word import / export (docs/manuscript-docx.md §2.1-§2.3) + project
-  // ---- file list (docs/project-files.md §1) --------------------------------
+  // ---- Word import / export (app-ts/src/services/research/manuscript-docx.ts) + project
+  // ---- file list (app-ts/src/services/research/manuscript-docx.ts) --------------------------------
   // Registered only when the composition root assembled the cloud-drive-backed
   // manuscript service; an academic-only boot keeps the previous surface.
   if (deps.manuscriptDocx) {
@@ -751,7 +751,7 @@ export function registerAcademicRoutes(
       }
     });
 
-    // 2.4 Aggregated project file list (contract: docs/project-files.md §1):
+    // 2.4 Aggregated project file list (contract: app-ts/src/services/research/manuscript-docx.ts):
     // the seven workspace folders plus the manuscript document source/lastExport
     // entries. Registered with the Word surface because it is the same
     // cloud-drive-backed service; an academic-only boot keeps the old surface.

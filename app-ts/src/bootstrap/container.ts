@@ -537,7 +537,7 @@ export async function bootstrap() {
     );
   }
 
-  // Local temp files for agent-side parsing (docs/temp-files.md): documents are
+  // Local temp files for agent-side parsing (app-ts/README.md): documents are
   // downloaded into a per-(uid, turn) directory, parsed from disk, and deleted by
   // ChatService when the whole turn ends. Tools can create files but never delete
   // them; a startup sweep cleans crash residue.
@@ -893,7 +893,7 @@ export async function bootstrap() {
       if (mongoArtifacts) figuresStore = mongoArtifacts;
       else log.warn("[BOOT] research artifacts: memory fallback (mongodb unreachable)");
     }
-    // Word import/export (docs/manuscript-docx.md): renders .docx and round-trips
+    // Word import/export (app-ts/src/services/research/manuscript-docx.ts): renders .docx and round-trips
     // it through the project cloud drive (05_论文). Built here because it needs
     // both the cloud M2M client and the workspace folder mapping; the agent tool
     // and the /academic/* Word routes share this one instance.

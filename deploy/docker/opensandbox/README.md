@@ -21,11 +21,9 @@ curl -fsS -H "OPEN-SANDBOX-API-KEY: $OPENSANDBOX_API_KEY" \
 ## 接入 MindBase（root compose）
 
 ```bash
-# .env
+# .env（只保留密钥；其余走 default.yaml）
 OPENSANDBOX_API_KEY=<与 standalone/上文相同的值>
-SANDBOX_ENABLED=true
-SANDBOX_BASE_URL=http://apisix:9080/internal/sandbox
-SANDBOX_API_KEY=$APISIX_CONSUMER_KEY
+APISIX_CONSUMER_KEY=<共享内部 key>
 SANDBOX_ADMIN_TOKEN=<admin panel token>
 
 docker compose up -d app-sandbox sandbox-tls opensandbox-server
@@ -33,11 +31,11 @@ docker compose up -d app-sandbox sandbox-tls opensandbox-server
 
 root compose 的 `opensandbox-server` 与 `app-sandbox` 同属 `sandbox` profile：
 - server 只在 127.0.0.1:8080 暴露调试口，app-sandbox 走 `http://opensandbox-server:8080/v1`；
-- app-sandbox 默认 `SANDBOX_RUNTIME_TYPE=opensandbox`；仅本地演示可显式设为 `fake`；
+- app-sandbox 的 `default.yaml` 默认 `runtime.type=opensandbox`；仅本地演示可临时覆盖为 `fake`；
 - app-sandbox 设置 `extra_hosts: host.docker.internal:host-gateway`，用于访问
   server 发布在宿主上的 sandbox execd 端口；
-- sandbox 镜像默认 `python:3.12`，可用 `OPEN_SANDBOX_SANDBOX_IMAGE` 覆盖；
-- app-sandbox 的 artifact store 走 MinIO（`SANDBOX__ARTIFACTS__STORE=minio`），产物可下载；执行/配额/审计正常。
+- sandbox 镜像默认 `mindbase-sandbox-python:3.12-hardened`（`default.yaml` 的 `runtime.image`）；
+- app-sandbox 的 artifact store 默认走 MinIO（`default.yaml` 的 `artifacts.store=minio`），产物可下载；执行/配额/审计正常。
 
 ## 资源限制（客户端开发最小档）
 

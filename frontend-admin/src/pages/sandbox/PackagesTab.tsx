@@ -1,4 +1,4 @@
-// 沙箱「依赖管理」Tab（smart sandbox，docs/smart-sandbox.md §4/§5）。
+// 沙箱「依赖管理」Tab（smart sandbox，app-go/app-sandbox/README.md
 //
 // 页面只消费 app-admin 代理的 /api/sandbox/packages*：active 包层、已安装包、
 // 缺失依赖榜单、解析预览（依赖树/冲突/体积）、一键安装（进度轮询 + 构建日志）、

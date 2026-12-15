@@ -43,9 +43,13 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MYSQL_ROOT_PASSWORD }
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MYSQL_PASSWORD }
             - name: MYSQL_DATABASE
               value: mind_base
           # 生产标准：entrypoint 按 Pod cgroup 内存/CPU 生成 99-auto-sizing.cnf。

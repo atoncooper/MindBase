@@ -76,14 +76,14 @@ chatTurns:
 
 minio:
   # 技能 zip 存储（skills/{uid}/{skill_id}.zip；空 endpoint = skills 关闭）
-  endpoint: http://minio:9000
+  endpoint: https://minio:9000
   # 聊天图片展示 URL 的前缀 base（/minio-proxy/ 由 nginx 代理到 minio:9000 并
   # 回写 Host，签名按内网 endpoint 计算）；空 = 同源相对路径（生产 nginx 即同源）
   publicEndpoint: ""
   accessKey: ${MINIO__ACCESS_KEY:}
   secretKey: ${MINIO__SECRET_KEY:}
   bucket: ${MINIO__BUCKET:drive-videos}
-  secure: false
+  secure: true
 
 skills:
   enabled: true
@@ -95,7 +95,7 @@ aiGateway:
   # OpenAI 兼容面（LLM / embedding）；nativeBaseURL 由 baseUrl 派生（去尾 /v1 加 /api/v1）
   # 内部全链路 HTTPS：higress 8443 TLS（阶段二 TLS 前置/自身 TLS）。保留环境变量
   # 占位逻辑：AI_GATEWAY__BASE_URL 覆盖（loader 亦按同名 env 覆盖该叶子）
-  baseUrl: ${AI_GATEWAY__BASE_URL:https://higress:8443/v1}
+  baseUrl: ${AI_GATEWAY__BASE_URL:http://higress:8080/v1}
   apiKey: ${AI_GATEWAY__API_KEY}
 
 llm:
@@ -475,10 +475,10 @@ officeRender:
   # 渲染后端：
   #  - http：远程转换服务（默认部署用 Gotenberg 侧车，compose 已注入 env）；PDF->PNG 由 npm PDFium 完成，无系统依赖；
   #  - soffice：本机/自定义镜像内有 LibreOffice 时使用。
-  backend: soffice
+  backend: http
   http:
     # Gotenberg 地址，例如 http://gotenberg:3000（docker compose --profile office up -d gotenberg）
-    url: ""
+    url: http://gotenberg:3000
     endpoint: /forms/libreoffice/convert
     timeoutMs: 120000
   # Office 版面渲染（PDF → 逐页 PNG），供「视觉方案」复核生成/上传的 docx/xlsx/pptx。

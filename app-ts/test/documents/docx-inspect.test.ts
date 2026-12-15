@@ -587,7 +587,7 @@ describe("docx_inspect tool", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Temp-file integration (docs/temp-files.md): download → local file → parse,
+// Temp-file integration (app-ts/README.md): download → local file → parse,
 // deleted only when the whole turn is disposed by the program.
 // ---------------------------------------------------------------------------
 

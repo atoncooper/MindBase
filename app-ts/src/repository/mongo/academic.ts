@@ -854,7 +854,7 @@ export class MongoAcademicStore
     for (const doc of known) byKey.set(doc.dedupeKey, toLiterature(doc));
     // Legacy rows (pre-dedupeKey) are not matched by the $in probe above; probe the
     // indexed DOI so re-importing them still reports duplicate. Rows with neither a
-    // dedupeKey nor a DOI require the one-off backfill documented in docs/academic-agent.md.
+    // dedupeKey nor a DOI require the one-off backfill documented in docs/architecture/architecture.md.
     const legacyDois = [...new Set(inputs.map((input) => normalizeDoi(input.doi)).filter(Boolean))];
     if (legacyDois.length > 0) {
       const legacyDocs = await this.literature
