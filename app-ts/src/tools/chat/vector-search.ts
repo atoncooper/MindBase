@@ -54,10 +54,19 @@ export function createVectorSearchTool(rag: RAGService) {
       const k = args.k ?? searchKFor(ctx.uid, config.search.defaultK);
       let docs: Document[];
       try {
-        docs = await rag.search(args.query, k, {
+        const outcome = await rag.search(args.query, k, {
           ...(uploadUuids.length > 0 ? { uploadUuids } : {}),
           uid: ctx.uid,
         });
+        // The store reported degraded retrieval (not "no matches"): say so instead of
+        // pretending the cloud drive has no relevant documents.
+        if (outcome.degraded) {
+          return {
+            content: "检索暂不可用（向量检索服务异常），请稍后重试。",
+            sources: [],
+          };
+        }
+        docs = outcome.documents;
       } catch (err) {
         return {
           content: `云盘检索失败：${err instanceof Error ? err.message : String(err)}`,

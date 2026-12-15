@@ -11,7 +11,7 @@ import {
   loadAgentEvalConfig,
   normalizeAgentEvalConfig,
   resolveAgentEvalConfigPath,
-} from "./config.js";
+} from "./src/config.js";
 
 /**
  * 配置加载器单测：定位优先级、路径解析、zod 严格校验、默认值与错误码。
@@ -74,7 +74,8 @@ describe("loadAgentEvalConfig — 包内默认配置", () => {
 
     expect(cfg.agent).toEqual({
       name: "main",
-      model: "",
+      model: "deepseek-v4.1-flash",
+      codingPlanModel: "",
       allowTools: [],
       denyTools: [],
       maxSteps: 20,
@@ -82,12 +83,12 @@ describe("loadAgentEvalConfig — 包内默认配置", () => {
     });
 
     expect(cfg.metrics).toEqual(["taskSuccess", "toolSelection", "steps", "tokens", "judge"]);
-    expect(cfg.thresholds).toEqual({});
-    expect(cfg.judge).toEqual({
-      enabled: false,
-      model: "",
-      baseUrl: DEFAULT_JUDGE_BASE_URL,
-      apiKey: "",
+    expect(cfg.thresholds).toEqual({ taskSuccess: 0.7, toolSelection: 0.8, toolCompletion: 0.9 });
+    expect(cfg.judge).toMatchObject({
+      enabled: true,
+      model: "qwen3.5:4b",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      apiKey: "ollama",
       minScore: 0,
       maxCases: 0,
       rubricPath: null,
@@ -98,11 +99,12 @@ describe("loadAgentEvalConfig — 包内默认配置", () => {
       cacheDir: resolve(cfg.configDir, "dataset/.cache"),
     });
     expect(cfg.live).toEqual({
-      baseUrl: "http://127.0.0.1:8000",
+      baseUrl: "http://127.0.0.1:18000",
       path: "/chat/ask/stream",
       uid: "990001",
       sessionIdPrefix: "agent-eval",
       timeoutMs: 600000,
+      tls: { caFile: null, insecure: false },
       headers: {},
     });
     expect(cfg.report.formats).toEqual(["json", "markdown"]);
@@ -148,6 +150,7 @@ describe("loadAgentEvalConfig — 定位优先级与路径解析", () => {
         dataset: { path: "../data/tasks.jsonl", replayDir: "./replay" },
         judge: { enabled: true, model: "gpt-4o-mini", apiKey: "sk-test", rubricPath: "./rubric.md" },
         run: { cacheDir: "../cache" },
+        live: { tls: { caFile: "./certs/ca.pem" } },
         report: { dir: "../out" },
       }),
       "utf8",
@@ -159,6 +162,7 @@ describe("loadAgentEvalConfig — 定位优先级与路径解析", () => {
     expect(cfg.dataset.replayDir).toBe(resolve(configDir, "replay"));
     expect(cfg.judge.rubricPath).toBe(resolve(configDir, "rubric.md"));
     expect(cfg.run.cacheDir).toBe(resolve(root, "cache"));
+    expect(cfg.live.tls.caFile).toBe(resolve(configDir, "certs", "ca.pem"));
     expect(cfg.report.dir).toBe(resolve(root, "out"));
   });
 
@@ -308,6 +312,59 @@ describe("schema — 枚举与一致性约束", () => {
     }
   });
 
+  it("live.tls：caFile 按配置目录解析、insecure 透传、空 caFile = 系统 CA", () => {
+    const root = tempDir();
+    const configDir = join(root, "nested");
+    mkdirSync(configDir, { recursive: true });
+    const configPath = join(configDir, "agent-eval.config.yaml");
+    writeFileSync(
+      configPath,
+      stringifyYaml(
+        baseConfig({
+          live: { baseUrl: "https://127.0.0.1:8443", tls: { caFile: "../certs/ca.pem", insecure: true } },
+        }),
+      ),
+      "utf8",
+    );
+    const cfg = loadAgentEvalConfig({ path: configPath });
+    expect(cfg.live.tls).toEqual({ caFile: resolve(root, "certs", "ca.pem"), insecure: true });
+
+    const abs = join(root, "abs-ca.pem");
+    const absCfg = loadAgentEvalConfig({
+      path: writeConfig(baseConfig({ live: { tls: { caFile: abs } } })),
+      env: {},
+    });
+    expect(absCfg.live.tls.caFile).toBe(abs);
+
+    const defaultCfg = loadAgentEvalConfig({
+      path: writeConfig(baseConfig({ live: { tls: { caFile: "  " } } })),
+      env: {},
+    });
+    expect(defaultCfg.live.tls).toEqual({ caFile: null, insecure: false });
+  });
+
+  it("live.tls 类型错误/未知字段 → config_invalid", () => {
+    for (const tls of [{ insecure: "yes" }, { caFile: 123 }, { cert: "x" }]) {
+      expectConfigError(
+        () => loadAgentEvalConfig({ path: writeConfig(baseConfig({ live: { tls } })) }),
+        "config_invalid",
+      );
+    }
+  });
+
+  it("agent.model 与 codingPlanModel 互斥", () => {
+    expectConfigError(
+      () =>
+        loadAgentEvalConfig({
+          path: writeConfig(
+            baseConfig({ agent: { model: "z-ai/glm-5.3-flash", codingPlanModel: "glm-5.3" } }),
+          ),
+          env: {},
+        }),
+      "config_invalid",
+    );
+  });
+
   it("阈值 key 只支持 taskSuccess/toolSelection，值在 [0,1]", () => {
     expectConfigError(
       () => loadAgentEvalConfig({ path: writeConfig(baseConfig({ thresholds: { recall: 0.8 } })) }),
@@ -399,6 +456,7 @@ describe("schema — 默认值与归一化", () => {
     expect(cfg.agent).toEqual({
       name: "main",
       model: "",
+      codingPlanModel: "",
       allowTools: [],
       denyTools: [],
       maxSteps: 20,
@@ -422,6 +480,7 @@ describe("schema — 默认值与归一化", () => {
       uid: "990001",
       sessionIdPrefix: "agent-eval",
       timeoutMs: 600000,
+      tls: { caFile: null, insecure: false },
       headers: {},
     });
     expect(cfg.report).toEqual({ formats: ["json", "markdown"], dir: resolve(dirname(cfg.sourcePath), "reports") });

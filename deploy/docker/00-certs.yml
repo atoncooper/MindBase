@@ -6,6 +6,7 @@
 # ⚠️ 自签 CA 无论 Subject 多完整，浏览器都会提示不受信任——
 #    信任 secrets/certs/openresty/dev-ca.crt 后警告消失（详见 README）。
 # 重签：MB_CERT_FORCE=1 强制全部重签；换 MB_CERT_HOST 后相关叶子会自动重签。
+# ⚠️ 改了 scripts/gen-certs.sh 后先重建镜像：docker compose -f 00-certs.yml build cert-gen
 # ================================================================
 name: mb-certs
 
@@ -23,7 +24,7 @@ services:
       MB_CERT_APPCONTENT_DIR: /out/app-content
       MB_CERT_MCP_DIR: /out/mcp
       MB_CERT_PAY_DIR: /out/pay
-      # APISIX 9443/9180 leaf + etcd mTLS leaf + shared CA bundle
+      # APISIX 9443 leaf + postgres TLS leaf + shared CA bundle
       MB_CERT_BUNDLE_DIR: /out/bundle
       MB_CERT_SERVICES_DIR: /out/bundle
       # 主访问地址：写成你的域名或公网 IP（进 CN+SAN）；.env 里配置
@@ -38,5 +39,5 @@ services:
       - ../../secrets/certs/app-content:/out/app-content   # app-content board 域证书
       - ../../secrets/certs/app-content-mcp:/out/mcp
       - ../../app-pay/certs:/out/pay                        # 例外：app-pay 自持证书
-      - ../../secrets/certs:/out/bundle                     # apisix/etcd 等服务叶子 + ca-bundle.crt
+      - ../../secrets/certs:/out/bundle                     # apisix/postgres 等服务叶子 + ca-bundle.crt
     restart: "no"

@@ -137,9 +137,9 @@ internal:
   api_key: ""
 
 app_ts:
-  # app-ts AI core (chunking / embedding / Milvus cloud_drive writes /
-  # semantic retrieval). app-cloud only triggers ingest/delete and forwards
-  # search; it never chunks, embeds or talks to Milvus itself.
+  # app-ts AI core (chunking / embedding / PostgreSQL-pgvector cloud_drive
+  # writes / semantic retrieval). app-cloud only triggers ingest/delete and
+  # forwards search; it never chunks, embeds or talks to the vector DB itself.
   # Internal origin on the compose network; outbound TLS trusts the shared CA
   # via SSL_CERT_FILE (no insecure skip-verify anywhere).
   # env: APPCLOUD__APP_TS__{BASE_URL,API_KEY,TIMEOUT_MS,INGEST_TIMEOUT_MS}

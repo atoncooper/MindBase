@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { evaluateTask, evaluateRule, toolSelectionScore } from "./evaluate.js";
-import type { AgentRunSummary } from "./replay.js";
+import { evaluateTask, evaluateRule, toolSelectionScore } from "./src/evaluate.js";
+import type { AgentRunSummary } from "./src/replay.js";
 
 /** 规则/工具断言求值单测（纯函数、离线）。 */
 

@@ -23,7 +23,7 @@
 | Docker + Compose | Docker Engine/Desktop，**Compose v2**（`docker compose version`） | 基础设施与全栈启动 |
 | openssl | 任意近期版本 | 生成主密钥文件（本地跑 app-pay 时也用它生成 HTTPS 证书） |
 
-> 你不需要在本机装 MySQL / Mongo / Redis / Milvus / MinIO / APISIX：它们都跑在容器里。
+> 你不需要在本机装 MySQL / Mongo / Redis / PostgreSQL(pgvector) / MinIO / APISIX：它们都跑在容器里。
 > Windows 建议 Docker Desktop + WSL2 后端；下文命令以 bash 为例，PowerShell 差异见 §2.2 与 §3.3。
 
 ---
@@ -62,6 +62,7 @@ openssl rand -base64 32 | Out-File -Encoding ascii secrets/api_key_encryption_ke
 | `secrets/api_key_encryption_key` | app-user（auth 域）/ app-cloud 共用的用户凭证加密主密钥（一行 base64）。**不是**环境变量文件内容，而是独立密钥文件；compose 把它挂到 `/run/secrets/`。文件缺失时容器会反复重启（Docker 会把缺失的绑定源建成目录），日志报读取失败。**部署后不可更换**，否则已加密数据无法解密。 |
 | `APISIX_CONSUMER_KEY` | 服务间 key-auth 共享密钥。compose 强制要求（未设置直接报错 `err_APISIX_CONSUMER_KEY_not_set_in_.env`）。**唯一来源是 `.env`**：APISIX 容器启动时由 `apisix/render-config.sh` 把它渲染进 `apisix.yaml`（模板 `apisix/apisix.yaml.template` 只含占位符，standalone 模式不读 env 由渲染补齐）。轮换 = 改 `.env` 后重启 apisix。 |
 | `AI_GATEWAY__API_KEY` | **唯一模型凭证**（LLM / embedding / rerank / OCR 全走 AI 网关，不需要也不允许再配各模型 provider key）。用 `--profile ai` 的 Higress 时填 Higress consumer `mindbase-backend` 的 key（在网关控制台 `http://127.0.0.1:18081` 配置，详见 configuration.md）；不用 Higress 时可直接填供应商 key，并把 `AI_GATEWAY__BASE_URL` 指向供应商的 OpenAI 兼容口。**留空时 app-ts 的 AI 调用会在调用时报错**（OCR/聊天/云盘文档向量化均依赖网关）。 |
+| `POSTGRES__PASSWORD` | app-ts 向量库 **PostgreSQL 17 + pgvector** 的 `mindbase` 用户密码；compose 用 `${POSTGRES__PASSWORD:?…}` 强制校验，缺失时 `docker compose` 直接报错。生成：`openssl rand -hex 24`。**首次 initdb 时写入库内**，之后改 `.env` 不会改库内口令（需 `ALTER USER mindbase PASSWORD`）。 |
 
 ### 2.4 按需开启的可选项
 
@@ -131,9 +132,9 @@ npm run dev                # tsx watch，监听 127.0.0.1:8000
 
 PowerShell 里把 `export KEY='value'` 换成 `$env:KEY='value'`（逐条执行），或直接写进 `app-ts/.env`。
 
-- `MILVUS__ADDRESS` 默认就是 `127.0.0.1:19530`（`app-ts/config/default.yaml`），正好命中容器映射，通常不用设。
+- 向量库默认连容器 `postgres`（`app-ts/config/default.yaml` 的 `postgres.host=postgres`，端口 5432，库 `mind_base_ts`）。本地直跑 app-ts 时需覆盖 `POSTGRES__HOST=127.0.0.1`、设置 `POSTGRES__PASSWORD`，并把 `POSTGRES__TLS__ROOT_CERT` 指到仓库内 `secrets/certs/postgres/dev-ca.crt`（容器内默认 `/app/certs/dev-ca.crt`），`POSTGRES__TLS__SERVER_NAME` 保持 `postgres`（与证书 SAN 对齐）。
 - 内容域 MCP server（`app-content-mcp`）的默认地址是 `127.0.0.1:8019/mcp`，容器已映射，无需改。本地 app-ts 若要用 note/quiz/board 工具，对应 `CONTENT_MCP__URL=http://127.0.0.1:8019/mcp`（默认值已如此）。
-- 缺少 `MONGO__URI` / `REDIS__URL` / `MINIO__ENDPOINT` 时对应能力**显式降级**（会话落内存、不订阅事件、skills 关闭），启动不会崩；需要持久化就按上面导出。
+- 缺少 `MONGO__URI` / `REDIS__URL` / `MINIO__ENDPOINT` / `POSTGRES__PASSWORD` 时对应能力**显式降级**（会话落内存、不订阅事件、skills 关闭、向量检索返回空且 `vector.available=false`），启动不会崩；需要持久化/检索就按上面导出。
 - 个人非敏感覆盖可写 `app-ts/config/local.yaml`（gitignored），优先级高于 `default.yaml`。
 
 ### 3.4 本地跑 frontendv2
@@ -187,7 +188,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-首次会构建 frontend / app-ts / 各 Go 服务 / app-content-mcp / certgen / minio 等镜像，需要几分钟；`cert-gen` 会一次性生成 openresty / app-content / app-content-mcp / app-pay 的开发证书，无需手工准备 TLS。
+首次会构建 frontend / app-ts / 各 Go 服务 / app-content-mcp / certgen / minio 等镜像，需要几分钟；`cert-gen` 会一次性生成 openresty / app-content / app-content-mcp / postgres / app-pay 的开发证书，无需手工准备 TLS。
 
 ### 4.1 profile 的真实语义
 
@@ -195,9 +196,9 @@ docker compose ps
 
 | 命令 | 实际启动 |
 |------|----------|
-| `docker compose up -d` | **24 个服务 = 全栈**：frontend / openresty / apisix / etcd / mysql / mongo / redis / milvus / minio / app-ts / app-user / app-cloud / app-content / app-admin(+api) / app-content-mcp / app-pay(+独立 MySQL) / **app-sandbox + sandbox-tls + opensandbox-server（沙箱默认启动）** |
-| `docker compose --profile full up -d` | **30 个服务**：全栈（含沙箱）+ higress + app-pay-test(+MySQL) + redis-commander / mongo-express（管理台默认已含支付运营） |
-| `docker compose --profile ai up -d` | 只有 5 个：higress + mysql/mongo/redis + cert-gen |
+| `docker compose up -d` | **23 个服务 = 全栈**：frontend / frontend-tls / openresty / apisix / mysql / mongo / redis / postgres(pgvector) / minio / app-ts / app-user / app-cloud / app-content / app-admin(+api) / app-content-mcp / app-pay(+独立 MySQL) / **app-sandbox + sandbox-tls + opensandbox-server（沙箱默认启动）** / cert-gen + cert-truststore |
+| `docker compose --profile full up -d` | **29 个服务**：全栈（含沙箱）+ higress(+higress-tls) + app-pay-test(+MySQL) + redis-commander / mongo-express（管理台默认已含支付运营） |
+| `docker compose --profile ai up -d` | 只有 6 个：higress + higress-tls + mysql/mongo/redis + cert-gen |
 | `docker compose --profile sandbox up -d` | 只有 8 个：app-sandbox + sandbox-tls + opensandbox-server + mysql/mongo/redis/minio + cert-gen（**默认 `up -d` 已包含，无需再单独执行**） |
 
 **结论**：单独传 `--profile X` 会**排除默认全栈**。要在已运行的全栈上追加可选组件，分两步：
@@ -230,7 +231,7 @@ docker compose up -d app-sandbox sandbox-tls opensandbox-server  # 仅单独补�
 ### 5.1 各服务健康检查
 
 ```bash
-curl -s http://127.0.0.1:8000/health     # app-ts：{"status":"ok","milvus":{...}}
+curl -s http://127.0.0.1:8000/health     # app-ts：{"status":"ok","vector":{"store":"pgvector","available":true,"table":"cloud_drive_chunks","totalChunks":N,"totalDocuments":M}}
 for p in 8006 8007 8004 8015 8016; do
   printf '%s ' "$p"; curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$p/health"
 done
@@ -238,13 +239,13 @@ curl -sk https://127.0.0.1:8002/health   # app-pay：HTTPS-only，-k 跳过自�
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost/   # OpenResty → 前端页面
 ```
 
-注意：app-ts 的 `/health` **只要进程活着就返回 200**，向量库是否就绪看响应里的 `milvus.available`；`/health` 不是 APISIX 路由，别用 `http://localhost/health` 验后端，直接打回环端口。
+注意：app-ts 的 `/health` **只要进程活着就返回 200**，向量库是否就绪看响应里的 `vector.available`（PostgreSQL/pgvector）；`/health` 不是 APISIX 路由，别用 `http://localhost/health` 验后端，直接打回环端口。
 
 ### 5.2 最小端到端
 
 打开 http://localhost（或本地 dev 的 http://localhost:3000）→ 邮箱密码/验证码或 Google 登录（app-user auth 路由 + MySQL + Redis 正常即可）→ 进「云盘」上传一个文档并等待解析/向量化 → 在聊天里就该文档提问，应看到流式回答与来源。
 
-前提：AI 网关 / 供应商 key 可用（否则聊天报错）、Milvus 就绪（`milvus.available=true`）、app-user auth 与 MySQL/Redis 正常。
+前提：AI 网关 / 供应商 key 可用（否则聊天报错）、PostgreSQL/pgvector 就绪（`vector.available=true`）、app-user auth 与 MySQL/Redis 正常。
 
 ---
 
@@ -252,7 +253,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost/   # OpenResty → 前
 
 | 范围 | 命令 |
 |------|------|
-| app-ts | `cd app-ts && npm ci && npm run typecheck`（= `npx tsc --noEmit`）；`npm test`（= `npx vitest run`，离线、不依赖 Mongo/Milvus 实例） |
+| app-ts | `cd app-ts && npm ci && npm run typecheck`（= `npx tsc --noEmit`）；`npm test`（= `npx vitest run`，离线、不依赖 Mongo/PostgreSQL 实例；PG 一律注入 fake Pool） |
 | frontendv2 | `cd frontendv2 && npm ci && npx tsc --noEmit && npm run lint`；`npm run build`（生产构建） |
 | frontend-admin | `cd frontend-admin && pnpm install --frozen-lockfile && pnpm build`（= `tsc --noEmit && vite build`） |
 | Go 单服务 | `cd app-go/app-content && go vet ./... && go test -count=1 ./...`（CI 同款顺序还包含 `gofmt -l .` 与 `go build ./cmd/app-content`） |
@@ -276,7 +277,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost/   # OpenResty → 前
 
 **改了 `.env` 不生效。** 各服务只在启动时读取：容器要 `docker compose up -d <服务>` 重建；本地 app-ts 默认读 `app-ts/.env`，改完重启 `npm run dev` 即可（见 §3.3）。
 
-**Mongo / Milvus 没起。** app-ts 仍能启动但降级：启动日志出现 `memory fallback`（会话落内存、重启即丢），向量检索返回空、`/health` 里 `milvus.available=false`。补 `docker compose up -d mongo milvus` 后重启 app-ts。
+**Mongo / PostgreSQL(pgvector) 没起。** app-ts 仍能启动但降级：启动日志出现 `memory fallback`（会话落内存、重启即丢），向量检索返回空、`/health` 里 `vector.available=false`。补 `docker compose up -d mongo postgres` 后重启 app-ts。
 
 **MinIO 相关功能不可用。** `MINIO__ENDPOINT` 为空时 skills 关闭；云盘 / 壁纸 / 技能都需要 MinIO，且 app-cloud **缺 MinIO 凭证会直接拒启**。容器默认不映射 9000 到宿主，本地进程需要它时按 §3.2 加映射。
 

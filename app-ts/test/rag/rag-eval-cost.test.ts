@@ -3,14 +3,14 @@ import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EmbeddingsClient } from "../../src/llm/embeddings.js";
-import { CachingEmbeddings } from "../rag-eval/embedding-cache.js";
-import { currentChunkParams, hashContent, shouldSkipIngest, stableUploadUuid } from "../rag-eval/ingest.js";
-import type { IngestManifest } from "../rag-eval/types.js";
+import { CachingEmbeddings } from "../rag-eval/src/embedding-cache.js";
+import { currentChunkParams, hashContent, shouldSkipIngest, stableUploadUuid } from "../rag-eval/src/ingest.js";
+import type { IngestManifest } from "../rag-eval/src/types.js";
 
 /**
  * 评测成本控制契约（离线）：
  *  - embedding 磁盘缓存：同模型同文本只真实调用一次；跨实例复用；模型隔离；
- *  - 增量入库指纹：语料/模型/切块参数/维度都没变才跳过（零 embedding、零 Milvus）。
+ *  - 增量入库指纹：语料/模型/切块参数/维度都没变才跳过（零 embedding、零向量写入）。
  */
 
 const tempDirs: string[] = [];

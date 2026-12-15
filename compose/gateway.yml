@@ -78,36 +78,36 @@ services:
     depends_on:
       cert-gen:
         condition: service_completed_successfully
-      etcd:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:19180:9180"
+    # standalone yaml 模式：不发布任何管理端口（无 etcd / Admin API / Dashboard），
+    # 入口只有 OpenResty。路由真值 = 启动时渲染的 conf/apisix.yaml（模板 + .env 密钥）。
     volumes:
       - ../apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
       - ../apisix/apisix.yaml.template:/usr/local/apisix/conf/apisix.yaml.template:ro
       - ../apisix/render-config.sh:/usr/local/apisix/conf/render-config.sh:ro
       - ../secrets/certs/app-content:/usr/local/apisix/conf/certs/board:ro
       - ../secrets/certs/apisix:/usr/local/apisix/conf/certs/apisix:ro
-      - ../secrets/certs/etcd:/usr/local/apisix/conf/certs/etcd:ro
     environment:
       - HTTP_PROXY=
       - HTTPS_PROXY=
       - http_proxy=
       - https_proxy=
-      - NO_PROXY=etcd,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,localhost,127.0.0.1
-      - no_proxy=etcd,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,localhost,127.0.0.1
+      - NO_PROXY=app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,localhost,127.0.0.1
+      - no_proxy=app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,localhost,127.0.0.1
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
-      # Per-service M2M consumers rendered into the seed. Empty -> render-config
-      # falls back to APISIX_CONSUMER_KEY (APISIX rejects duplicate key-auth keys,
-      # so the startup sync logs an error unless these are distinct).
+      # Per-service M2M consumers rendered into the runtime config. Empty ->
+      # render-config falls back to APISIX_CONSUMER_KEY (APISIX rejects duplicate
+      # key-auth keys, so use distinct values in .env).
       - APISIX_MCP_KEY=${APISIX_MCP_KEY:-}
       - APISIX_SANDBOX_KEY=${APISIX_SANDBOX_KEY:-}
       - PAY_READONLY_KEY=${PAY_READONLY_KEY:-}
       - PAY_OPS_KEY=${PAY_OPS_KEY:-}
       - PAY_INTERNAL_KEY=${PAY_INTERNAL_KEY:-}
-      - APISIX_ADMIN_KEY=${APISIX_ADMIN_KEY:?set_APISIX_ADMIN_KEY_in_.env}
+      # stock apisix-docker 入口按此变量区分 standalone：true 时只跑 apisix init，
+      # 不会连接/初始化 etcd（本镜像 entrypoint 也会兜底设为 true）。
+      - APISIX_STAND_ALONE=true
     healthcheck:
-      test: ["CMD-SHELL", "grep -q ':2382 .* 0A ' /proc/net/tcp || exit 1"]
+      # 9080 = 0x2378（/proc/net/tcp 的端口 hex），监听即视为就绪。
+      test: ["CMD-SHELL", "grep -q ':2378 .* 0A ' /proc/net/tcp || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 3

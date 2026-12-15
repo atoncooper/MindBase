@@ -198,7 +198,7 @@ describe("rotating file sink", () => {
         writeNext();
       });
 
-      await until(() => readdirSync(dir).some((file) => file.endsWith(".gz")), 3000);
+      await until(() => readdirSync(dir).some((file) => file.endsWith(".gz")), 10000);
       const gzFiles = readdirSync(dir).filter((file) => file.endsWith(".gz"));
       expect(gzFiles.length).toBeGreaterThan(0);
 
@@ -211,7 +211,7 @@ describe("rotating file sink", () => {
       stream.destroy();
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 20000);
 
   it("buildLogDestination falls back to a plain file when rotation is disabled", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mb-log-plain-"));

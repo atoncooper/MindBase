@@ -30,7 +30,7 @@
 | 8000 / 8001-8016 | app-ts、app-user（8006）、app-content（8004 单端口）、其他 app-go 服务 | 127.0.0.1 | 回环调试口，对外走网关 |
 | 3001 / 8016 | app-admin UI / API | 127.0.0.1 | 管理台仅回环，远程用 SSH 隧道 |
 | 8002 | app-pay | 127.0.0.1 | HTTPS-only |
-| 3306 / 27017 / 6379 / 19530 / 9001 | MySQL/Mongo/Redis/Milvus/MinIO 控制台 | **compose 默认 127.0.0.1**（2026-12 起） | 仅本机调试；对外一律经网关 |
+| 3306 / 27017 / 6379 / 5432 / 9001 | MySQL/Mongo/Redis/PostgreSQL(pgvector)/MinIO 控制台 | **compose 默认 127.0.0.1**（2026-12 起） | 仅本机调试；对外一律经网关 |
 | 18080 / 18443 / 18081 | Higress 网关 / 控制台 | 网关回环；控制台 0.0.0.0 | 控制台生产限来源 IP |
 
 > ⚠️ 默认 compose 把数据库/对象存储端口映射到所有网卡（方便本地调试）。生产只放行 80/443，
@@ -41,7 +41,7 @@
 - Linux x86_64（Ubuntu 22.04+/Debian 12+）、Docker 24+ 与 Compose v2、域名 A 记录指向服务器。
 - 端口：80、443 对外，其余按第 1 节限制。
 - 资源（经验值，全部容器同机）：最低 4C/8G + 100GB SSD；推荐 8C/16G + 200GB SSD。
-  Milvus、MinIO 是磁盘/内存大件；启用沙箱再预留约 2C/4G（第 9 节）。
+  PostgreSQL（pgvector 向量库）、MinIO 是磁盘/内存大件；启用沙箱再预留约 2C/4G（第 9 节）。
 - 时区：以各服务配置为准；备份与定时任务跨时区时注意触发时间口径。
 
 ## 3. 密钥与环境
@@ -65,6 +65,7 @@ chmod 600 secrets/api_key_encryption_key
 | `MYSQL_ROOT_PASSWORD` / `MYSQL_USER` / `MYSQL_PASSWORD` | 生产必填 | 主库 `mind_base`；不填则用 compose 开发默认值 |
 | `MONGO_USER` / `MONGO_PASSWORD`；`REDIS_PASSWORD`；`MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | 生产必填 | Mongo / 缓存 / 对象存储 |
 | `RDBMS__URL` / `MONGO__URI` / `REDIS__URL` | 生产建议显式 | 含密码连接串；不写则用 compose 默认 |
+| `POSTGRES__PASSWORD` | **必填** | app-ts 向量库（PostgreSQL 17 + pgvector，库 `mind_base_ts`）的 `mindbase` 用户密码；compose `:?` 校验。**首次 initdb 生效，后续改 .env 不会改库内口令**，需 `ALTER USER mindbase PASSWORD '…'`（k8s 同） |
 | `OPENSANDBOX_API_KEY`、`SANDBOX_ADMIN_TOKEN`、`SANDBOX_ENABLED=true` | 启用沙箱时 | 见第 9 节 |
 | `PAY_MYSQL_ROOT_PASSWORD` / `PAY_MYSQL_USER` / `PAY_MYSQL_PASSWORD` | 启用支付时 | app-pay 独立库 `app_pay` |
 | `PAY_TLS_CERT` / `PAY_TLS_KEY`（`PAY_TLS_ENABLED`） | 生产必填 | 正式证书；默认 `certs/pay.crt` 与 `certs/pay.key`；`false` 仅本机排障 |
@@ -82,13 +83,13 @@ chmod 600 secrets/api_key_encryption_key
 
 | 命令 | 启动内容 | 说明 |
 |---|---|---|
-| `docker compose up -d --build` | 默认全栈（2026-12 起 24 个服务）：frontend / openresty / APISIX / app-ts / app-go 各服务 / app-content(-mcp) / app-pay / app-admin / **app-sandbox + sandbox-tls + opensandbox-server（沙箱已默认启动）** / 存储 / cert-gen | 首次必须 `--build` |
-| `--profile ai` | 追加 Higress AI 网关（追加后用于平台 LLM/embedding 出网） | 单独执行只起 5 个服务（higress+mysql/mongo/redis+cert-gen），**不含**主栈 |
+| `docker compose up -d --build` | 默认全栈（2026-12 实测 23 个服务）：frontend / frontend-tls / openresty / APISIX / app-ts / app-go 各服务 / app-content(-mcp) / app-pay(+独立 MySQL) / app-admin(+api) / **app-sandbox + sandbox-tls + opensandbox-server（沙箱已默认启动）** / 存储（mysql/mongo/redis/postgres/minio）/ cert-gen + cert-truststore | 首次必须 `--build` |
+| `--profile ai` | 追加 Higress AI 网关（追加后用于平台 LLM/embedding 出网） | 单独执行只起 6 个服务（higress+higress-tls+mysql/mongo/redis+cert-gen），**不含**主栈 |
 | `--profile sandbox` | 单独拉起沙箱三件套 | **已并入默认集合**，无需再追加；单独执行只起 8 个服务（含 mysql/mongo/redis/minio/cert-gen） |
 | `--profile pay-test` | 追加 app-pay-test（回环 18002）与测试库（回环 18306） | 仅测试，不用于生产 |
 | `--profile tools` | 追加 redis-commander / mongo-express | 仅内网调试 |
 | `--profile pay` / `--profile admin` | 默认集合已含 app-pay / app-admin；仅单域最小栈时显式指定 | 单独执行会排除默认全栈 |
-| `--profile full` | 一次启动全量（实测 30 个服务）：默认全栈（含沙箱）+ higress + pay-test(+库) + tools | 功能最全的一种启动方式（管理台默认已含支付运营） |
+| `--profile full` | 一次启动全量（实测 29 个服务）：默认全栈（含沙箱）+ higress(+higress-tls) + pay-test(+库) + tools | 功能最全的一种启动方式（管理台默认已含支付运营） |
 | `--profile note` / `quiz` / `board` / `content` | 内容域 `app-content`（+ 对应 `*-mcp`） | 单域最小栈；app-content profiles 是并集，旧 note/quiz/board 语义保留 |
 
 > **compose profile 语义（实测 `docker compose config --services`）**：服务带 `profiles: [""]` 属于默认集合；
@@ -102,10 +103,10 @@ chmod 600 secrets/api_key_encryption_key
 > 沙箱（app-sandbox / sandbox-tls / opensandbox-server）已在 ① 默认启动；仅需单独调试沙箱时执行
 > `docker compose up -d app-sandbox sandbox-tls opensandbox-server`。
 >
-> 或一次到底：`docker compose --profile full up -d`。单独 `--profile ai` 只会起 5 个服务，**不会**拉起主栈。
+> 或一次到底：`docker compose --profile full up -d`。单独 `--profile ai` 只会起 6 个服务，**不会**拉起主栈。
 
 - 只起部分服务：`docker compose up -d --build app-ts openresty apisix`（依赖按 `depends_on` 自动拉起）。
-- **依赖按域划分**：`depends_on` 只声明真实启动依赖。**app-ts 只依赖自己的数据面 Mongo + Redis**（app-ts 不使用 MySQL；MySQL 属于 app-user/app-content/app-cloud 等 Go 服务，Milvus 按需可选）；**MinIO 属于 app-cloud 云盘域**，不是 app-ts / OpenResty 的启动依赖——`docker compose up -d --build app-ts frontend` 不会再构建或启动 minio。minio 缺失时 app-ts 按能力降级（聊天图片内存兜底、会话文档原件不落对象存储、技能 zip 不可写），核心 chat/RAG 不受影响；需要对象存储时显式 `docker compose up -d minio` 或随 cloud 栈启动。
+- **依赖按域划分**：`depends_on` 只声明真实启动依赖。**app-ts 只依赖自己的数据面 Mongo + Redis + PostgreSQL(pgvector)**（app-ts 不使用 MySQL；MySQL 属于 app-user/app-content/app-cloud 等 Go 服务；PG 在 compose 中为 `required: false`，单 `--profile ts` 起 app-ts 时允许缺失并按契约降级为空检索）；**MinIO 属于 app-cloud 云盘域**，不是 app-ts / OpenResty 的启动依赖——`docker compose up -d --build app-ts frontend` 不会再构建或启动 minio。minio 缺失时 app-ts 按能力降级（聊天图片内存兜底、会话文档原件不落对象存储、技能 zip 不可写），核心 chat/RAG 不受影响；需要对象存储时显式 `docker compose up -d minio` 或随 cloud 栈启动。
 - 若 Mongo/Redis/网关等已由外部提供：`docker compose up -d --no-deps app-ts frontend` 只启动这两个容器（需自行保证 endpoint/网络可达）。
 - **镜像策略**：第一方镜像（`atoncooper/mind-base-*`）大多 `pull_policy: never`（app-ts / minio 为 `missing`）——`never` 的必须本地构建（`docker compose build` / `up --build`）或 `docker load` 预导入；`docker compose pull` 只对基础设施镜像与 `missing` 策略的服务有效。
 - **`--build` 的语义**：`docker compose up -d --build` 会重建**所有**带 `build:` 的第一方镜像（cert-gen / app-ts / frontend / Go 服务…），**不会**因为容器已在运行而跳过；重建镜像也不等于重建容器（数据卷不受影响）。只想更新代码/配置时：`docker compose build <变更的服务>` 后 `docker compose up -d --no-build`，或直接 `up -d --no-build`（完全不构建，镜像缺失会报错）。
@@ -134,14 +135,14 @@ chmod 600 secrets/api_key_encryption_key
 
 | 服务 | 健康/指标端点（容器内） | 备注 |
 |---|---|---|
-| app-ts | `:8000/health`、`:8000/agent/runtime` | health 含 Milvus 可用性；runtime 含队列/超时/breaker |
+| app-ts | `:8000/health`、`:8000/agent/runtime` | health 含向量库（`vector.available`，PostgreSQL/pgvector）可用性；runtime 含队列/超时/breaker |
 | app-go 服务 | app-user 8006、app-content 8004（HTTPS，三面共用；宿主调试口 `APP_CONTENT_PORT`）、app-cloud 8007 的 `/health` | app-cloud 另有 `/metrics`；app-content board 面为 HTTPS |
 | app-content-mcp | `:8019/health` | 内容域 MCP server（board+note+quiz 12 工具，单端点 `/mcp`） |
 | app-pay | `:8002/health`（HTTPS，真实 DB 探测）+ `/actuator/{health,metrics,prometheus}` | |
 | app-admin-api | `:8016/health` | 主库不可用 503；支付库配置了但不可用 → 503 `pay database unavailable`；否则 `pay:"ok"\|"disabled"` |
 | app-sandbox | `:8017/health`、`/ready`（MySQL ping）、`/metrics` | |
 | opensandbox-server | `:8080/health` | |
-| 基础设施 | compose healthcheck / 依赖链（mysql、mongo、redis、minio、etcd 等） | `docker compose ps` 看 healthy |
+| 基础设施 | compose healthcheck / 依赖链（mysql、mongo、redis、postgres、minio 等） | `docker compose ps` 看 healthy |
 
 > 入口 OpenResty 的 `/health` 会转发到 APISIX，而 APISIX 未声明该路由——**不要把入口 `/health` 当健康判据**；用容器 healthcheck、直连回环端口或 `docker compose exec` 检查。
 
@@ -164,8 +165,16 @@ docker compose exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" m
 ```
 
 - **MongoDB**：官方 `mongo:7` 镜像不保证自带 `mongodump`，推荐**停写后备份数据卷**：`docker compose stop mongo` → 确认卷 `docker volume ls -q | grep -E '(^|_)mongo_data$'` → `docker run --rm -v <volume>:/data -v "$PWD/backup":/backup alpine tar czf /backup/mongo_data.tgz -C /data .` → `docker compose start mongo`；恢复=停 mongo、解包回卷、启动。若环境已有 `mongodump`，也可对 `mind_base` 与 `mind_base_ts` 分别 `--archive --gzip`。
-- **MinIO / Milvus（命名卷）**：同理先停写再拷卷。MinIO 用 `minio_data`；Milvus 依赖 `milvus_data`+`etcd_data`+`minio_data` 需一并停/备份（或先在 Milvus 侧 flush 再停）。恢复统一为：`docker compose stop <svc>` → `docker run --rm -v <volume>:/data -v "$PWD/backup":/backup alpine sh -c 'cd /data && tar xzf /backup/<file>.tgz'` → `docker compose start <svc>`。
-- **证书与密钥**：`.env`、`secrets/`（`api_key_encryption_key` + `certs/`：`openresty` / `app-content` / `app-content-mcp`）、`app-pay/certs`（例外）必须随备份保存（丢主密钥=用户凭证不可恢复）。
+- **PostgreSQL（pgvector 向量库）**：`pg_dump -Fc` 在线逻辑备份；恢复用 `pg_restore`。向量是**派生数据**，也可以不备份：删表后由 app-cloud 的 `cloud_vector_tasks` 重放（`scripts/reindex-cloud-vectors.sh --apply`）重建。示例：
+  ```bash
+  docker compose exec -T postgres pg_dump -U mindbase -d mind_base_ts -Fc > backup/mind_base_ts.dump
+  # 恢复（先停 app-ts 写入）
+  docker compose stop app-ts
+  docker compose exec -T postgres pg_restore -U mindbase -d mind_base_ts --clean --if-exists < backup/mind_base_ts.dump
+  docker compose start app-ts
+  ```
+- **MinIO（命名卷）**：同理先停写再拷卷（`minio_data`）。恢复统一为：`docker compose stop <svc>` → `docker run --rm -v <volume>:/data -v "$PWD/backup":/backup alpine sh -c 'cd /data && tar xzf /backup/<file>.tgz'` → `docker compose start <svc>`。
+- **证书与密钥**：`.env`、`secrets/`（`api_key_encryption_key` + `certs/`：`openresty` / `app-content` / `app-content-mcp` / `postgres`）、`app-pay/certs`（例外）必须随备份保存（丢主密钥=用户凭证不可恢复；PostgreSQL 私钥为 postgres(999) 0600，备份/拷贝需 root）。
 - **顺序**：升级/迁移前先备份 MySQL+Mongo；app-pay 由 Flyway 前向迁移（不可逆），回滚代码前先恢复对应库备份。
 - `docker compose down` 保留卷；`docker compose down -v` 删除全部数据卷（生产严禁）。
 
@@ -179,7 +188,7 @@ docker compose exec -T mysql sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" m
 | app-ts | 当前按单副本运行 | 进程内 admission/计划/限流/缓存，扩副本前需外置 |
 | app-pay | 单实例语义（JobLease 防 job 翻倍） | 订单状态机/回调幂等依赖条件更新；多实例前评估内存态闸门 |
 | app-sandbox | 单副本 | 进程内幂等缓存 + 单 sweeper；扩副本需 leader election/幂等落库 |
-| 有状态存储 | 单实例 | MySQL/Mongo/Redis/Milvus/MinIO 的 HA 见 deploy/k8s 路线 |
+| 有状态存储 | 单实例 | MySQL/Mongo/Redis/PostgreSQL/MinIO 的 HA 见 deploy/k8s 路线 |
 
 ## 9. 沙箱部署（代码执行）
 
@@ -249,21 +258,21 @@ git checkout <last-good-commit> && docker compose build && docker compose up -d
 
 - **镜像**：第一方镜像大多 `never`（app-ts 为 `missing`），`docker compose pull` 拉不到新版本，必须 `build`；预构建/CI 镜像用 `docker load` 导入后 `up -d`（升级前记录旧镜像 ID，回滚可 `docker tag` 回去）。
 - **数据库迁移**：app-pay 启动时 Flyway 自动执行 `db/migration/V*.sql`（前向迁移、`baseline-on-migrate`）；MySQL 主库 `db/system.sql` 只在首次初始化执行；app-go/app-content/app-sandbox 启动时 `CREATE TABLE IF NOT EXISTS`/AutoMigrate 增量建表；Mongo 无迁移。**回滚代码前先恢复对应数据库备份**，不要依赖逆向迁移。
-- **向量**：更换 embedding 模型或维度会使 Milvus 集合不兼容，必须全量重建（升级前确认不做模型切换）。
+- **向量**：更换 embedding 模型或维度会使现有 `vector(1024)` 向量表不兼容——app-ts 启动按 RED LINE 重建空表，必须全量重新嵌入（`scripts/reindex-cloud-vectors.sh --apply`，先 `--dry-run` 评估成本）；升级前确认不做模型切换。
 - 数据卷在 `up -d`/`down` 间保留；只有 `down -v` 会清空。
 
 ## 12. 故障排查
 
 | 现象 | 常见原因与处理 |
 |---|---|
-| 502 Bad Gateway | 上游未就绪：`docker compose ps` 看 apisix/frontend/app-ts；`docker compose logs openresty`；APISIX 依赖 etcd，查 `logs apisix etcd` |
+| 502 Bad Gateway | 上游未就绪：`docker compose ps` 看 apisix/frontend/app-ts；`docker compose logs openresty`；APISIX 为 standalone，查 `logs apisix`（渲染/启动失败，确认 `conf/apisix.yaml` 以 `#END` 结尾） |
 | 401 / 403 | 会话过期（app-user auth 路由 forward-auth 401）；服务间 `/internal/*` 需 `APISIX_CONSUMER_KEY`（key-auth）；直连应用端口绕过网关也会 401（只信任网关注入的 X-Uid） |
 | app-pay 起不来 | 证书缺失（`PAY_TLS_CERT` 路径错/未生成 → 启动自检拒绝）；Flyway 迁移失败；`app-pay-mysql` 未 healthy |
-| app-ts 功能降级 | Mongo/Milvus/Redis 不可用时启动日志出现 `memory fallback` / `[RAG] ... degraded`；服务仍可用但数据不落/检索受限，修复依赖后重启 |
+| app-ts 功能降级 | Mongo/PostgreSQL(pgvector)/Redis 不可用时启动日志出现 `memory fallback` / `[PGVECTOR] ... degraded`；服务仍可用但数据不落/检索为空（`/health` 的 `vector.available=false`），修复依赖后重启 |
 | 沙箱不可用 | 沙箱容器未启动（`docker compose ps` 查 app-sandbox / sandbox-tls / opensandbox-server）或 app-ts 侧 `SANDBOX_ENABLED` 非 true；`/ready` 失败（MySQL ping）；`OPENSANDBOX_API_KEY` 两侧不一致；查 `logs app-sandbox opensandbox-server` |
 | 管理台 3001 打不开 | 仅回环：`ssh -L 3001:127.0.0.1:3001 user@host` 后访问 http://127.0.0.1:3001；`APPADMIN__SECURITY__IP_ALLOWLIST` 会拦截来源 IP |
 | 端口冲突 | 改 `docker-compose.yml` 对应服务的 `ports:` 字面量（不再经 .env）；`docker compose ps` 查看占用 |
-| 内存/磁盘告警 | Milvus/MinIO 为大件：`docker stats`、`docker system df -v`；必要时迁数据卷到更大磁盘 |
+| 内存/磁盘告警 | PostgreSQL/MinIO 为大件：`docker stats`、`docker system df -v`；必要时迁数据卷到更大磁盘 |
 
 ## 相关文档
 

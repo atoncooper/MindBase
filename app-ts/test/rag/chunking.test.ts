@@ -47,3 +47,122 @@ describe("SemanticChunker", () => {
     expect(chunks.length).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe("SemanticChunker protected Markdown blocks", () => {
+  it("fenced code block 保持完整：内部空行/句子不在块内切分", () => {
+    const chunker = new SemanticChunker({ targetSize: 120, minSize: 40, maxSize: 200, overlap: 20 });
+    const code = [
+      "```ts",
+      "const first = 1;",
+      "",
+      "const second = first + 1。",
+      "console.log(second);",
+      "```",
+    ].join("\n");
+    const text = `下面是一段示例代码。\n\n${code}\n\n代码输出 2。`;
+    const chunks = chunker.chunk(text);
+
+    const holders = chunks.filter((c) => c.displayText.includes("const first = 1;"));
+    expect(holders).toHaveLength(1);
+    const holder = holders[0].displayText;
+    // The whole block survives verbatim in one chunk (adjacent prose may share it).
+    expect(holder).toContain(code);
+  });
+
+  it("Markdown 表格作为受保护块整体保留", () => {
+    const chunker = new SemanticChunker({ targetSize: 80, minSize: 20, maxSize: 400, overlap: 10 });
+    const table = ["| 名称 | 数值 |", "| --- | --- |", "| alpha | 1 |", "| beta | 2 |"].join("\n");
+    const text = `下表列出主要指标。\n\n${table}\n\n以上指标用于对比。`;
+    const chunks = chunker.chunk(text);
+
+    const holders = chunks.filter((c) => c.displayText.includes("| alpha | 1 |"));
+    expect(holders).toHaveLength(1);
+    for (const row of ["| 名称 | 数值 |", "| --- | --- |", "| beta | 2 |"]) {
+      expect(holders[0].displayText).toContain(row);
+    }
+  });
+
+  it("省略首尾竖线的 Markdown 表格同样受保护", () => {
+    const chunker = new SemanticChunker({ targetSize: 80, minSize: 20, maxSize: 400, overlap: 10 });
+    const table = ["列A | 列B", "--- | ---", "alpha | 1", "beta | 2"].join("\n");
+    const text = `下表列出主要指标。\n\n${table}\n\n以上指标用于对比。`;
+    const chunks = chunker.chunk(text);
+
+    const holders = chunks.filter((c) => c.displayText.includes("alpha | 1"));
+    expect(holders).toHaveLength(1);
+    for (const row of ["列A | 列B", "--- | ---", "beta | 2"]) {
+      expect(holders[0].displayText).toContain(row);
+    }
+  });
+
+  it("超长表格按行切分且每个分块重复表头", () => {
+    const rows = Array.from({ length: 12 }, (_, i) => `| row-${i}-name | ${i} | ${"x".repeat(30)} |`);
+    const table = ["| 名称 | 数值 | 说明 |", "| --- | --- | --- |", ...rows].join("\n");
+    const chunker = new SemanticChunker({ targetSize: 100, minSize: 20, maxSize: 160, overlap: 10 });
+    const chunks = chunker.chunk(table);
+
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.displayText).toContain("| 名称 | 数值 | 说明 |");
+      expect(chunk.displayText).toContain("| --- | --- | --- |");
+    }
+    const all = chunks.map((c) => c.displayText).join("\n");
+    for (let i = 0; i < 12; i++) {
+      expect(all).toContain(`| row-${i}-name | ${i} |`);
+    }
+  });
+
+  it("连续列表块不参与句子切分：同一列表的条目留在同一分块", () => {
+    const chunker = new SemanticChunker({ targetSize: 60, minSize: 20, maxSize: 200, overlap: 10 });
+    const list = ["- 第一项：安装依赖。", "- 第二项：配置环境变量。", "- 第三项：启动服务。"].join("\n");
+    const text = `操作步骤如下。\n\n${list}\n\n完成后即可使用。`;
+    const chunks = chunker.chunk(text);
+
+    const holders = chunks.filter((c) => c.displayText.includes("第一项"));
+    expect(holders).toHaveLength(1);
+    for (const item of ["第一项", "第二项", "第三项"]) {
+      expect(holders[0].displayText).toContain(item);
+    }
+  });
+
+  it("嵌套列表与续行保持在同一受保护块", () => {
+    const chunker = new SemanticChunker({ targetSize: 50, minSize: 20, maxSize: 400, overlap: 10 });
+    const list = [
+      "1. 准备环境",
+      "   - 安装 Node.js",
+      "   - 安装依赖",
+      "2. 启动服务",
+      "   运行 npm run dev 即可。",
+    ].join("\n");
+    const chunks = chunker.chunk(`步骤：\n\n${list}`);
+    const holder = chunks.find((c) => c.displayText.includes("准备环境"));
+    expect(holder).toBeDefined();
+    for (const line of ["安装 Node.js", "安装依赖", "启动服务", "运行 npm run dev 即可。"]) {
+      expect(holder?.displayText).toContain(line);
+    }
+  });
+
+  it("超长 fenced code 按行切分并保留围栏", () => {
+    const lines = ["```js", ...Array.from({ length: 20 }, (_, i) => `const value${i} = ${i};`), "```"];
+    const chunker = new SemanticChunker({ targetSize: 120, minSize: 20, maxSize: 160, overlap: 10 });
+    const chunks = chunker.chunk(lines.join("\n"));
+
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.displayText.startsWith("```js")).toBe(true);
+      expect(chunk.displayText.trimEnd().endsWith("```")).toBe(true);
+    }
+    const all = chunks.map((c) => c.displayText).join("\n");
+    for (let i = 0; i < 20; i++) {
+      expect(all).toContain(`const value${i} = ${i};`);
+    }
+  });
+
+  it("代码块之外的普通段落仍按段落/句子规则切分", () => {
+    const chunker = new SemanticChunker({ targetSize: 100, minSize: 30, maxSize: 200, overlap: 20 });
+    const text = [paragraph(40, "A"), "```", "code-line", "```", paragraph(40, "B")].join("\n\n");
+    const chunks = chunker.chunk(text);
+    expect(chunks.length).toBeGreaterThan(2);
+    expect(chunks.some((c) => c.displayText.includes("code-line"))).toBe(true);
+  });
+});

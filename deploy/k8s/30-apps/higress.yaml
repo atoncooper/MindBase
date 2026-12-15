@@ -5,7 +5,7 @@
 # svc/higress 18081:8001（compose 侧宿主 18081 仅回环，用于控制台 port-forward）。
 # Vendor keys live ONLY in the console (/data persisted); red line:
 # route modelMapping must stay an empty pass-through — changing
-# text-embedding-v4/1024-dim forces a full Milvus rebuild.
+# text-embedding-v4/1024-dim forces a full vector-table rebuild (pgvector).
 apiVersion: v1
 kind: Service
 metadata:

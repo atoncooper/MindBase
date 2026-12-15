@@ -7,7 +7,7 @@ const DOC_TEXT = `# RAG 检索优化笔记
 
 向量检索的质量取决于分块策略与召回参数。
 over-recall 指先取回多于 top_k 的候选，再由 rerank 精排。
-Milvus 的 nprobe 越大召回越全但延迟越高。
+向量索引的 nprobe 越大召回越全但延迟越高。
 
 # 二、重排策略
 
@@ -47,7 +47,7 @@ describe("MemorySessionDocumentStore", () => {
 
   it("search never crosses sessions", async () => {
     const store = new MemorySessionDocumentStore();
-    await store.save("s1", "a.md", ["Milvus nprobe 召回参数说明"], 100);
+    await store.save("s1", "a.md", ["向量 nprobe 召回参数说明"], 100);
     await store.save("s2", "b.md", ["完全无关的另一个会话内容 gte-rerank"], 50);
     const hits = await store.search("s1", "nprobe 召回");
     expect(hits).toHaveLength(1);

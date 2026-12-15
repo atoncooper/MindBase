@@ -145,7 +145,7 @@ docker compose exec app-ts sh -c 'rm -rf /tmp/mindbase-agent'
   `noexec` 无影响（只读写数据，不执行）。
 - **文件描述符**：compose（root + client）的 app-ts 服务已设 `ulimits.nofile soft/hard = 8192`；宿主机建议同样
   `ulimit -n ≥ 8192`。本层把「同时存在的临时文件」限制在 32、「并发写入」限制在 8，所以稳态 fd 占用是有界的；
-  8192 仍要留足 SSE 连接、Mongo/Milvus/gRPC 连接池等余量。
+  8192 仍要留足 SSE 连接、Mongo/PostgreSQL/gRPC 连接池等余量。
 - 不建议把 `dir` 设为持久卷：临时文件是一次性的，持久卷反而会在进程反复重启后积累残留（虽有 sweep 兜底）。
 - 多副本部署时每个副本各自管理自己的目录与计数（目录含随机 uuid，不会互相覆盖）。
 

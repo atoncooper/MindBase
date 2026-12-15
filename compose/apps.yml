@@ -95,6 +95,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+        required: false   # --profile ts 单独起 app-ts 时不强制带向量库（不可用时按契约降级为空检索）
     env_file:
       - ../.env
     environment:
@@ -126,10 +129,8 @@ services:
       - SERVER__TLS__ENABLED=true
       - SERVER__TLS__CERT=/app/certs/server.crt
       - SERVER__TLS__KEY=/app/certs/server.key
-      - MILVUS__ADDRESS=milvus:19530
-      - MILVUS__SSL=true
-      - MILVUS__TLS__ROOT_CERT=/app/certs/dev-ca.crt
-      - MILVUS__TLS__SERVER_NAME=milvus
+      # PostgreSQL/pgvector 向量库（服务端仅 hostssl；CA = /app/certs/dev-ca.crt，SAN=postgres）
+      - POSTGRES__PASSWORD=${POSTGRES__PASSWORD:?set_POSTGRES__PASSWORD_in_.env}
       - MINIO__ENDPOINT=https://minio:9000
       - MINIO__SECURE=true
     ulimits:

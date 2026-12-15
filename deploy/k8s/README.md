@@ -1,20 +1,23 @@
 # MindBase — Kubernetes 部署
 
-本目录将 `docker-compose.yml` 的完整拓扑（2×MySQL、Redis、Mongo、Milvus+etcd、
-MinIO、frontend、APISIX、Higress、OpenResty 入口（Service 名保留 `nginx`）、app-ts（AI 域）、app-go 五服务
+本目录将 `docker-compose.yml` 的完整拓扑（2×MySQL、Redis、Mongo、PostgreSQL+pgvector、
+MinIO、frontend、APISIX（standalone）、Higress、OpenResty 入口（Service 名保留 `nginx`）、app-ts（AI 域）、app-go 四服务
 （user/content/cloud/admin）、app-content-mcp（board+note+quiz 合并的单一 MCP）、
 app-pay、app-admin（统一管理后台：分享审核 + 支付运营 + 沙箱 + 账户 + 审计，:8016 回环）、
 app-sandbox（沙箱控制层））等价移植为 k8s 清单；OpenSandbox 运行时（lifecycle
 server / controller / ingress-gateway / warm pool）见 [40-sandbox](40-sandbox/README.md)。
 
 > B 站域已于 2026-12 移除：收藏夹、视频 ASR、视频向量化、知识图谱、知识盲区、收藏夹出题、定时出题全部下线；
-> 图数据库、图谱服务、定时出题执行器及其专用 MySQL 不再部署；Milvus 保留（云盘文档向量检索）。
+> 图数据库、图谱服务、定时出题执行器及其专用 MySQL 不再部署。
+> 云盘文档向量检索改用 **PostgreSQL 17 + pgvector**（`20-data/postgres.yaml`，库 `mind_base_ts`、
+> 表 `cloud_drive_chunks`）；旧向量库与独立配置库已删除（APISIX 切 standalone）。
+> 向量是派生数据：切换后由 app-cloud 的 `cloud_vector_tasks` 全量重灌。
 
 > ⚠️ Python backend 已于 2026-10-06 退役（见 docs/archive/python-decommission.md）——
 > 旧 `backend.yaml` 已删除，app-ts 沿用其 8000 端口与网关路由语义。
 
 **核心设计：所有 Service 名称与 compose 服务名完全一致**
-（`mysql`/`redis`/`mongo`/`milvus`/`minio`/`apisix`/`higress`/`nginx`（OpenResty 入口的 Service 名，实现为 Deployment/openresty）…），
+（`mysql`/`redis`/`mongo`/`postgres`/`minio`/`apisix`/`higress`/`nginx`（OpenResty 入口的 Service 名，实现为 Deployment/openresty）…），
 因此 `.env` 里的连接串与 compose 的 environment 覆盖值**零改动**即可工作。
 
 ## 0. 前置要求
@@ -22,10 +25,9 @@ server / controller / ingress-gateway / warm pool）见 [40-sandbox](40-sandbox/
 - Kubernetes ≥ 1.28，`kubectl` 已配置（kustomize 内置于 kubectl）；
 - 默认 StorageClass 可用（StatefulSet/PVC 未指定 storageClassName，取默认）；
 - 能拉取镜像：`atoncooper/mind-base-*`（含 `mind-base-minio`/`mind-base-certgen`，MinIO 上游已从
-  Docker Hub 移除，见 scripts/minio.Dockerfile）、`milvusdb/milvus:v2.6.22`、
+  Docker Hub 移除，见 scripts/minio.Dockerfile）、`pgvector/pgvector:pg17`、
   `mysql:8.4`、`mongo:7`、`redis:7-alpine`、
-  `quay.io/coreos/etcd:v3.5.14`、
-  `atoncooper/mind-base-apisix`（stock APISIX + apisix-sync）、`openresty/openresty:1.27.1.2-alpine`（入口；须用 OpenResty，stock nginx 无法加载 lua 配置）、busybox、
+  `atoncooper/mind-base-apisix`（stock APISIX，standalone）、`openresty/openresty:1.27.1.2-alpine`（入口；须用 OpenResty，stock nginx 无法加载 lua 配置）、busybox、
   Higress all-in-one（国内集群直连阿里云仓库无压力；海外建议自行转存）。
 
 ## 1. 一次性创建 Secret（不进 git）
@@ -56,6 +58,15 @@ kubectl -n mind-base create secret generic app-board-certs \
   --from-file=server.crt=secrets/certs/app-content/server.crt \
   --from-file=server.key=secrets/certs/app-content/server.key
 
+# ④b PostgreSQL TLS（服务端仅 hostssl；dev CA 签发的 postgres 叶子，SAN=postgres）。
+#    同时被 app-ts 用作校验 PG 服务端证书的 CA（挂载 /app/certs/dev-ca.crt）。
+#    ⚠️ 私钥为 postgres(999) 0600（gen-certs.sh 生成）——创建 Secret 需 root（sudo kubectl ...）；
+#       容器内由 postgres StatefulSet 的 initContainer 再修正属主/权限（Secret 卷默认 root:root）。
+kubectl -n mind-base create secret generic postgres-tls \
+  --from-file=server.crt=secrets/certs/postgres/server.crt \
+  --from-file=server.key=secrets/certs/postgres/server.key \
+  --from-file=dev-ca.crt=secrets/certs/postgres/dev-ca.crt
+
 # ⑤ 主加密密钥（SESSDATA 解密;app-user 经 _FILE 约定读
 #    /run/secrets/api_key_encryption_key——.env 里的 *_FILE 宿主相对路径
 #    在容器内无效,清单中的 env 覆盖会指向此挂载路径）
@@ -72,7 +83,7 @@ kubectl -n mind-base create secret generic api-key-encryption-key \
 ```bash
 kubectl -n mind-base create configmap mysql-init-sql \
   --from-file=system.sql=db/system.sql
-# APISIX Admin/UI HTTPS leaf（9443 + 9180）——从 cert-gen 产物创建
+# APISIX HTTPS leaf（9443 监听）——从 cert-gen 产物创建（standalone，无 Admin/Dashboard）
 kubectl -n mind-base create secret generic apisix-tls \
   --from-file=server.crt=secrets/certs/apisix/server.crt \
   --from-file=server.key=secrets/certs/apisix/server.key \
@@ -98,12 +109,14 @@ kubectl -n mind-base create configmap mongo-conf \
 kubectl -n mind-base create configmap redis-conf \
   --from-file=redis.conf=deploy/config/redis/redis.plain.conf \
   --from-file=entrypoint.sh=deploy/config/redis/entrypoint-autosize.sh
-kubectl -n mind-base create configmap etcd-conf \
-  --from-file=etcd.conf.yml=deploy/config/etcd/etcd.plain.conf.yml
+kubectl -n mind-base create configmap postgres-conf \
+  --from-file=postgresql.conf=deploy/config/postgresql/postgresql.conf \
+  --from-file=pg_hba.conf=deploy/config/postgresql/pg_hba.conf \
+  --from-file=01-vector.sql=deploy/config/postgresql/init/01-vector.sql
 ```
 
 更新流程：改仓库源文件后重跑对应 `create configmap --dry-run=client -o yaml | kubectl apply -f -`，
-再 `kubectl -n mind-base rollout restart deploy/<mysql|apisix|openresty>`。
+再 `kubectl -n mind-base rollout restart deploy/<apisix|openresty> statefulset/<mysql|postgres>`。
 
 `.env` 改动后需同步：`kubectl -n mind-base delete secret mindbase-env && 重新 create`，
 再 `kubectl -n mind-base rollout restart deploy`。
@@ -120,7 +133,7 @@ kubectl -n mind-base create configmap etcd-conf \
 
 > 需要派生 DSN 的服务（app-user、app-cloud、app-admin）在清单里
 > 用「先取 Secret 密码 → `$(VAR)` 拼 DSN」的 in-list 模式实现；因此 `.env` 必须包含
-> `MYSQL_PASSWORD` / `PAY_MYSQL_PASSWORD`（以及
+> `MYSQL_PASSWORD` / `PAY_MYSQL_PASSWORD` / `POSTGRES__PASSWORD`（以及
 > `RDBMS__URL`/`MONGO__URI`/`REDIS__URL` 供 app-content/app-ts 等使用）。
 
 推论：
@@ -135,21 +148,23 @@ kubectl -n mind-base create configmap etcd-conf \
   （`app-content-mcp-certs`）同样是 optional volume：只在开启 MCP TLS 时需要；
 - 少数服务特定值以显式 `env:` 写死（显式 env 优先于 envFrom），想用 .env 覆盖它们时
   需 `kubectl patch`：app-ts/app-cloud/app-user 的 `AI_GATEWAY__BASE_URL`、
-  app-ts 的 `OCR__MODEL`、app-cloud 的 `MILVUS__URI`、app-content 的 board TLS
+  app-ts 的 `OCR__MODEL`、app-content 的 board TLS
   证书路径（`APPBOARD__SERVER__TLS__CERT/KEY`，固定指向 Secret 挂载的 `/app/certs`）；
 - compose 的 `${APISIX_CONSUMER_KEY}` 交叉引用在 K8s 用「先取源值再派生」的
   in-list 模式实现：`$(VAR)` 只能引用同容器 env 列表中**先定义**的变量，
   **envFrom 变量不可被 $(VAR) 引用**（K8s 硬限制——原清单 60 处踩坑已全部修复）；
 - 数据层口令全部走 Secret 引用：redis 命令行 `$(REDIS_PASSWORD)`、minio 事件通知
-  口令、mongo 初始化口令、milvus 的 MinIO 凭证、minio 的 MINIO_ROOT_*；
+  口令、mongo 初始化口令、postgres 的 `POSTGRES_PASSWORD`、minio 的 MINIO_ROOT_*；
   改口令 = 改 `.env` + 重建 `mindbase-env` + rollout restart（不再改 ConfigMap）。
+  ⚠️ postgres 例外：`POSTGRES_PASSWORD` 只在首次 initdb 生效，改 `.env` 不会改库内口令，
+  需 `kubectl -n mind-base exec statefulset/postgres -- psql -U mindbase -d mind_base_ts -c "ALTER USER mindbase PASSWORD '...'"`。
 
 其他两处 compose→k8s 的行为差异：
 
 | 项 | compose | k8s |
 |----|---------|-----|
 | OpenResty resolver | Docker 内嵌 DNS `127.0.0.11` | nginx.conf 不可改源文件，容器启动时 `sed` 改写为本 Pod 集群 DNS 后以副本启动（见 `30-apps/openresty.yaml` command；镜像为 `openresty/openresty`） |
-| APISIX 依赖 | depends_on etcd healthy | 无依赖（config.yaml 为 data_plane，跳过 init_etcd），initContainer 已移除 |
+| APISIX 依赖 | depends_on cert-gen | 无依赖（standalone data_plane + yaml provider，不连独立配置库；initContainer 已移除） |
 
 ## 2. 部署 / 更新
 
@@ -164,9 +179,9 @@ kubectl -n mind-base get pods -w
 ```
 
 启动顺序由各 Deployment/StatefulSet 的 **initContainer 等待探针**保证
-（app-go/app-ts 各等 mysql/mongo/redis/minio/milvus 就绪、milvus 等 etcd+minio、
-openresty 等上游…；apisix 是 standalone data_plane 不依赖 etcd，无 initContainer），
-无需手工排序。
+（app-go 各等 mysql/mongo/redis/minio 就绪、app-ts 等 mongo/redis/minio/postgres、
+openresty 等上游…；postgres 无外部依赖（配置/证书来自 ConfigMap/Secret），
+apisix 是 standalone data_plane，无 initContainer），无需手工排序。
 
 ## 3. 部署后初始化（一次性）
 
@@ -187,16 +202,16 @@ openresty 等上游…；apisix 是 standalone data_plane 不依赖 etcd，无 i
 | app-content 证书共享 | 宿主目录 `./secrets/certs/app-content` 双挂载 | **Secret `app-board-certs`**：server.crt/server.key 给 app-content（board 域），dev-ca.crt 给 apisix——确定性高于自动生成；证书轮换 = 更新 Secret + 重启两服务 |
 | app-pay TLS | 宿主目录 `./app-pay/certs` | Secret `app-pay-tls`（服务端 HTTPS-only） |
 | MySQL 建表脚本 | 宿主 `db/system.sql` | ConfigMap `mysql-init-sql`（§1b kubectl 创建，改 SQL 后重建 + restart mysql） |
-| APISIX 路由 | etcd（Dashboard/Admin API 管理） | etcd（传统模式）；ConfigMap `apisix-config` 只提供 config.yaml/seed/render 脚本，seed 仅在 etcd 为空时导入 |
-| 数据层组件配置 | `deploy/config/<组件>/`（etcd/redis/mysql/mongo/milvus，只读挂载） | 同一份文件生成 ConfigMap（`mysql-conf`/`mongo-conf`/`redis-conf`/`etcd-conf`，§1b kubectl 创建） |
+| APISIX 路由 | standalone（渲染 `conf/apisix.yaml`，无 Admin/Dashboard） | 同左：ConfigMap `apisix-config` 提供 config.yaml/template/render 脚本，Pod 启动时渲染 |
+| 数据层组件配置 | `deploy/config/<组件>/`（postgresql/redis/mysql/mongo，只读挂载） | 同一份文件生成 ConfigMap（`mysql-conf`/`mongo-conf`/`redis-conf`/`postgres-conf`，§1b kubectl 创建） |
 | OpenResty 配置 | 宿主 `openresty/*.conf` + `openresty/lua/` | ConfigMap `openresty-conf`/`openresty-lua`（subPath；同上 restart） |
 | Higress 版本 | `:latest` + 可选 digest 钉死 | 同左；生产建议把 Deployment 的 image 改成 `@sha256:` 钉死 |
-| 数据持久化 | named volumes | PVC（mysql 10Gi×2（主库+pay 库）、mongo 10Gi、redis 5Gi、etcd 5Gi、minio 20Gi、milvus 20Gi、higress 5Gi）；服务日志与 OpenResty 缓存为 emptyDir |
+| 数据持久化 | named volumes | PVC（mysql 10Gi×2（主库+pay 库）、mongo 10Gi、redis 5Gi、minio 20Gi、postgres 20Gi、higress 5Gi）；服务日志与 OpenResty 缓存为 emptyDir |
 | 环境变量分层 | `env_file: .env` + compose `${VAR:-default}` | envFrom 两层（见 §1c）；`$(VAR)` 派生改 in-list 模式 |
 
 | 沙箱运行时 | compose 默认启动（app-sandbox + sandbox-tls + opensandbox-server）+ 可选 fake runtime | OpenSandbox Helm（40-sandbox）；`app-sandbox` 强制 `runtime.type=opensandbox` + warm pool `pool-python` |
 | 探针语义与 compose healthcheck 一致（mysqladmin ping / mongosh ping /
-redis-cli ping / etcdctl endpoint health / minio health/live / backend /health）；
+redis-cli ping / pg_isready / minio health/live / backend /health）；
 无 HTTP 健康端点的 TLS 服务（app-pay）用 tcpSocket 探活；app-content 单端口 8004（HTTPS）的 startup/readiness/liveness 都用 httpGet + `scheme: HTTPS` 探同一个 `/health`（kubelet 探针不校验证书）；
 ## 5. 日常运维
 
@@ -205,12 +220,9 @@ redis-cli ping / etcdctl endpoint health / minio health/live / backend /health�
 kubectl -n mind-base get pods,svc,pvc
 # 日志
 kubectl -n mind-base logs deploy/app-ts -f
-# 改 APISIX 路由：走 Admin API / 内嵌 Dashboard（写 etcd，立即生效，无需重启）
-#   kubectl -n mind-base port-forward --address 127.0.0.1 svc/apisix-admin 19180:9180
-#   （k8s 的 allow_admin 在 apisix/config.k8s.yaml，按集群管理网 CIDR 收紧）
-#   https://127.0.0.1:19180/ui/   （X-API-KEY = $APISIX_ADMIN_KEY）
-# 仅首次迁移/灾备重建时才会导入 apisix/apisix.yaml.template（etcd 为空）
-# 扩容 app-ts（无状态，可扩；注意 Milvus/DB 连接数与任务账本并发）
+# 改 APISIX 路由：改 apisix/apisix.yaml.template → 重建 apisix-config ConfigMap →
+#   kubectl -n mind-base rollout restart deploy/apisix（standalone：无 Admin API/Dashboard/独立配置库）
+# 扩容 app-ts（无状态，可扩；注意 PostgreSQL 连接池（poolMax=10/replica）与任务账本并发）
 kubectl -n mind-base scale deploy/app-ts --replicas=2
 ```
 
@@ -223,7 +235,7 @@ kubectl -n mind-base scale deploy/app-ts --replicas=2
 | 存储类 | 各 PVC 里「# storageClassName:」注释行 | 缺省用集群默认 SC |
 | 节点分配 | components/node-split/patches/*.yaml 的 hostname | 搬节点流程见 §7 |
 | 副本数 | 各 Deployment 的 replicas | 应用层默认已多副本（app-cloud 2+HPA 2-6、openresty 2、apisix 2）；有状态服务保持 1（HA 路线见 plan/1.0.14） |
-| 探针启动预算 | 各 workload startupProbe 的 failureThreshold × periodSeconds | milvus 冷启 300s / app-pay JVM 180s / mysql 首次种子导入 180s，其余 30–75s |
+| 探针启动预算 | 各 workload startupProbe 的 failureThreshold × periodSeconds | postgres 首次 initdb 150s / app-pay JVM 180s / mysql 首次种子导入 180s，其余 30–75s |
 | 入口 IP | metallb.yaml 地址池 / 入口 LoadBalancer Service（名 `nginx`） | 见 metallb.yaml 头部说明 |
 | 凭据/静态配置 | §1 Secret / §1b ConfigMap 重建流程 | .env 改动后重建 mindbase-env + rollout restart |
 
@@ -241,8 +253,8 @@ initialDelaySeconds，慢启动一律调 startupProbe 预算。
   `https://app-user:8006` 等；k8s 清单目前只给 apisix/app-content/app-pay 挂了证书，
   其余上游仍是明文端口。切换入口到 OpenResty 后必须按 compose 补齐对应 Secret/端口，
   否则页面/媒体面 502（本清单尚未验证该矩阵）。
-- 存储层 HA（分布式 MinIO 纠删 / MySQL 主从 / Redis Sentinel / Mongo RS / Milvus
-  distributed）——完整路线与触发条件见
+- 存储层 HA（分布式 MinIO 纠删 / MySQL 主从 / Redis Sentinel / Mongo RS / PostgreSQL
+  流复制）——完整路线与触发条件见
   `plan/1.0.14-AppCloud-Distributed`（本地设计文档，不入 git）。
 - HPA 生效前提：集群需安装 metrics-server（未装时 HPA 不动作，副本稳定在 2）。
 - 生产化前的硬性检查：替换所有 `change-me` 占位密钥、Higress 镜像钉 digest、
@@ -268,9 +280,9 @@ initialDelaySeconds，慢启动一律调 startupProbe 预算。
 `components/node-split`（kustomize component，在 base kustomization 的
 `components:` 字段常驻启用）钉到 database 节点：
 
-| 节点角色 | patch 文件 | 承载（7 个带 PVC 的 workload） |
+| 节点角色 | patch 文件 | 承载（6 个带 PVC 的 workload） |
 |---------|-----------|------------------------------|
-| database1 | `patches/database1-*.yaml` | mysql / app-pay-mysql / mongo / redis / etcd / minio / milvus |
+| database1 | `patches/database1-*.yaml` | mysql / app-pay-mysql / mongo / redis / minio / postgres |
 
 > database2 目前不再承载任何 workload（图数据库已移除），对应节点可下线或复用。
 

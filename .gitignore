@@ -242,16 +242,19 @@ docker-compose.override.yml
 docker-compose.override.yaml
 
 # ------------------------------------------------------------
-# app-ts RAG 质量评估（test/rag-eval）
-# 注意：全局 `reports/` 规则会匹配任意层级的 reports 目录，因此这里的
-# 重新包含规则必须放在文件末尾（gitignore 以最后一条匹配为准）。
-# 运行报告为生成物不入库；baseline* 报告入库作历史锚点。
+# app-ts 质量评估（RAG / Agent）
+# 只提交小体积的 starter 金标/语料与说明；录制、报告、缓存、外部大数据集与本地密钥不入库。
 # ------------------------------------------------------------
-!app-ts/test/rag-eval/reports/
-app-ts/test/rag-eval/reports/*.json
-app-ts/test/rag-eval/reports/*.md
-!app-ts/test/rag-eval/reports/.gitkeep
-!app-ts/test/rag-eval/reports/baseline*.json
-!app-ts/test/rag-eval/reports/baseline*.md
-# 本地 RAG eval 配置（可含真实 judge apiKey，不入库）
-app-ts/test/rag-eval/*.local.yaml\n# app-ts RAG 评测 embedding 缓存（向量数据，可再生产生；不入库）\napp-ts/test/rag-eval/dataset/.cache/\n\n\n# ------------------------------------------------------------\n# app-ts Agent 质量评估（test/agent-eval）\n# 全局 reports/ 规则会匹配任意层级，重新包含规则必须放文件末尾。\n# 运行报告与缓存为生成物；baseline* 报告与 replay 录制可入库。\n# ------------------------------------------------------------\n!app-ts/test/agent-eval/reports/\napp-ts/test/agent-eval/reports/*.json\napp-ts/test/agent-eval/reports/*.md\n!app-ts/test/agent-eval/reports/.gitkeep\n!app-ts/test/agent-eval/reports/baseline*.json\n!app-ts/test/agent-eval/reports/baseline*.md\napp-ts/test/agent-eval/dataset/.cache/\n
+app-ts/test/rag-eval/dataset/crud-rag/
+app-ts/test/rag-eval/dataset/recordings/
+app-ts/test/rag-eval/dataset/.cache/
+app-ts/test/rag-eval/dataset/manifest.json
+app-ts/test/rag-eval/reports/
+app-ts/test/rag-eval/*.local.yaml
+app-ts/test/agent-eval/dataset/external/*
+!app-ts/test/agent-eval/dataset/external/README.md
+app-ts/test/agent-eval/dataset/replay/*.jsonl
+app-ts/test/agent-eval/dataset/replay/.stale-*/
+app-ts/test/agent-eval/dataset/.cache/
+app-ts/test/agent-eval/reports/
+app-ts/test/agent-eval/docker/opencode_go_key.txt

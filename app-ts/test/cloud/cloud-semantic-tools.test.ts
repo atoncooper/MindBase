@@ -51,7 +51,7 @@ function hitBody(overrides: Partial<CloudSemanticHit> = {}): CloudSemanticHit {
     mime_type: "application/pdf",
     file_size: 2048,
     score: 0.87,
-    snippets: ["上传后异步生成摘要", "向量写入 Milvus"],
+    snippets: ["上传后异步生成摘要", "向量写入 pgvector"],
     ...overrides,
   };
 }
@@ -147,7 +147,7 @@ describe("AppCloudClient.searchSemantic", () => {
   it("omits optional query parameters and defaults total to the result count", async () => {
     const fetchMock = stubFetch(200, { mode: "semantic", results: [hitBody()] });
     const client = new AppCloudClient({ baseUrl: BASE, apiKey: "internal-key", timeoutMs: 800 });
-    const out = await client.searchSemantic("42", "milvus");
+    const out = await client.searchSemantic("42", "pgvector");
 
     const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     const parsed = new URL(url);
@@ -160,14 +160,14 @@ describe("AppCloudClient.searchSemantic", () => {
   it("drops malformed result entries instead of failing the whole response", async () => {
     stubFetch(200, { mode: "semantic", total: 2, results: [hitBody(), { upload_uuid: "" }, null] });
     const client = new AppCloudClient({ baseUrl: BASE, apiKey: "internal-key", timeoutMs: 800 });
-    const out = await client.searchSemantic("42", "milvus");
+    const out = await client.searchSemantic("42", "pgvector");
     expect(out.results).toHaveLength(1);
   });
 
   it("maps service failures to AppCloudError with status and detail", async () => {
     stubFetch(503, { detail: "语义检索暂不可用" });
     const client = new AppCloudClient({ baseUrl: BASE, apiKey: "internal-key", timeoutMs: 800 });
-    const err = await client.searchSemantic("42", "milvus").catch((e: unknown) => e);
+    const err = await client.searchSemantic("42", "pgvector").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(AppCloudError);
     expect((err as AppCloudError).status).toBe(503);
     expect((err as AppCloudError).message).toContain("语义检索暂不可用");
@@ -176,7 +176,7 @@ describe("AppCloudClient.searchSemantic", () => {
   it("wraps network failures in AppCloudError", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("connect ECONNREFUSED")));
     const client = new AppCloudClient({ baseUrl: BASE, apiKey: "internal-key", timeoutMs: 800 });
-    const err = await client.searchSemantic("42", "milvus").catch((e: unknown) => e);
+    const err = await client.searchSemantic("42", "pgvector").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(AppCloudError);
     expect((err as AppCloudError).message).toContain("ECONNREFUSED");
   });

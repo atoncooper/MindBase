@@ -51,7 +51,7 @@ configMapGenerator:
       - AI_GATEWAY__BASE_URL=http://higress:8080/v1
 
 # NOTE: mysql-init-sql / apisix-config / openresty-conf / openresty-lua / mysql-conf /
-# mongo-conf / redis-conf / etcd-conf ConfigMaps are NOT generated here — their source
+# mongo-conf / redis-conf / postgres-conf ConfigMaps are NOT generated here — their source
 # files live outside this directory (db/, apisix/, openresty/, deploy/config/), which
 # kustomize's load restrictor forbids referencing. Create them once with kubectl
 # from those files (deploy/config ones are documented in deploy/config/README.md)
@@ -63,9 +63,8 @@ resources:
   - 20-data/mysql-extras.yaml
   - 20-data/mongo.yaml
   - 20-data/redis.yaml
-  - 20-data/etcd.yaml
+  - 20-data/postgres.yaml
   - 20-data/minio.yaml
-  - 20-data/milvus.yaml
   - 30-apps/app-ts.yaml
   - 30-apps/app-user.yaml
   - 30-apps/app-cloud.yaml
@@ -79,8 +78,8 @@ resources:
   # - 30-apps/higress.yaml   # Higress 跑在独立服务器(106.53.220.71)，不随集群部署；恢复时取消注释
   - 30-apps/openresty.yaml
 
-# 数据层节点分工（README §7）：component 常驻启用，把 9 个带 PVC 的数据 workload
-# 钉到 database1/database2（tolerations 配套 dedicated=database 污点）；不想钉节点时注释掉本行
+# 数据层节点分工（README §7）：component 常驻启用，把 6 个带 PVC 的数据 workload
+# 钉到 database1（tolerations 配套 dedicated=database 污点）；不想钉节点时注释掉本行
 components:
   - components/node-split
 
@@ -94,7 +93,7 @@ components:
 #     newTag: latest
 #   - name: atoncooper/mind-base-minio
 #     newTag: latest
-#   - name: milvusdb/milvus
-#     newTag: v2.6.22
+#   - name: pgvector/pgvector
+#     newTag: pg17
 #   - name: mysql
 #     newTag: "8.4"

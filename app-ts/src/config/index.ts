@@ -108,35 +108,89 @@ export interface AppConfig {
     apiKey: string;
   };
   llm: { model: string; /** 后台结构化任务(quiz 出题等)模型:glm flash 对长中文 JSON Schema 遵循度差 */ quizModel: string; temperature: number };
-  embedding: { model: string; dimension: number; batchSize: number };
+  embedding: {
+    model: string;
+    dimension: number;
+    batchSize: number;
+    /** Concurrent embedding batches for one document (results keep input order). */
+    concurrency: number;
+    /** In-process LRU entries for query embeddings; 0 disables the cache. */
+    queryCacheSize: number;
+    /** Reuse embeddings for identical chunk text (sha256) across ingests. */
+    chunkCacheEnabled: boolean;
+  };
   rerank: {
     enabled: boolean;
     model: string;
     timeoutMs: number;
+    /** Hard ceiling of over-recall candidates. */
     topN: number;
+    /** Adaptive over-recall: effective = clamp(k * topNPerK, topNMin, topN). */
+    topNPerK: number;
+    topNMin: number;
+    /** Candidates below this rerank score are dropped (0 = keep all). */
     minRelevanceScore: number;
   };
-  milvus: {
-    address: string;
-    token: string;
+  postgres: {
+    host: string;
+    port: number;
     database: string;
-    collection: string;
-    /** cloud-drive collection searched in parallel (requires its own ingestion) */
-    cloudCollection: string;
-    /** sparse BM25 + dense dual-path retrieval (Milvus 2.5+; schema changes when toggled) */
-    hybridSearch: boolean;
-    dimension: number;
-    indexType: string;
-    metricType: string;
-    nlist: number;
-    nprobe: number;
-    useMonthlyPartitions: boolean;
-    /** Milvus gRPC over TLS (one-way: server cert verified against the dev CA) */
+    user: string;
+    password: string;
+    /** TLS switch (env POSTGRES__SSL; YAML/env placeholders are coerced at connect time) */
     ssl: boolean;
-    /** dev CA bundle used to verify the Milvus server cert (empty = system roots) */
+    /** dev CA bundle used to verify the PostgreSQL server cert (empty = system roots) */
     tlsRootCert: string;
-    /** SNI / SAN name to verify (docker alias; the cert carries service SANs) */
+    /** SNI / SAN name to verify (docker service alias; the cert carries service SANs) */
     tlsServerName: string;
+    /** connection pool ceiling */
+    poolMax: number;
+    connectionTimeoutMs: number;
+    /** per-statement deadline (ms); 0-like values are clamped at connect time */
+    statementTimeoutMs: number;
+  };
+  vector: {
+    /** pgvector chunk table (former vector-store collection) */
+    table: string;
+    /** none = exact scan (recommended below ~1M rows); hnsw = build an HNSW index */
+    indexMode: "none" | "hnsw";
+    hnswM: number;
+    hnswEfConstruction: number;
+    hnswEfSearch: number;
+    /** off | relaxed_order | strict_order (pgvector >= 0.8; older versions fall back with one warning) */
+    iterativeScan: "off" | "relaxed_order" | "strict_order";
+    /** On a dimension mismatch, rename the incompatible table instead of dropping it. */
+    keepRecreatedTable: boolean;
+    /** TTL for cached chunk/document statistics served by /health (ms). */
+    statsCacheTtlMs: number;
+    /** In-process cache TTL for identical searches (ms); 0 disables the cache. */
+    searchCacheTtlMs: number;
+    searchCacheMaxEntries: number;
+    lexical: {
+      /** Fuse a trigram/substring lexical leg with dense results via RRF. */
+      enabled: boolean;
+      /** Candidates taken from the lexical leg before fusion. */
+      candidateLimit: number;
+      /** Minimum pg_trgm similarity for a lexical candidate. */
+      minSimilarity: number;
+      /** Create the GIN(gin_trgm_ops) index on first initialization. */
+      indexEnabled: boolean;
+    };
+    dedupe: {
+      enabled: boolean;
+      /** Max chunks kept per document after rerank (0 = unlimited). */
+      maxChunksPerDocument: number;
+      /** Near-duplicate threshold on normalized text similarity (0 = id-only dedupe). */
+      minTextSimilarity: number;
+    };
+    neighborExpansion: {
+      /** Append adjacent chunks around each hit to restore split context. */
+      enabled: boolean;
+      /** Chunk-index radius to fetch on each side. */
+      radius: number;
+      /** Hard ceiling of chunks after expansion. */
+      maxChunks: number;
+    };
   };
   mongo: {
     uri: string;
@@ -294,7 +348,11 @@ export interface AppConfig {
     /** Vision model id; empty = reuse the OCR vision model. */
     visionModel: string;
   };
-  search: { defaultK: number };
+  search: {
+    defaultK: number;
+    /** Body preview length (characters) in file-level search responses. */
+    previewChars: number;
+  };
   web: {
     maxBytes: number;
     maxRedirects: number;
@@ -321,7 +379,7 @@ export interface AppConfig {
     minTimeoutMs: number;
     /** clamp ceiling — the manager never honors more than 1 hour */
     maxTimeoutMs: number;
-    /** global concurrent tool executions (protects Milvus/Mongo/gateway from fan-out) */
+    /** global concurrent tool executions (protects PostgreSQL/Mongo/gateway from fan-out) */
     maxConcurrent: number;
     /** bounded wait for a free slot before failing fast */
     queueWaitMs: number;

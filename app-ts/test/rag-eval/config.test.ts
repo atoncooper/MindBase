@@ -11,7 +11,7 @@ import {
   loadRagEvalConfig,
   normalizeRagEvalConfig,
   resolveRagEvalConfigPath,
-} from "./config.js";
+} from "./src/config.js";
 
 /**
  * 配置加载器单测：定位优先级（显式 path > RAG_EVAL_CONFIG > 包内默认）、
@@ -72,26 +72,32 @@ describe("loadRagEvalConfig — 包内默认配置", () => {
     expect(cfg.configDir).toBe(dirname(DEFAULT_RAG_EVAL_CONFIG_PATH));
     expect(cfg.version).toBe(1);
 
-    expect(cfg.dataset.path).toBe(resolve(cfg.configDir, "dataset/cloud-drive.jsonl"));
+    expect(cfg.dataset.path).toBe(resolve(cfg.configDir, "dataset/crud-rag/golden.jsonl"));
     expect(cfg.dataset.format).toBe("jsonl");
     expect(cfg.dataset.queryField).toBe("query");
-    expect(cfg.dataset.recordingsDir).toBe(resolve(cfg.configDir, "dataset/recordings"));
+    expect(cfg.dataset.corpusDir).toBe(resolve(cfg.configDir, "dataset/crud-rag/corpus"));
+    expect(cfg.dataset.recordingsDir).toBe(resolve(cfg.configDir, "dataset/crud-rag/recordings"));
 
     expect(cfg.retrieval.k).toEqual([5, 10]);
     expect(cfg.retrieval.defaultK).toBe(8);
-    expect(cfg.retrieval.variants).toEqual([
-      { id: "dense", rerank: false, hybrid: false },
-      { id: "dense-rerank", rerank: true, hybrid: false },
-    ]);
+    expect(cfg.retrieval.variants).toEqual([{ id: "dense", rerank: false, hybrid: false }]);
 
-    expect(cfg.metrics).toEqual(["recall", "hitRate", "mrr", "ndcg"]);
-    expect(cfg.thresholds).toEqual({});
+    expect(cfg.metrics).toEqual(["recall", "hitRate", "mrr", "ndcg", "map"]);
+    expect(cfg.thresholds).toEqual({ "recall@5": 0.6, "map@5": 0.35, "ndcg@10": 0.5 });
     expect(cfg.embedding).toEqual({
-      model: "",
-      dimension: 0,
-      baseUrl: null,
-      apiKey: null,
-      cacheDir: resolve(cfg.configDir, "dataset/.cache/embeddings"),
+      model: "bge-m3",
+      dimension: 1024,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      apiKey: "ollama",
+      cacheDir: resolve(cfg.configDir, "dataset/crud-rag/.cache/embeddings"),
+    });
+    expect(cfg.storage).toMatchObject({
+      host: "127.0.0.1",
+      port: 55432,
+      database: "rag_eval",
+      user: "rager",
+      password: "rag_eval_pw",
+      ssl: false,
     });
     expect(cfg.judge).toEqual({
       enabled: false,
@@ -102,7 +108,7 @@ describe("loadRagEvalConfig — 包内默认配置", () => {
       minScore: 0,
       rubricPath: null,
     });
-    expect(cfg.run).toEqual({ mode: "offline", concurrency: 2, timeoutMs: 30000 });
+    expect(cfg.run).toEqual({ mode: "offline", concurrency: 4, ingestConcurrency: 2, timeoutMs: 120000 });
     expect(cfg.report.formats).toEqual(["json", "markdown"]);
     expect(cfg.report.dir).toBe(resolve(cfg.configDir, "reports"));
   });
@@ -143,7 +149,7 @@ describe("loadRagEvalConfig — 定位优先级与路径解析", () => {
       configPath,
       stringifyYaml({
         version: 1,
-        dataset: { path: "../data/cases.jsonl", recordingsDir: "./recordings" },
+        dataset: { path: "../data/cases.jsonl", corpusDir: "./corpus", recordingsDir: "./recordings" },
         retrieval: { k: [3], variants: [{ id: "dense" }] },
         judge: { enabled: true, model: "z-ai/glm-5.3-flash", apiKey: "sk-test", maxCases: 3, rubricPath: "./rubric.md" },
         report: { dir: "../out" },
@@ -154,6 +160,7 @@ describe("loadRagEvalConfig — 定位优先级与路径解析", () => {
     const cfg = loadRagEvalConfig({ path: configPath });
 
     expect(cfg.dataset.path).toBe(resolve(root, "data", "cases.jsonl"));
+    expect(cfg.dataset.corpusDir).toBe(resolve(configDir, "corpus"));
     expect(cfg.dataset.recordingsDir).toBe(resolve(configDir, "recordings"));
     expect(cfg.judge.rubricPath).toBe(resolve(configDir, "rubric.md"));
     expect(cfg.report.dir).toBe(resolve(root, "out"));
@@ -453,13 +460,13 @@ describe("judge — apiKey / model / baseUrl 由配置提供", () => {
 
 describe("embedding — 模型、维度与网关覆盖", () => {
   it("缺省 = 复用生产口径（model 空、dimension 0、网关为空）", () => {
-    const cfg = loadRagEvalConfig({ env: {} });
+    const cfg = loadRagEvalConfig({ path: writeConfig(baseConfig()), env: {} });
     expect(cfg.embedding).toEqual({
       model: "",
       dimension: 0,
       baseUrl: null,
       apiKey: null,
-      cacheDir: resolve(cfg.configDir, "dataset/.cache/embeddings"),
+      cacheDir: resolve(dirname(cfg.sourcePath), "dataset/.cache/embeddings"),
     });
   });
 
@@ -597,7 +604,7 @@ describe("schema — 默认值与归一化", () => {
       minScore: 0,
       rubricPath: null,
     });
-    expect(cfg.run).toEqual({ mode: "offline", concurrency: 2, timeoutMs: 30000 });
+    expect(cfg.run).toEqual({ mode: "offline", concurrency: 4, ingestConcurrency: 2, timeoutMs: 30000 });
     expect(cfg.report).toEqual({ formats: ["json"], dir: resolve(dirname(cfg.sourcePath), "reports") });
   });
 
@@ -619,3 +626,124 @@ describe("schema — 默认值与归一化", () => {
     );
   });
 });
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// storage（独立 pgvector 评估库）
+// ---------------------------------------------------------------------------
+
+describe("storage 段", () => {
+  it("缺省为 null（复用生产 config.postgres）", () => {
+    const cfg = normalizeRagEvalConfig(baseConfig(), {
+      configPath: join(tempDir(), "rag-eval.config.yaml"),
+    });
+    expect(cfg.storage).toBeNull();
+  });
+
+  it("解析独立评估库（连接参数全部直写在配置里）并按配置目录绝对化 tlsRootCert", () => {
+    const root = tempDir();
+    const cfg = normalizeRagEvalConfig(
+      baseConfig({
+        storage: {
+          host: "127.0.0.1",
+          port: 55432,
+          database: "rag_eval",
+          user: "rager",
+          password: "rag_eval_pw",
+          ssl: false,
+          tlsRootCert: "./certs/dev-ca.crt",
+          poolMax: 4,
+        },
+      }),
+      { configPath: join(root, "rag-eval.config.yaml") },
+    );
+    expect(cfg.storage).toMatchObject({
+      host: "127.0.0.1",
+      port: 55432,
+      database: "rag_eval",
+      user: "rager",
+      password: "rag_eval_pw",
+      ssl: false,
+      poolMax: 4,
+    });
+    expect(cfg.storage?.tlsRootCert).toBe(resolve(root, "certs/dev-ca.crt"));
+  });
+
+  it("storage 未配置字段走 schema 默认值", () => {
+    const cfg = normalizeRagEvalConfig(
+      baseConfig({ storage: { host: "127.0.0.1" } }),
+      { configPath: join(tempDir(), "rag-eval.config.yaml") },
+    );
+    expect(cfg.storage).toMatchObject({
+      host: "127.0.0.1",
+      port: 55432,
+      database: "rag_eval",
+      user: "rager",
+      password: "",
+      ssl: false,
+      tlsRootCert: "",
+      tlsServerName: "",
+      poolMax: 4,
+      connectionTimeoutMs: 5000,
+      statementTimeoutMs: 15000,
+    });
+  });
+
+  it("storage 未知字段 → config_invalid（严格校验）", () => {
+    expectConfigError(
+      () =>
+        normalizeRagEvalConfig(baseConfig({ storage: { host: "127.0.0.1", unknown: 1 } }), {
+          configPath: join(tempDir(), "rag-eval.config.yaml"),
+        }),
+      "config_invalid",
+    );
+  });
+});
+
+describe("thresholds — map 指标", () => {
+  it("map@k 可作为门禁阈值", () => {
+    const cfg = loadRagEvalConfig({
+      path: writeConfig(
+        baseConfig({ metrics: ["recall", "map"], thresholds: { "map@5": 0.5 } }),
+      ),
+      env: {},
+    });
+    expect(cfg.thresholds).toEqual({ "map@5": 0.5 });
+  });
+});
+describe("generation 配置", () => {
+  it("默认关闭且参数有安全默认值", () => {
+    const cfg = normalizeRagEvalConfig(baseConfig(), { configPath: join(tempDir(), "cfg.yaml") });
+    expect(cfg.generation).toMatchObject({
+      enabled: false,
+      model: "",
+      baseUrl: null,
+      apiKey: null,
+      maxContextChars: 6000,
+      maxTokens: 512,
+      temperature: 0,
+      timeoutMs: 60000,
+    });
+  });
+
+  it("enabled=true 但未配 model → config_invalid", () => {
+    expectConfigError(
+      () =>
+        normalizeRagEvalConfig(baseConfig({ generation: { enabled: true } }), {
+          configPath: join(tempDir(), "cfg.yaml"),
+        }),
+      "config_invalid",
+    );
+  });
+
+  it("baseUrl 与 apiKey 必须成对", () => {
+    expectConfigError(
+      () =>
+        normalizeRagEvalConfig(
+          baseConfig({ generation: { baseUrl: "http://127.0.0.1:11434/v1" } }),
+          { configPath: join(tempDir(), "cfg.yaml") },
+        ),
+      "config_invalid",
+    );
+  });
+});
+

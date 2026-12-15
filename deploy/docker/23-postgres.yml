@@ -1,0 +1,45 @@
+# PostgreSQL 17 + pgvector 向量库（app-ts RAG：库 mind_base_ts / 表 cloud_drive_chunks）—— server2
+#   docker compose --env-file ../../.env -f 23-postgres.yml up -d
+#
+# 替代旧向量库服务（旧服务及其元数据配置库已删除）：向量是派生数据，切换后由
+# app-cloud 的 cloud_vector_tasks 全量重灌，不迁移旧向量库数据卷。
+# TLS：服务端仅 hostssl（pg_hba.conf），证书由 server1 的 00-certs（共享 dev CA）生成，
+#      随 secrets/ 一起拷到 server2；私钥权限由 gen-certs.sh 处理（postgres uid 0600）。
+name: mb-postgres
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: mind-base-postgres
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    environment:
+      - POSTGRES_USER=mindbase
+      - POSTGRES_PASSWORD=${POSTGRES__PASSWORD:?err_POSTGRES__PASSWORD_not_set_in_.env}
+      - POSTGRES_DB=mind_base_ts
+      - PGDATA=/var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    mem_limit: 4g
+    cpus: 2.0
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../../deploy/config/postgresql/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ../../deploy/config/postgresql/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ../../deploy/config/postgresql/init/01-vector.sql:/docker-entrypoint-initdb.d/01-vector.sql:ro
+      - ../../secrets/certs/postgres:/certs:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U mindbase -d mind_base_ts"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - mind-base-overlay
+
+volumes:
+  postgres_data: {}
+
+networks:
+  mind-base-overlay:
+    external: true
+    name: mind-base-overlay

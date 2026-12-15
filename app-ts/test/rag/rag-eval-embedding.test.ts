@@ -4,10 +4,10 @@ import {
   RagEvalRuntimeError,
   assertEmbeddingDimension,
   resolveEvalEmbeddingModel,
-} from "../rag-eval/rag-runtime.js";
+} from "../rag-eval/src/rag-runtime.js";
 
 /**
- * 评测 embedding 口径的纯函数契约（不连 Milvus / 网关）：
+ * 评测 embedding 口径的纯函数契约（不连 PostgreSQL / 网关）：
  *  - 模型：显式覆盖 > app-ts 生产配置；
  *  - 维度：期望 0 = 不校验；>0 时必须与探测值一致（防串库）。
  */

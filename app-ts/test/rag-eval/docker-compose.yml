@@ -1,0 +1,40 @@
+# RAG/Agent 评测专用基础设施（与仓库根 compose 解耦，不依赖生产库）。
+#
+#   docker compose -f test/rag-eval/docker-compose.yml up -d
+#
+# 只启动一个独立的 pgvector 评估库：本机回环端口 55432，数据卷独立，
+# 不会被生产 RAG 数据污染；评估表由 rag-eval 运行时自动创建（<生产表>_eval）。
+name: mindbase-rag-eval
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: rag-eval-postgres
+    restart: unless-stopped
+    # 评估库只用于批量写/查，牺牲持久性换吞吐（数据可随时重灌）
+    command:
+      - postgres
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+    environment:
+      POSTGRES_USER: rager
+      POSTGRES_PASSWORD: rag_eval_pw
+      POSTGRES_DB: rag_eval
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - rag_eval_pgdata:/var/lib/postgresql/data
+      - ./docker/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -h 127.0.0.1 -p 5432"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  rag_eval_pgdata:
+    name: mindbase_rag_eval_pgdata

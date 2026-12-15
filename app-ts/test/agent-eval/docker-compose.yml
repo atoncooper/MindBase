@@ -1,0 +1,383 @@
+# =============================================================================
+# 通用 Agent 评测：只提供 sandbox + 存储，不包含 agent 本体/网关/业务服务
+#
+# 通用 agent 的测试环境应保持最小：
+#   - sandbox：代码执行/文件能力
+#   - storage：MySQL（sandbox 状态）+ MinIO（对象/产物）
+#
+#   docker compose -f test/agent-eval/docker-compose.yml up -d
+#   curl http://127.0.0.1:18017/health
+#   MinIO: http://127.0.0.1:19000（console 19001）
+#
+# 被测 agent 由你单独启动（进程或容器），agent-eval 的 live.baseUrl 指向它；
+# 本 compose 只负责它依赖的工具环境。
+# =============================================================================
+
+name: mindbase-agent-eval
+
+networks:
+  eval-net:
+    driver: bridge
+
+volumes:
+  eval_mysql:
+  eval_minio:
+  opensandbox_data:
+  eval_mongo:
+  eval_postgres:
+  eval_app_ts_logs:
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: mindbase-agent-eval-mysql
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: eval-root-pass
+      MYSQL_DATABASE: mind_base
+      MYSQL_USER: sandbox
+      MYSQL_PASSWORD: eval-db-pass
+    volumes:
+      - eval_mysql:/var/lib/mysql
+      - ../../../db/system.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -peval-root-pass --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    networks: [eval-net]
+
+  minio:
+    image: atoncooper/mind-base-minio:latest
+    pull_policy: never
+    container_name: mindbase-agent-eval-minio
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: eval-minio
+      MINIO_ROOT_PASSWORD: eval-minio-pass
+    volumes:
+      - eval_minio:/data
+      - ../../../secrets/certs/minio:/root/.minio/certs:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fk", "https://127.0.0.1:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    ports:
+      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:19001:9001"
+    networks: [eval-net]
+
+  opensandbox-server:
+    image: sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server:release-1.2.0
+    container_name: mindbase-agent-eval-opensandbox
+    restart: unless-stopped
+    environment:
+      OPENSANDBOX_SERVER_API_KEY: eval-opensandbox
+      SANDBOX_CONFIG_PATH: /etc/opensandbox/config.toml
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ../../../deploy/docker/opensandbox/config.toml:/etc/opensandbox/config.toml:ro
+      - opensandbox_data:/root/.opensandbox
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks: [eval-net]
+
+  app-sandbox:
+    image: atoncooper/mind-base-app-sandbox:latest
+    pull_policy: never
+    container_name: mindbase-agent-eval-app-sandbox
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      opensandbox-server:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18017:8017"
+    environment:
+      SANDBOX__DATABASE__DSN: mysql+aiomysql://sandbox:eval-db-pass@mysql:3306/mind_base
+      SANDBOX__AUTH__API_KEY: eval-sandbox-key
+      APISIX_CONSUMER_KEY: eval-sandbox-key
+      SANDBOX__RUNTIME__TYPE: opensandbox
+      SANDBOX__RUNTIME__OPENSANDBOX__LIFECYCLE_BASE_URL: http://opensandbox-server:8080/v1
+      SANDBOX__RUNTIME__OPENSANDBOX__API_KEY: eval-opensandbox
+      SANDBOX__RUNTIME__IMAGE: mindbase-sandbox-python:3.12-hardened
+      SANDBOX__RUNTIME__RESOURCES__CPU: "1"
+      SANDBOX__RUNTIME__RESOURCES__MEMORY: 1Gi
+      SANDBOX__ARTIFACTS__STORE: minio
+      MINIO__ENDPOINT: https://minio:9000
+      MINIO__ACCESS_KEY: eval-minio
+      MINIO__SECRET_KEY: eval-minio-pass
+      MINIO__SECURE: "true"
+      MINIO__BUCKET: sandbox-artifacts
+      SANDBOX__LOG__OUTPUT: stdout
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+    volumes:
+      - ../../../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    networks: [eval-net]
+
+# =============================================================================
+# 可选：独立 app-ts（--profile app）
+#
+#   docker compose --profile app up -d
+#
+# 此 profile 不依赖外部 app-ts、不需要 APISIX/Higress；主模型经本地
+# ai-gateway 直连 OpenCode Go，embedding 走宿主机 Ollama bge-m3。
+# =============================================================================
+
+  mongo:
+    image: mongo:7
+    container_name: mindbase-agent-eval-mongo
+    profiles: ["app"]
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: eval-mongo-pass
+    volumes:
+      - eval_mongo:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"db.adminCommand('ping').ok\" | grep 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    networks: [eval-net]
+
+  redis:
+    image: redis:7-alpine
+    container_name: mindbase-agent-eval-redis
+    profiles: ["app"]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [eval-net]
+
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: mindbase-agent-eval-postgres
+    profiles: ["app"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mindbase
+      POSTGRES_PASSWORD: eval-pg-pass
+      POSTGRES_DB: mind_base_ts
+    volumes:
+      - eval_postgres:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U mindbase -d mind_base_ts"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    networks: [eval-net]
+
+  ai-gateway:
+    image: node:22-alpine
+    container_name: mindbase-agent-eval-ai-gateway
+    profiles: ["app"]
+    restart: unless-stopped
+    command: ["node", "/app/ai-gateway.mjs"]
+    working_dir: /app
+    environment:
+      PORT: "8080"
+      OPENCODE_GO_BASE_URL: https://opencode.ai/inference/go/openai/v1
+      OPENCODE_GO_API_KEY_FILE: /run/secrets/opencode_go_key
+      OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
+      OPENCODE_SESSION_ID: ses_mindbase_agent_eval
+    volumes:
+      - ./docker/ai-gateway.mjs:/app/ai-gateway.mjs:ro
+      - ./docker/opencode_go_key.txt:/run/secrets/opencode_go_key:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:18080:8080"
+    networks: [eval-net]
+
+  app-cloud:
+    image: atoncooper/mind-base-app-cloud:latest
+    pull_policy: never
+    container_name: mindbase-agent-eval-app-cloud
+    profiles: ["app"]
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      APPCLOUD__RDBMS__URL: mysql+aiomysql://sandbox:eval-db-pass@mysql:3306/mind_base
+      MONGO__URI: mongodb://admin:eval-mongo-pass@mongo:27017/?authSource=admin
+      REDIS__URL: redis://redis:6379/0
+      MINIO__ENDPOINT: http://minio:9000
+      MINIO__ACCESS_KEY: eval-minio
+      MINIO__SECRET_KEY: eval-minio-pass
+      MINIO__SECURE: "false"
+      MINIO__BUCKET: drive-videos
+      APPCLOUD__APP_TS__BASE_URL: http://app-ts:8000
+      APPCLOUD__APP_TS__API_KEY: eval-internal-key
+      APPCLOUD__INTERNAL__API_KEY: eval-internal-key
+      APISIX_CONSUMER_KEY: eval-internal-key
+      APPCLOUD__LOG__OUTPUT: stdout
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+    volumes:
+      - ../../../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    networks: [eval-net]
+
+  app-content:
+    image: atoncooper/mind-base-app-content:latest
+    pull_policy: never
+    container_name: mindbase-agent-eval-app-content
+    profiles: ["app"]
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      CONTENT__DATABASE__MYSQL__URL: mysql+aiomysql://sandbox:eval-db-pass@mysql:3306/mind_base
+      CONTENT__DATABASE__MONGO__URI: mongodb://admin:eval-mongo-pass@mongo:27017/?authSource=admin
+      CONTENT__DATABASE__MONGO__DATABASE: mind_base
+      CONTENT__DATABASE__MONGO__BOARD_DATABASE: MindBase
+      CONTENT__DATABASE__REDIS__URL: redis://redis:6379/0
+      CONTENT__DATABASE__REDIS__KEY_PREFIX: "mind-base:"
+      CONTENT__SERVER__TLS__ENABLED: "true"
+      CONTENT__SERVER__TLS__CERT: /app/certs/server.crt
+      CONTENT__SERVER__TLS__KEY: /app/certs/server.key
+      CONTENT__ALLOW_INSECURE_HTTP: "true"
+      CONTENT__INTERNAL_API_KEY: eval-internal-key
+      CONTENT__LOG__OUTPUT: stdout
+    volumes:
+      - ../../../secrets/certs/app-content:/app/certs:ro
+    networks: [eval-net]
+
+  app-content-mcp:
+    image: atoncooper/mind-base-app-content-mcp:latest
+    pull_policy: never
+    container_name: mindbase-agent-eval-app-content-mcp
+    profiles: ["app"]
+    restart: unless-stopped
+    depends_on:
+      content-gw:
+        condition: service_started
+    environment:
+      # 经 content-gw 注入 X-Internal-Key（等价于生产 APISIX 的 proxy-rewrite）；
+      # 直连 app-content 会因缺少该头而 401 invalid internal credentials。
+      CONTENTMCP__UPSTREAM__BASE_URL: http://content-gw:8080
+      CONTENTMCP__UPSTREAM__API_KEY: eval-internal-key
+      CONTENTMCP__SERVER__SERVICE_API_KEY: eval-internal-key
+      CONTENTMCP__SERVER__TLS__ENABLED: "false"
+      CONTENTMCP__LOG__OUTPUT: stdout
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+    volumes:
+      - ../../../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    networks: [eval-net]
+
+  content-gw:
+    # 评测专用 APISIX 替身：转发到 app-content 并注入 X-Internal-Key。
+    image: node:22-alpine
+    container_name: mindbase-agent-eval-content-gw
+    profiles: ["app"]
+    restart: unless-stopped
+    command: ["node", "/app/content-gw.mjs"]
+    working_dir: /app
+    depends_on:
+      app-content:
+        condition: service_started
+    environment:
+      PORT: "8080"
+      CONTENT_BASE_URL: https://app-content:8004
+      CONTENT_INTERNAL_KEY: eval-internal-key
+      CONTENT_CA_FILE: /etc/ssl/certs/ca-certificates.crt
+    volumes:
+      - ./docker/content-gw.mjs:/app/content-gw.mjs:ro
+      - ../../../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    ports:
+      # 只给本机 seed/preflight 使用，不对外暴露
+      - "127.0.0.1:18019:8080"
+    networks: [eval-net]
+
+  app-ts:
+    image: atoncooper/mind-base-app-ts:latest
+    pull_policy: never
+    container_name: mindbase-agent-eval-app-ts
+    profiles: ["app"]
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      app-cloud:
+        condition: service_started
+      app-content:
+        condition: service_started
+      content-gw:
+        condition: service_started
+      app-content-mcp:
+        condition: service_started
+      app-sandbox:
+        condition: service_started
+      ai-gateway:
+        condition: service_started
+    ports:
+      - "127.0.0.1:18000:8000"
+    volumes:
+      - eval_app_ts_logs:/app/logs
+      - ./docker/model.json:/app/config/model.json:ro
+      # 非敏感 app-ts 配置走 YAML 覆盖层（default.yaml → config.yaml → env）；
+      # POSTGRES__SSL / LLM__MODEL / EMBEDDING__MODEL 等不再放 environment。
+      - ./docker/app-ts.eval.yaml:/app/config/config.yaml:ro
+      - ../../../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
+    environment:
+      # 只放密钥/连接串；非敏感配置见 docker/app-ts.eval.yaml
+      # 镜像里可能残留生产 app-ts/.env；禁用 dotenv，确保 YAML 覆盖层生效
+      APP_TS_ENV_DISABLED: "1"
+      APISIX_CONSUMER_KEY: eval-internal-key
+      INTERNAL__API_KEY: eval-internal-key
+      POSTGRES__PASSWORD: eval-pg-pass
+      MONGO__URI: mongodb://admin:eval-mongo-pass@mongo:27017/?authSource=admin
+      MINIO__ACCESS_KEY: eval-minio
+      MINIO__SECRET_KEY: eval-minio-pass
+      AI_GATEWAY__API_KEY: eval-proxy
+      CONTENT_MCP__API_KEY: eval-internal-key
+      SANDBOX__API_KEY: eval-sandbox-key
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"fetch('http://127.0.0.1:8000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks: [eval-net]

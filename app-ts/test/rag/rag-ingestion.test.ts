@@ -9,7 +9,7 @@ import { config } from "../../src/config/index.js";
 /**
  * RagIngestionService (app-cloud → app-ts orchestration) with fake ports:
  *  - ingest: pull full text from app-cloud → shared RAG core → chunk count
- *  - short/empty text → 422; app-cloud failure → 502; Milvus down → 503
+ *  - short/empty text → 422; app-cloud failure → 502; vector store down → 503
  *  - delete / search are thin pass-throughs; search maps hits and drops
  *    excludeUploadUuid (similar-files semantics)
  */
@@ -18,6 +18,7 @@ interface RagFakeOptions {
   available?: boolean;
   chunks?: number;
   docs?: Document[];
+  degraded?: boolean;
   addError?: Error;
   searchError?: Error;
   deleteError?: Error;
@@ -37,7 +38,11 @@ function fakeRag(opts: RagFakeOptions = {}) {
     async search(query: string, k: number, filter: Record<string, unknown>) {
       searchCalls.push({ query, k, filter });
       if (opts.searchError) throw opts.searchError;
-      return opts.docs ?? [];
+      const exclude = typeof filter.excludeUploadUuid === "string" ? filter.excludeUploadUuid : "";
+      const documents = (opts.docs ?? []).filter(
+        (doc) => exclude.length === 0 || doc.metadata.uploadUuid !== exclude,
+      );
+      return { documents, degraded: opts.degraded ?? false };
     },
     async deleteCloudVectors(uploadUuid: string) {
       deleteCalls.push(uploadUuid);
@@ -173,7 +178,7 @@ describe("RagIngestionService.search", () => {
       metadata: { chunkId: "u1:0", uploadUuid: "u1", title: "架构" },
     },
     {
-      text: "Milvus 存储向量",
+      text: "向量库存储向量",
       score: 0.7,
       metadata: { chunkId: "u2:1", uploadUuid: "u2", title: "架构" },
     },
@@ -194,7 +199,7 @@ describe("RagIngestionService.search", () => {
     expect(searchCalls[0].filter).toEqual({ uid: "42" });
     expect(result.hits).toEqual([
       { uploadUuid: "u1", chunkId: "u1:0", text: "云盘上传后异步解析", score: 0.9, rerankScore: 0.8 },
-      { uploadUuid: "u2", chunkId: "u2:1", text: "Milvus 存储向量", score: 0.7 },
+      { uploadUuid: "u2", chunkId: "u2:1", text: "向量库存储向量", score: 0.7 },
       { uploadUuid: "u2", chunkId: "u2:2", text: "同文件的其他块", score: 0.5 },
     ]);
   });
@@ -206,10 +211,19 @@ describe("RagIngestionService.search", () => {
     expect(searchCalls[0].filter).toEqual({ uid: "42", uploadUuids: ["u1", "u2"] });
   });
 
-  it("drops excludeUploadUuid from the hits (similar files)", async () => {
-    const { service } = makeService({ rag: { docs } });
+  it("pushes excludeUploadUuid into the filter (similar files)", async () => {
+    const { service, searchCalls } = makeService({ rag: { docs } });
     const result = await service.search({ uid: "42", query: "RNN", excludeUploadUuid: "u1" });
+    expect(searchCalls[0].filter).toEqual({ uid: "42", excludeUploadUuid: "u1" });
     expect(result.hits.map((hit) => hit.uploadUuid)).toEqual(["u2", "u2"]);
+  });
+
+  it("maps degraded retrieval to 503 instead of an empty hit list", async () => {
+    const { service } = makeService({ rag: { docs, degraded: true } });
+    const err = await failure(service.search({ uid: "42", query: "RNN" }));
+    expect(err.status).toBe(503);
+    expect(err.code).toBe("rag_unavailable");
+    expect(err.message).toContain("检索暂不可用");
   });
 
   it("maps an unscoped search to 400 and other retrieval failures to 503", async () => {
@@ -217,7 +231,7 @@ describe("RagIngestionService.search", () => {
     const scopeErr = await failure(scope.service.search({ uid: "", query: "RNN" }));
     expect(scopeErr.status).toBe(400);
 
-    const down = makeService({ rag: { searchError: new Error("milvus down") } });
+    const down = makeService({ rag: { searchError: new Error("vector store down") } });
     const downErr = await failure(down.service.search({ uid: "42", query: "RNN" }));
     expect(downErr.status).toBe(503);
   });

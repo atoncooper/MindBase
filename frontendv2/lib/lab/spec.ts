@@ -119,7 +119,7 @@ export const DEMO_DIAGRAM: DiagramSpec = {
     { id: "user", label: "用户提问", x: 0, y: 96, w: 118, h: 52, shape: "round" },
     { id: "router", label: "AgentHarness\n路由 + ReAct", x: 150, y: 90, w: 152, h: 64, shape: "round", tone: "accent" },
     { id: "plan", label: "plan 工具\n步骤规划", x: 150, y: 0, w: 140, h: 48 },
-    { id: "search", label: "vector_search\nMilvus 召回", x: 336, y: 10, w: 140, h: 52, tone: "success" },
+    { id: "search", label: "vector_search\npgvector 召回", x: 336, y: 10, w: 140, h: 52, tone: "success" },
     { id: "rerank", label: "Rerank 精排", x: 336, y: 92, w: 128, h: 48, tone: "success" },
     { id: "tool", label: "工具层\n笔记 / 白板 / 代码", x: 336, y: 176, w: 140, h: 52 },
     { id: "llm", label: "LLM 生成\n流式输出", x: 496, y: 90, w: 132, h: 56, shape: "round", tone: "accent" },

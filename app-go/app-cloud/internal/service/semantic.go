@@ -37,8 +37,11 @@ import (
 var ErrSemanticUnavailable = errors.New("语义检索暂不可用")
 
 const (
-	semanticMaxSnippets     = 3
-	semanticSnippetRunes    = 200
+	semanticMaxSnippets = 3
+	// semanticSnippetRunes is the per-snippet preview budget. A result carries a
+	// few snippets per file instead of the full chunk, so 500 runes keeps a
+	// paragraph of file-level context without inflating the search payload.
+	semanticSnippetRunes    = 500
 	semanticOverfetchFactor = 4
 	semanticMinFetch        = 20
 	semanticMaxFetch        = 100

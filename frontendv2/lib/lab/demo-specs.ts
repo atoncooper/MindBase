@@ -24,7 +24,7 @@ export const DEMO_DIAGRAM: DiagramSpec = {
     { id: "user", label: "用户提问", x: 0, y: 96, w: 118, h: 52, shape: "round" },
     { id: "router", label: "AgentHarness\n路由 + ReAct", x: 150, y: 90, w: 152, h: 64, shape: "round", tone: "accent" },
     { id: "plan", label: "plan 工具\n步骤规划", x: 150, y: 0, w: 140, h: 48 },
-    { id: "search", label: "vector_search\nMilvus 召回", x: 336, y: 10, w: 140, h: 52, tone: "success" },
+    { id: "search", label: "vector_search\npgvector 召回", x: 336, y: 10, w: 140, h: 52, tone: "success" },
     { id: "rerank", label: "Rerank 精排", x: 336, y: 92, w: 128, h: 48, tone: "success" },
     { id: "tool", label: "工具层\n笔记 / 白板 / 代码", x: 336, y: 176, w: 140, h: 52 },
     { id: "llm", label: "LLM 生成\n流式输出", x: 496, y: 90, w: 132, h: 56, shape: "round", tone: "accent" },
@@ -66,9 +66,9 @@ export const DEMO_COMPARISON: ComparisonSpec = {
   items: [
     {
       name: "Milvus",
-      summary: "专用向量数据库，当前生产环境已在用",
-      pros: ["十亿级向量检索性能稳定", "原生支持 IVF / HNSW 多索引", "已有现成的运维与备份流程"],
-      cons: ["独立组件，部署与监控成本较高", "小众查询需自行封装"],
+      summary: "专用向量数据库，2026-12 已从本栈退役",
+      pros: ["十亿级向量检索性能稳定", "原生支持 IVF / HNSW 多索引"],
+      cons: ["独立组件，部署与监控成本高", "备份/升级需要专门知识", "小众查询需自行封装"],
       attrs: [
         { label: "部署复杂度", value: "中" },
         { label: "召回延迟", value: "约 35ms" },
@@ -77,7 +77,7 @@ export const DEMO_COMPARISON: ComparisonSpec = {
     },
     {
       name: "pgvector",
-      summary: "复用现有 MySQL 迁移到 PostgreSQL 的运维经验",
+      summary: "复用现有关系库的运维经验，已选为本栈向量库",
       pros: ["与业务表同库，事务一致性好", "接入成本最低", "备份恢复沿用数据库方案"],
       cons: ["千万级以上需精细调参", "混合检索能力弱于专用库"],
       attrs: [
@@ -99,5 +99,5 @@ export const DEMO_COMPARISON: ComparisonSpec = {
     },
   ],
   recommendation:
-    "短期内继续使用 Milvus（迁移风险最低）；若后续需要强事务一致或降低运维面，可先在非核心检索试点 pgvector，再评估整体迁移。",
+    "已决定迁移到 pgvector：本栈规模（约 120 万 chunk 以内）下精确检索 / HNSW 都够用，事务一致性与运维面收益更关键；Milvus 于 2026-12 退役。",
 };

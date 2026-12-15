@@ -1,0 +1,133 @@
+# PostgreSQL 17 + pgvector — app-ts 向量库（库 mind_base_ts，表 cloud_drive_chunks）。
+# 替代旧向量库（及其网关配置库依赖）：APISIX 已 standalone，向量数据是派生数据、切换后全量重灌。
+# 服务端仅 hostssl（见 deploy/config/postgresql/pg_hba.conf）：
+#   证书 Secret postgres-tls（dev CA 签发，SAN 含 postgres）；
+#   配置 ConfigMap postgres-conf（postgresql.conf / pg_hba.conf / 01-vector.sql，§1b 手工创建）。
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels:
+    app: postgres
+spec:
+  clusterIP: None          # headless: StatefulSet identity + stable DNS
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      # 优雅关停：等 checkpoint / smart shutdown
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # PostgreSQL 启动时校验服务器私钥：必须是数据库用户（postgres, uid 999）所有且 0600，
+        # 而 Secret 卷文件是 root:root。先把证书复制进 emptyDir 并修正属主/权限。
+        - name: tls-perms
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - >-
+              cp /tls-src/server.crt /tls-src/server.key /tls-src/dev-ca.crt /tls/ &&
+              chown 999:999 /tls/server.crt /tls/server.key /tls/dev-ca.crt &&
+              chmod 0644 /tls/server.crt /tls/dev-ca.crt &&
+              chmod 0600 /tls/server.key
+          volumeMounts:
+            - name: postgres-tls-src
+              mountPath: /tls-src
+              readOnly: true
+            - name: postgres-tls
+              mountPath: /tls
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:pg17
+          imagePullPolicy: IfNotPresent
+          # 服务端参数全部在 ConfigMap postgres-conf；PGDATA 用子目录（与 compose 一致）。
+          command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+          env:
+            - name: POSTGRES_USER
+              value: mindbase
+            - name: POSTGRES_DB
+              value: mind_base_ts
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            # .env 新增的唯一数据面密钥（mindbase-env Secret 由 .env 生成）
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: POSTGRES__PASSWORD }
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: postgres-conf
+              mountPath: /etc/postgresql/postgresql.conf
+              subPath: postgresql.conf
+              readOnly: true
+            - name: postgres-conf
+              mountPath: /etc/postgresql/pg_hba.conf
+              subPath: pg_hba.conf
+              readOnly: true
+            - name: postgres-conf
+              mountPath: /docker-entrypoint-initdb.d/01-vector.sql
+              subPath: 01-vector.sql
+              readOnly: true
+            - name: postgres-tls
+              mountPath: /certs
+              readOnly: true
+          # startupProbe 门控首次启动（initdb + CA 生成 + init SQL，预算 150s）
+          startupProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "mindbase", "-d", "mind_base_ts"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "mindbase", "-d", "mind_base_ts"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "mindbase", "-d", "mind_base_ts"]
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 250m, memory: 1Gi }
+            limits: { cpu: "2", memory: 4Gi }
+      volumes:
+        - name: postgres-conf
+          configMap:
+            name: postgres-conf
+        - name: postgres-tls-src
+          secret:
+            secretName: postgres-tls
+        - name: postgres-tls
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        # storageClassName: local-path   # ← 运维按需指定；缺省用集群默认 SC
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi

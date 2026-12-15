@@ -210,7 +210,7 @@ func main() {
 	// AI core: chunking/embedding/vector writes/semantic retrieval live in
 	// app-ts. One client serves both the ingest pipeline (write path) and the
 	// semantic read path; app-cloud itself never chunks, embeds or talks to
-	// Milvus. Boot does not depend on app-ts being reachable: ingest/search
+	// the vector store. Boot does not depend on app-ts being reachable: ingest/search
 	// failures degrade per call (failed task / 503) exactly as before.
 	apptsClient := appts.New(cfg.AppTS)
 	var searchSvc *service.SearchService

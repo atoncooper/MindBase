@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ================================================================
-# server1（边缘层）一键启动：证书 -> etcd -> minio -> apisix -> frontend -> openresty（网络别名 nginx）
+# server1（边缘层）一键启动：证书 -> minio -> apisix -> frontend -> openresty（网络别名 nginx）
 # 前提：仓库在本机 deploy/docker 的上两级（../../）；swarm 已建；overlay 已创建
 #   docker network create -d overlay --attachable mind-base-overlay
 # 用法：bash start-frontend.sh [--pull]
@@ -41,22 +41,21 @@ wait_ready() { # 容器名 [超时秒]
   echo "TIMEOUT(last=$st) —— docker logs $c 排查"; return 0
 }
 
-echo "==> [1/6] 证书（Subject 完整；改 MB_CERT_HOST 后自动按新 SAN 重签，或 MB_CERT_FORCE=1 全量重签）"
+echo "==> [1/5] 证书（Subject 完整；改 MB_CERT_HOST 后自动按新 SAN 重签，或 MB_CERT_FORCE=1 全量重签）"
 docker compose --env-file ../../.env -f 00-certs.yml up cert-gen
 
-echo "==> [2/6] etcd"
-up 11-etcd.yml etcd;                 wait_ready mind-base-etcd
+# 注：APISIX 已切 standalone（配置 = 渲染进镜像/容器的 apisix.yaml），不再需要独立配置库。
 
-echo "==> [3/6] minio"
+echo "==> [2/5] minio"
 up 12-minio.yml minio;               wait_ready mind-base-minio
 
-echo "==> [4/6] apisix"
+echo "==> [3/5] apisix"
 up 13-apisix.yml apisix;             wait_ready mind-base-apisix 120
 
-echo "==> [5/6] frontend"
+echo "==> [4/5] frontend"
 up 10-frontend.yml frontend;         wait_ready mind-base-frontend 120
 
-echo "==> [6/6] openresty"
+echo "==> [5/5] openresty"
 up 14-openresty.yml openresty;       wait_ready mind-base-openresty 60
 
 echo

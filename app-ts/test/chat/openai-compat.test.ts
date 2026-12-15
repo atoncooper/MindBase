@@ -156,7 +156,7 @@ describe("/v1/chat/completions (OpenAI compat)", () => {
   it("error frame becomes a content delta but the stream still finishes cleanly", async () => {
     const { harness } = fakeHarness([
       { type: "chunk", content: "半截" },
-      { type: "error", message: "milvus down" },
+      { type: "error", message: "vector store down" },
       { type: "done" },
     ]);
     const app = await buildServer({
@@ -179,7 +179,7 @@ describe("/v1/chat/completions (OpenAI compat)", () => {
     const chunks = parseSse(res.body);
     const text = chunks.map((c) => c.choices[0].delta.content ?? "").join("");
     expect(text).toContain("半截");
-    expect(text).toContain("[处理失败] milvus down");
+    expect(text).toContain("[处理失败] vector store down");
     expect(chunks.at(-1)!.choices[0].finish_reason).toBe("stop");
     await app.close();
   });

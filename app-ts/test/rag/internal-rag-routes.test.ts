@@ -11,7 +11,7 @@ import { config } from "../../src/config/index.js";
  * Route-level tests for POST /internal/rag/{ingest,delete,search}.
  * The service is real; its two ports (RAG core + app-cloud) are offline fakes,
  * so auth, validation, mapping and the exclude filter are all exercised without
- * Milvus / embedding gateway / app-cloud.
+ * vector store / embedding gateway / app-cloud.
  */
 
 const API_KEY = "test-internal-key";
@@ -22,6 +22,7 @@ interface BuildOptions {
   available?: boolean;
   chunks?: number;
   docs?: Document[];
+  degraded?: boolean;
   text?: string | Error;
   addError?: Error;
   searchError?: Error;
@@ -41,7 +42,11 @@ function buildApp(opts: BuildOptions = {}) {
     async search(query: string, k: number, filter: Record<string, unknown>) {
       searchCalls.push({ query, k, filter });
       if (opts.searchError) throw opts.searchError;
-      return opts.docs ?? [];
+      const exclude = typeof filter.excludeUploadUuid === "string" ? filter.excludeUploadUuid : "";
+      const documents = (opts.docs ?? []).filter(
+        (doc) => exclude.length === 0 || doc.metadata.uploadUuid !== exclude,
+      );
+      return { documents, degraded: opts.degraded ?? false };
     },
     async deleteCloudVectors(uploadUuid: string) {
       deleteCalls.push(uploadUuid);
@@ -288,7 +293,11 @@ describe("internal RAG success paths", () => {
         ],
       });
       expect(searchCalls).toEqual([
-        { query: "云盘架构", k: 5, filter: { uid: "42", uploadUuids: ["u1", "u2"] } },
+        {
+          query: "云盘架构",
+          k: 5,
+          filter: { uid: "42", uploadUuids: ["u1", "u2"], excludeUploadUuid: "u1" },
+        },
       ]);
     });
   });
@@ -334,6 +343,19 @@ describe("internal RAG failure mapping", () => {
       });
       expect(res.statusCode).toBe(502);
       expect(res.json().detail).toContain("boom");
+    });
+  });
+
+  it("maps degraded retrieval to 503 (never an empty hit list)", async () => {
+    await withApp({ degraded: true }, async ({ app }) => {
+      const res = await app.inject({
+        method: "POST",
+        url: "/internal/rag/search",
+        headers: auth,
+        payload: { uid: "42", query: "RNN" },
+      });
+      expect(res.statusCode).toBe(503);
+      expect(res.json().detail).toContain("检索暂不可用");
     });
   });
 

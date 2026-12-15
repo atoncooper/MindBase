@@ -1,0 +1,88 @@
+# =============================================================================
+# app-ts 评测专用配置覆盖层（非敏感配置）
+#
+# 挂载到容器 /app/config/config.yaml；加载顺序：
+#   default.yaml → config.yaml(本文件) → local.yaml → 环境变量
+# 因此这里的值会被同名 env 覆盖；敏感值（密码/连接串/服务 key）只放在
+# docker-compose.yml 的 app-ts environment，不写进本文件。
+# =============================================================================
+
+server:
+  tls:
+    enabled: false
+
+log:
+  dir: /app/logs
+
+redis:
+  url: redis://redis:6379/0
+
+postgres:
+  host: postgres
+  port: 5432
+  database: mind_base_ts
+  user: mindbase
+  # 评测 PostgreSQL 走内网明文；生产默认 true（hostssl）
+  ssl: false
+
+minio:
+  endpoint: https://minio:9000
+  secure: true
+  bucket: drive-videos
+
+aiGateway:
+  baseUrl: http://ai-gateway:8080/v1
+
+llm:
+  model: deepseek-v4.1-flash
+  quizModel: deepseek-v4.1-flash
+
+# 评测任务不使用学术/Plan-DAG；关闭它们可去掉一大批工具 schema
+academic:
+  enabled: false
+
+agent:
+  plan:
+    enabled: false
+
+embedding:
+  model: bge-m3
+  dimension: 1024
+
+rerank:
+  enabled: false
+
+ocr:
+  enabled: false
+
+appCloud:
+  baseUrl: http://app-cloud:8007
+
+appAuth:
+  # 评测栈不启动 app-user：指向不可达回环，走降级路径
+  baseUrl: http://127.0.0.1:1
+
+appUserSettings:
+  baseUrl: http://127.0.0.1:1
+
+contentMcp:
+  url: http://app-content-mcp:8019/mcp
+
+appQuiz:
+  baseUrl: http://content-gw:8080/internal/quiz
+
+appPay:
+  baseUrl: http://127.0.0.1:1/internal/pay
+
+sandbox:
+  enabled: true
+  baseUrl: http://app-sandbox:8017
+
+userMcp:
+  enabled: false
+
+externalMcp:
+  enabled: false
+
+aiTasks:
+  enabled: false

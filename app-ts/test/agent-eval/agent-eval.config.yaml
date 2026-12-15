@@ -2,11 +2,8 @@
 # Agent 质量评估配置（test/agent-eval）
 #
 # 目标：对 app-ts 的 agent 编排（main/note/code/quiz/board + DAG）做质量回归，
-# 而不只是"循环机制不崩"。分阶段落地：
-#   阶段 1（当前）：配置 + 加载器 + 单测；
-#   阶段 2：golden 任务集 tasks.jsonl + replay 录制；
-#   阶段 3：replay/live 执行器 + 指标（任务成功率/工具选择/步数/token/judge）；
-#   阶段 4：报告、门禁、CI。
+# 而不只是"循环机制不崩"：覆盖 golden 任务集、replay/live 执行、规则断言与 judge、
+# 指标/门禁、JSON/Markdown 报告与基线对比。
 #
 # 加载器：./config.ts（loadAgentEvalConfig / normalizeAgentEvalConfig），zod 严格校验：
 #   - 未知字段、重复工具/metrics/报告格式、非法阈值、缺 replay 目录一律报错；
@@ -31,8 +28,12 @@ dataset:
 agent:
   # 被测 agent（花名册：main/note/code/quiz/board）
   name: main
-  # 指定模型；留空 = 平台默认模型（评测口径写入报告）
-  model: ""
+  # 指定模型；留空 = 平台默认模型（评测口径写入报告）。
+  # 主模型：app-ts 经本地 ai-gateway 直连 OpenCode Go
+  # （agent-eval compose 挂载的 model.json 也以它为默认）
+  model: "deepseek-v4.1-flash"
+  # 不使用 Coding Plan（本地代理直连，不需要 app-user/app-pay）
+  codingPlanModel: ""
   # 工具白名单/黑名单（留空 = 用 agent 自身白名单）；两者不可重叠
   allowTools: []
   denyTools: []
@@ -43,22 +44,23 @@ agent:
 # 指标维度：taskSuccess / toolSelection / steps / tokens / judge
 metrics: [taskSuccess, toolSelection, steps, tokens, judge]
 
-# 门禁阈值：key = 指标名，value ∈ [0,1]；空 = 只出报告不卡门禁。示例：
-#   thresholds:
-#     taskSuccess: 0.80
-#     toolSelection: 0.90
-thresholds: {}
+# 门禁阈值（首版临时下限；跑出基线后按报告调整，不要直接当生产门禁）
+# 首次 live 跑建议加 --report-only，避免尚未标定的阈值把整轮判失败。
+thresholds:
+  taskSuccess: 0.70
+  toolSelection: 0.80
+  toolCompletion: 0.90
 
-# 答案质量判分（可选，默认关闭；需要独立模型/Key，不适合进 PR 阻塞门禁）
-# 判分走独立 OpenAI 兼容端点，apiKey 与 model 在配置文件中显式指定（避免同源偏差）。
+# 答案质量判分（本地 Ollama qwen3.5:4b）
+# 前置：ollama pull qwen3.5:4b；判分失败只记 judgeError，不影响任务通过。
+# 注意：如果被测 agent 也使用 qwen3.5:4b，judge 与被测模型同源，分数仅作相对参考；
+# 有条件时换成独立模型（不同 provider / 更大模型）再作为上线门禁。
 judge:
-  enabled: false
-  model: ""
-  # 判分端点（OpenAI 兼容 base URL）；留空 = https://api.openai.com/v1。
-  # 配自定义端点时仍走 enabled 校验（model/apiKey 必填），建议用独立判分 Key。
-  baseUrl: ""
-  # 判分专用 API Key：直接填写（字面量，不做环境变量替换）；真实密钥勿提交
-  apiKey: ""
+  enabled: true
+  model: qwen3.5:4b
+  # 本地 Ollama 的 OpenAI 兼容端点
+  baseUrl: http://127.0.0.1:11434/v1
+  apiKey: ollama
   # 最低平均分（0–5，0 = 只记录不卡门禁）
   minScore: 0
   # 最多送判的 case 数；0 = 全量
@@ -73,23 +75,33 @@ run:
   # 录制/缓存目录（相对本配置目录；生成物 gitignore）
   cacheDir: ./dataset/.cache
 
-# live 模式：调用已运行的 app-ts 聊天 SSE 端点（直连、不经 APISIX），并把帧流录制成回放。
-# 本地/夜间跑；需要 app-ts 及其依赖（网关/Milvus/Mongo 等）可用。
+# live 模式：调用被测 agent 的 SSE 端点并录制回放。
+# 当前 runner 约定 POST /chat/ask/stream（app-ts 原生协议）；接其他 agent 需在
+# src/live.ts 增加适配层。本包的 docker-compose.yml 只提供 sandbox + 存储，
+# 不包含被测 agent，也不包含任何网关。
 live:
-  # app-ts 基址（本机默认 8000）
-  baseUrl: http://127.0.0.1:8000
+  # 被测 agent 的地址（本 compose 不提供 agent；先启动你的 agent/服务）
+  baseUrl: http://127.0.0.1:18000
   # 聊天 SSE 路由（app-ts 原生名；前端契约路径为 /chat/ask/agent/stream）
   path: /chat/ask/stream
   # 评测专用 uid（X-Uid；建议专用账号，数据隔离）
   uid: "990001"
-  # 每任务 session_id = <prefix>-<caseId>，避免跨任务串话
+  # 每任务 session_id = <prefix>-<runId>-<caseId>；runId 每次运行随机生成，
+  # 避免跨轮复用历史会话（模型会把上一轮的消息当成"用户又重复了一遍"）。
   sessionIdPrefix: agent-eval
   # 单任务超时（毫秒；真实 agent 可能多步/多工具）
   timeoutMs: 600000
+  # TLS（仅 baseUrl 为 https 时生效）：自签证书用 caFile 注入 CA，
+  # 本机调试也可 insecure: true 跳过证书校验（不要用于共享/生产环境）。
+  tls:
+    # CA 证书文件（相对本配置目录解析）；留空 = 使用系统 CA 正常校验证书
+    caFile: ""
+    # true = 跳过服务端证书校验（仅本机自签调试）
+    insecure: false
   # 额外请求头（如 X-Roles；X-Uid 由上面固定，不允许覆盖）
   headers: {}
 
 report:
   formats: [json, markdown]
-  # 报告输出目录（相对本配置目录；生成物 gitignore，baseline* 可入库）
+  # 报告输出目录（相对本配置目录；与 dataset 一样为本地产物，不入库）
   dir: ./reports
