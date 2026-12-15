@@ -166,7 +166,11 @@ const colorSchema = z
   .regex(/^#[0-9a-fA-F]{6}$/)
   .describe("颜色，6 位十六进制，如 #4F46E5（省略则用默认配色）");
 const coordSchema = z.number().finite().min(-MAX_THREE_COORD).max(MAX_THREE_COORD);
-const vec3Schema = z.tuple([coordSchema, coordSchema, coordSchema]);
+// Use array+length rather than z.tuple: zod's tuple conversion emits draft-07
+// `items: [schema, schema, schema]`, which OpenAI-compatible upstreams reject
+// ("items must be a schema object ... use prefixItems"). array+length emits a
+// normal `items: {type: number}` with minItems/maxItems and is accepted everywhere.
+const vec3Schema = z.array(coordSchema).length(3);
 
 export const surfaceMeshSchema = z.object({
   type: z.literal("surface").describe("曲面 z=f(x,y)"),
