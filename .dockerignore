@@ -15,20 +15,26 @@ dist/
 **/.turbo/
 
 # Data directories (volume-mounted, do not bake into image)
-data/
-logs/
+# Use ** so nested dirs (e.g. app-ts/logs) are covered, not just the repo root.
+**/data/
+**/logs/
 
 # Secret material is runtime-mounted; never send it in a build context.
 secrets/
 **/certs/
 
-# Environment (injected at runtime)
-.env
-.env.local
-.env.*.local
+# Environment and local config (injected at runtime, never baked into images).
+# The old root-only `.env` pattern did NOT match nested env files; app-ts/.env
+# was baked into the app-ts image and overrode the YAML config at runtime.
+**/.env
+**/.env.*
+**/config/local.yaml
+**/*.local.yaml
+**/opencode_go_key.txt
 
 # Git
 .git/
+**/.git/
 .gitignore
 .gitattributes
 
@@ -40,7 +46,7 @@ secrets/
 *~
 
 # Test
-test/
+**/test/
 *_test.py
 .pytest_cache/
 
@@ -59,5 +65,6 @@ Thumbs.db
 docker-compose*.yml
 Dockerfile*
 
-# app-ts runtime: prompts/*.md are loaded at startup (override the *.md above)
-!app-ts/**/*.md
+# app-ts runtime: only prompts/**/*.md are loaded at startup (re-include those,
+# not every markdown file under app-ts/ — test READMEs stay out of the image).
+!app-ts/prompts/**/*.md
