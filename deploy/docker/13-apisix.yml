@@ -1,4 +1,5 @@
-# APISIX 业务网关 —— server1（不暴露宿主端口，入口只有 OpenResty）
+# APISIX 业务网关 —— server1（standalone yaml 模式：无 etcd / Admin API / Dashboard；
+# 不暴露宿主端口，入口只有 OpenResty）
 #   docker compose --env-file ../../.env -f 13-apisix.yml up -d
 name: mb-apisix
 
@@ -10,8 +11,6 @@ services:
       context: ../../apisix
       dockerfile: Dockerfile
     container_name: mind-base-apisix
-    ports:
-      - "127.0.0.1:19180:9180"
     volumes:
       - ../../apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
       - ../../apisix/apisix.yaml.template:/usr/local/apisix/conf/apisix.yaml.template:ro
@@ -19,24 +18,25 @@ services:
       # app-content board 域 dev-CA（apisix 信任 server2 上 app-content:8004 的 HTTPS upstream；
       # 宿主统一在 secrets/certs/app-content，容器内路径仍叫 certs/board）
       - ../../secrets/certs/app-content:/usr/local/apisix/conf/certs/board:ro
-      # 9443/9180 TLS leaf + etcd mTLS 客户端证书
+      # 9443 监听证书（render-config.sh 渲染进运行时配置的 ssls 资源）
       - ../../secrets/certs/apisix:/usr/local/apisix/conf/certs/apisix:ro
-      - ../../secrets/certs/etcd:/usr/local/apisix/conf/certs/etcd:ro
     environment:
       - HTTP_PROXY=
       - HTTPS_PROXY=
       - http_proxy=
       - https_proxy=
-      - NO_PROXY=etcd,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,app-user,app-cloud,app-ts,app-pay,app-content-mcp,localhost,127.0.0.1
-      - no_proxy=etcd,app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,app-user,app-cloud,app-ts,app-pay,app-content-mcp,localhost,127.0.0.1
+      - NO_PROXY=app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,app-user,app-cloud,app-ts,app-pay,app-content-mcp,localhost,127.0.0.1
+      - no_proxy=app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,app-user,app-cloud,app-ts,app-pay,app-content-mcp,localhost,127.0.0.1
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
       - PAY_READONLY_KEY=${PAY_READONLY_KEY:-}
       - PAY_OPS_KEY=${PAY_OPS_KEY:-}
-      # 允许为空：docker compose down/config 不应因缺密钥失败；容器 entrypoint 会在启动时强制校验。
-      - APISIX_ADMIN_KEY=${APISIX_ADMIN_KEY:-}
+      # stock apisix-docker 入口按此变量区分 standalone：true 时只跑 apisix init，
+      # 不会连接/初始化 etcd（镜像 entrypoint 也会兜底设为 true）。
+      - APISIX_STAND_ALONE=true
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "grep -q ':2382 .* 0A ' /proc/net/tcp || exit 1"]
+      # 9080 = 0x2378（/proc/net/tcp 的端口 hex），监听即视为就绪。
+      test: ["CMD-SHELL", "grep -q ':2378 .* 0A ' /proc/net/tcp || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -48,4 +48,3 @@ networks:
   mind-base-overlay:
     external: true
     name: mind-base-overlay
-

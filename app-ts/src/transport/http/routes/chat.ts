@@ -421,14 +421,20 @@ export function registerChatRoutes(
     }
     const k = Math.min(Math.max(Number(body.k ?? 5) || 5, 1), 100);
     try {
-      const docs = await deps.rag.search(query, k, { uid });
+      const outcome = await deps.rag.search(query, k, { uid });
+      // Degraded retrieval must not look like "no matching documents".
+      if (outcome.degraded) {
+        return reply.status(503).send({ detail: "检索服务暂不可用，请稍后重试" });
+      }
+      const previewChars = Math.max(1, Math.trunc(config.search.previewChars));
       const results: Array<{ upload_uuid: string; title: string; content_preview: string }> = [];
       const seen = new Set<string>();
-      for (const doc of docs) {
+      for (const doc of outcome.documents) {
         const uploadUuid = String(doc.metadata.uploadUuid ?? "");
         if (!uploadUuid || seen.has(uploadUuid)) continue;
         seen.add(uploadUuid);
-        const preview = doc.text.length > 200 ? `${doc.text.slice(0, 200)}...` : doc.text;
+        const preview =
+          doc.text.length > previewChars ? `${doc.text.slice(0, previewChars)}...` : doc.text;
         results.push({
           upload_uuid: uploadUuid,
           title: String(doc.metadata.title ?? ""),

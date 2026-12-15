@@ -12,7 +12,7 @@ Docker（Compose v2）、Node.js ≥ 22.17（app-ts 与前端）、Go 1.24+（Go
 
 **Q：最小可运行集是什么？**
 
-一条常见路径：`docker compose up -d mysql mongo redis minio` 起依赖，然后本地跑 `app-ts`（`npm run dev`）与 `frontendv2`（`npm run dev`），前端 dev server 会把 API 转发到 APISIX。需要网关时再起 `apisix` / `nginx`；需要向量检索时起 `milvus`。
+一条常见路径：`docker compose up -d mysql mongo redis postgres minio` 起依赖，然后本地跑 `app-ts`（`npm run dev`）与 `frontendv2`（`npm run dev`），前端 dev server 会把 API 转发到 APISIX。需要网关时再起 `apisix` / `nginx`；需要向量检索时起 `postgres`（PostgreSQL 17 + pgvector）。
 
 **Q：端口被占用怎么办？**
 
@@ -58,7 +58,7 @@ MongoDB 访问在 app-ts 侧有两种实现：官方驱动与 MikroORM（当前�
 
 **Q：怎么换模型或加供应商？**
 
-在 Higress 控制台改路由与供应商，应用侧不改代码。注意：**更换 embedding 模型后必须清空 Milvus 全量重建**，不同模型向量空间不兼容。
+在 Higress 控制台改路由与供应商，应用侧不改代码。注意：**更换 embedding 模型后必须清空向量表（`cloud_drive_chunks`）全量重建**，不同模型向量空间不兼容（`scripts/reindex-cloud-vectors.sh --apply`）。
 
 **Q：用量/账单在哪看？**
 
@@ -140,7 +140,7 @@ app-admin 不直连 `sandbox_*` 表，数据全部经 app-sandbox `/internal/adm
 
 **Q：怎么扩容 / 跑多实例？**
 
-无状态服务（app-ts / 多数 Go 服务 / 前端）可多副本，前提是共享存储已就绪：MySQL / Mongo / Redis / Milvus 外置，后台任务用租约锁（app-cloud outbox、app-pay job lock、app-sandbox sweeper）避免重复执行。云盘扩容细节见 [app-cloud.md](app-cloud.md)；K8s 清单见 [deploy/k8s](../deploy/k8s/README.md)。
+无状态服务（app-ts / 多数 Go 服务 / 前端）可多副本，前提是共享存储已就绪：MySQL / Mongo / Redis / PostgreSQL(pgvector) 外置，后台任务用租约锁（app-cloud outbox、app-pay job lock、app-sandbox sweeper）避免重复执行。云盘扩容细节见 [app-cloud.md](app-cloud.md)；K8s 清单见 [deploy/k8s](../deploy/k8s/README.md)。
 
 ---
 

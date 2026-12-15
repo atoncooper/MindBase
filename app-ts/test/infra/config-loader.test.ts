@@ -74,7 +74,7 @@ describe("real config/default.yaml", () => {
   it("loads and contains every section consumed by the code", async () => {
     const { value } = loadConfigFiles();
     for (const section of [
-      "server", "aiGateway", "llm", "embedding", "rerank", "milvus", "mongo",
+      "server", "aiGateway", "llm", "embedding", "rerank", "postgres", "vector", "mongo",
       "contentMcp", "search", "agent", "chunk", "log", "rateLimit", "prompts",
       "context", "timezone", "openrouter", "ocr",
     ]) {

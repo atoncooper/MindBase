@@ -24,7 +24,7 @@ APISIX：/cloud/* 兜底路由 + /workspaces/*（直连 app-cloud，upstream 单
 - 身份 = 网关注入 `X-Uid`（客户端伪造被覆盖）；缺失/非法 → 401
 - 存储：MySQL（mind_base；`cloud_files`/`cloud_folders`/`cloud_shares`/`workspaces`/`workspace_bindings`
   + 新表 `cloud_vector_tasks`/`cloud_quota`）、MinIO（`{uid}/{upload_uuid}/file{ext}`）、
-  Mongo（`cloud_drive_documents` 解析全文；**Milvus `cloud_drive` 由 app-ts 读写**）
+  Mongo（`cloud_drive_documents` 解析全文；**PostgreSQL/pgvector `cloud_drive_chunks` 由 app-ts 读写**）
 
 ## 二、上传生命周期
 
@@ -67,7 +67,7 @@ PUT 分块（浏览器直传 MinIO） → complete（POST /cloud/upload/{uuid}/c
   同 uid+share+source 幂等、上限 2000 → 422；不做 attest）、`GET /cloud/refs?folderId=`、`DELETE /cloud/refs/:id`、
   `GET /cloud/refs/:id/raw?download=`（经原对象 presign，失效统一 404「引用已失效」并落 `status=dead`）。
   **引用不复制对象、不计配额**。
-- **回收站**：删除=仅软删（MinIO/Mongo/Milvus 保留）；恢复/彻底删除/清空端点；
+- **回收站**：删除=仅软删（MinIO/Mongo/PostgreSQL 保留）；恢复/彻底删除/清空端点；
   sweeper 每小时物理清理超 30 天对象（三存储级联 + 硬删行），**Redis 租约跨副本单执行**
 
 ## 五、文档解析与向量化（Go 解析/状态机 + app-ts AI 核心）
@@ -84,7 +84,7 @@ PUT 分块（浏览器直传 MinIO） → complete（POST /cloud/upload/{uuid}/c
       加密/确实无文字件→not_supported）
       → Mongo cloud_drive_documents 全文（UpsertParsedDocument）
       → 调 app-ts POST /internal/rag/ingest {uid, uploadUuid}
-        （app-ts 回拉 /internal/cloud/document-text → 切块 → embedding → 写 Milvus cloud_drive）
+        （app-ts 回拉 /internal/cloud/document-text → 切块 → embedding → 写 PostgreSQL cloud_drive_chunks）
       → 用返回的 chunk 数更新 vector_status/chunk_count → done/failed
 自愈：janitor 每分钟回收 >10min 的 stale claim（崩溃/被杀自恢复；app-ts 版本化写入幂等，可安全重跑）
 ```
@@ -114,11 +114,11 @@ PUT 分块（浏览器直传 MinIO） → complete（POST /cloud/upload/{uuid}/c
   `/internal/cloud/document-text`（新增，解析全文，供 app-ts 入库）、
   `GET /internal/cloud/folders`、`POST /internal/cloud/folders|files`；统一 `internal.api_key` 鉴权。
 - **配置**：`app_ts.*`、`pipeline.ocr.*`、`pipeline.summary.model`、`internal.api_key`；
-  embedding/Milvus 配置已从 app-cloud 移除。
-- **红线**：embedding 模型/维度变更 = `cloud_drive` 全量重建——该红线随 AI 核心迁移到 **app-ts**；
-  app-cloud 不再持有 Milvus schema 守护。
+  embedding/向量库配置已从 app-cloud 移除。
+- **红线**：embedding 模型/维度变更 = `cloud_drive_chunks` 全量重建——该红线随 AI 核心迁移到 **app-ts**；
+  app-cloud 不再持有 pgvector schema 守护。
 - **启动容错（2026-10）**：Mongo 不可用优雅降级；app-ts 不可用时向量化任务 failed（可重试），
-  语义检索返回 503；app-cloud 启动不再依赖 Milvus 连接。
+  语义检索返回 503；app-cloud 启动不再依赖向量库连接。
 
 ## 六、多实例强化（2026-10，①–⑤）
 
@@ -137,7 +137,7 @@ PUT 分块（浏览器直传 MinIO） → complete（POST /cloud/upload/{uuid}/c
   `hls:` 段只读 YAML（调优项走配置文件，不提供 `APPCLOUD__HLS__*` 覆盖）。OCR/摘要模型默认
   `z-ai/glm-5.3-flash`（需在 Higress 可路由）；敏感项复用共享 env
   （`MINIO__*`/`REDIS__URL`/`MONGO__URI`/`AI_GATEWAY__*`/`APISIX_CONSUMER_KEY`；AI 核心调用 app-ts 的
-  连接配置为 `app_ts.base_url/api_key/timeout_ms`，env 前缀 `APPCLOUD__APP_TS__*`；app-cloud 不再读 `MILVUS__*`）
+  连接配置为 `app_ts.base_url/api_key/timeout_ms`，env 前缀 `APPCLOUD__APP_TS__*`；app-cloud 不再持有/读取向量库连接配置）
 - 本地：`go run ./app-go/app-cloud`（读项目根 .env）；compose profile `["", "cloud", "full"]`
 - 扩容：`docker compose up -d --scale app-cloud=2`（宿主 8007/8008）；详见 [deployment.md](deployment.md)
 

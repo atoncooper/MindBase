@@ -1,5 +1,8 @@
 # 证书与信任初始化（被根 docker-compose.yml include）：cert-gen（一次性签发 dev CA/服务叶子）、
 # cert-truststore（app-pay JVM PKCS12 truststore）。
+#
+# ⚠️ 改了 scripts/gen-certs.sh（服务清单/SAN/权限）后必须重建 cert-gen 镜像，否则
+#    pull_policy: never 会继续用旧镜像：docker compose build cert-gen && docker compose up -d cert-gen
 
 x-defaults: &defaults
   restart: unless-stopped

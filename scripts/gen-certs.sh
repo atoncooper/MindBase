@@ -12,7 +12,7 @@
 #   secrets/certs/app-content/server.crt|key  app-content board 域 leaf (ECDSA P-256)
 #   secrets/certs/app-content-mcp/*           app-content-mcp leaf
 #   secrets/certs/{apisix,app-user,app-ts,app-cloud,app-admin,frontend,
-#                  sandbox,higress,minio,mysql,mongo,redis,milvus}/*
+#                  sandbox,higress,minio,mysql,mongo,redis,postgres}/*
 #                                             per-service / per-datastore leaves
 #   secrets/certs/ca-bundle.crt               system roots + dev CA (mounted as the
 #                                             trust bundle for Go/Node clients)
@@ -253,9 +253,8 @@ ensure_service_leaf() {
 		printf '[leaf]\n'
 		printf 'basicConstraints=CA:FALSE\n'
 		printf 'keyUsage=digitalSignature,keyEncipherment\n'
-		# clientAuth too: these leaves also act as mTLS clients (etcd
-		# client-cert-auth, and any future MySQL/Mongo client-cert setups).
-		printf 'extendedKeyUsage=serverAuth,clientAuth\n'
+		# serverAuth only：数据面/服务端都只做单向 TLS（无 mTLS 客户端证书需求）。
+		printf 'extendedKeyUsage=serverAuth\n'
 	} > "$_ext"
 	san_file="$_dir/.san-list.cnf.tmp"
 	build_san_list "$san_file"
@@ -412,6 +411,22 @@ ensure_pay_leaf() {
 	log "app-pay leaf signed: $_cert (SAN covers $HOST)"
 }
 
+# fix_postgres_permissions — PostgreSQL 以非 root（postgres，uid 999）运行，启动时校验
+# 服务器私钥必须由数据库用户持有且权限 0600（或 root:0640）。cert-gen 常以 root 在容器
+# 内运行（compose / deploy-docker），生成的 postgres 叶子默认 root:0644——这里统一改属主
+# 与权限；非 root 直跑脚本时无法 chown，仅告警（容器模式是标准路径）。
+fix_postgres_permissions() {
+	_pg="$SERVICES_DIR/postgres"
+	[ -s "$_pg/server.key" ] || return 0
+	if chown 999:999 "$_pg/server.crt" "$_pg/server.key" "$_pg/dev-ca.crt" 2>/dev/null; then
+		chmod 0644 "$_pg/server.crt" "$_pg/dev-ca.crt" 2>/dev/null || true
+		chmod 0600 "$_pg/server.key" 2>/dev/null || true
+		log "postgres leaf: owner postgres(999), key 0600"
+	else
+		warn "postgres leaf owner left unchanged (run cert-gen as root/container); PostgreSQL may refuse the key"
+	fi
+}
+
 # verify_and_report — chain verification + trust instructions
 verify_and_report() {
 	_ok=0
@@ -421,7 +436,7 @@ verify_and_report() {
 		"app-admin:secrets/certs/app-admin/server.crt" \
 		"minio:secrets/certs/minio/server.crt" "mysql:secrets/certs/mysql/server.crt" \
 		"mongo:secrets/certs/mongo/server.crt" "redis:secrets/certs/redis/server.crt" \
-		"milvus:secrets/certs/milvus/server.crt"; do
+		"postgres:secrets/certs/postgres/server.crt"; do
 		_label=${pair%%:*}
 		_file=${pair#*:}
 		[ -s "$_file" ] || continue
@@ -462,7 +477,7 @@ build_san_list() {
 		# compose DNS name (one dev CA, SAN-based identity, no per-service CA).
 		for _alias in app-user app-ts app-cloud app-admin app-content \
 			app-content-mcp app-pay app-pay-test apisix openresty frontend \
-			higress sandbox app-sandbox minio mysql mongo redis milvus etcd; do
+			higress sandbox app-sandbox minio mysql mongo redis postgres; do
 			printf 'DNS.X=%s\n' "$_alias"
 		done
 		if [ "$EXTRA_SAN" != "" ]; then
@@ -496,9 +511,10 @@ case "$MODE" in
 		ensure_service_leaf "$APPCONTENT_DIR" "app-content"
 		ensure_service_leaf "$MCP_DIR" "app-content-mcp"
 		for _svc in apisix app-user app-ts app-cloud app-admin frontend \
-			sandbox higress minio mysql mongo redis milvus etcd; do
+			sandbox higress minio mysql mongo redis postgres; do
 			ensure_service_leaf "$SERVICES_DIR/$_svc" "$_svc"
 		done
+		fix_postgres_permissions
 		ensure_pay_leaf
 		ensure_ca_bundle
 		verify_and_report
@@ -513,9 +529,10 @@ case "$MODE" in
 		ensure_service_leaf "$APPCONTENT_DIR" "app-content"
 		ensure_service_leaf "$MCP_DIR" "app-content-mcp"
 		for _svc in apisix app-user app-ts app-cloud app-admin frontend \
-			sandbox higress minio mysql mongo redis milvus etcd; do
+			sandbox higress minio mysql mongo redis postgres; do
 			ensure_service_leaf "$SERVICES_DIR/$_svc" "$_svc"
 		done
+		fix_postgres_permissions
 		ensure_pay_leaf
 		ensure_ca_bundle
 		verify_and_report

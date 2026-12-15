@@ -1,10 +1,15 @@
 #!/bin/sh
-# Render the APISIX standalone route/consumer config from its template.
+# Render the APISIX standalone RUNTIME config (conf/apisix.yaml) from its template.
 #
-# APISIX's yaml provider cannot read environment variables, so secrets must be
-# substituted before apisix starts. This script is invoked by the container
-# entrypoint (compose/swarm) or by a k8s initContainer. The rendered file is
-# written inside the container only; the committed template holds placeholders.
+# APISIX's yaml config provider cannot read environment variables, so secrets must
+# be substituted before APISIX starts. This script is invoked by the container
+# entrypoint, which writes the result to /usr/local/apisix/conf/apisix.yaml — the
+# file APISIX polls and hot-reloads. The rendered file stays inside the container
+# (gitignored); the committed template holds placeholders.
+#
+# Output contract: the rendered file MUST end with a literal `#END` line, otherwise
+# the yaml provider refuses to load it. The template already ends with #END; the
+# tail of this script appends one if a hand-edited template lost it.
 #
 # Required env:
 #   APISIX_CONSUMER_KEY   shared internal consumer key (also used for
@@ -104,6 +109,14 @@ fi
 if grep -q '__APISIX_CONSUMER_KEY__\|__APISIX_MCP_KEY__\|__APISIX_SANDBOX_KEY__\|__PAY_READONLY_KEY__\|__PAY_OPS_KEY__\|__PAY_INTERNAL_KEY__\|__APISIX_TLS_' "$out"; then
   echo "[apisix-config] placeholder left after render; check template" >&2
   exit 1
+fi
+
+# The yaml config provider only loads conf/apisix.yaml when it ends with `#END`.
+# The template already has it; append a fallback so a hand-edited template can
+# never silently disable the whole gateway config.
+if [ "$(tail -n 1 "$out" | tr -d '[:space:]')" != "#END" ]; then
+  printf '\n#END\n' >> "$out"
+  echo "[apisix-config] appended missing #END marker to $out" >&2
 fi
 chmod 640 "$out" 2>/dev/null || true
 echo "[apisix-config] rendered $out from $tpl"

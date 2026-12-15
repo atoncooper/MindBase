@@ -6,7 +6,7 @@ MindBase 是多服务系统：**app-ts**（Node 22/Fastify，AI 域：chat/agent
 
 > **2026-12 能力边界（B 站域移除）**：系统收敛为 **笔记 / 云盘 / 科研 / 聊天（仅云盘与会话文档检索）/ quiz / 技能 / 管理台 / 支付**。
 > 收藏夹、视频 ASR、视频向量化、知识图谱（图数据库 + 图谱存储服务）、知识盲区、收藏夹出题、定时出题执行器及其数据已直接删除；
-> Milvus 保留（`cloud_drive` 集合）。详见 [plan/1.0.23-DropBilibili](../plan/1.0.23-DropBilibili/README.md)。
+> 向量库为 **PostgreSQL 17 + pgvector**（库 `mind_base_ts`，表 `cloud_drive_chunks`；Milvus 已于 2026-12 退役）。详见 [plan/1.0.23-DropBilibili](../plan/1.0.23-DropBilibili/README.md)。
 
 > ⚠️ **Python backend（`app/`）已于 2026-10-06 彻底退役**：compose 无 backend 服务、APISIX 无 backend upstream 与 catch_all 兜底（未列举路径一律 404，新端点必须显式加路由）。退役过程见 [python-decommission.md](archive/python-decommission.md)。
 
@@ -21,7 +21,7 @@ OpenResty :80 / :443（TLS 终止 + 负载均衡 + 页面/媒体缓存）
   ├── /mindbase/s/{cloud,notes,quiz}/…、/cloud/s/、/notes/shared/、/quiz/shared/ ──► frontend（公开分享页 SSR）
   └── 其余页面 / 静态资源 ──► frontend
   ▼
-APISIX :9080 / :9443（鉴权 + 路由 + 限流；etcd 为运行期真值，模板仅首启种子）
+APISIX :9080 / :9443（鉴权 + 路由 + 限流；standalone，运行时真值 = 启动时渲染的 conf/apisix.yaml）
   │ forward-auth: 调 app-user（auth 路由）/internal/auth/verify，注入 X-Uid / X-Roles
   │ key-auth:     服务间端点（/internal/note|board|quiz|settings|sandbox/* 等）
   │
@@ -33,7 +33,7 @@ APISIX :9080 / :9443（鉴权 + 路由 + 限流；etcd 为运行期真值，模�
   └──► app-sandbox :8017   沙箱控制层（租约/配额/审计/产物；内部面 key-auth）
 ```
 
-服务间协作（不经 APISIX）：app-ts → app-content-mcp 走 MCP、→ app-sandbox 走 APISIX key-auth；**app-cloud → app-ts 直连内部 API（`/internal/cloud/document-text` 与 `/internal/rag/{ingest,delete,search}`，apikey 共享）**：云盘解析后的切块/embedding/向量写入/语义检索全部由 app-ts 提供；app-ts/app-go 各服务经内网直连 MySQL/Mongo/Redis/Milvus/MinIO/Higress。
+服务间协作（不经 APISIX）：app-ts → app-content-mcp 走 MCP、→ app-sandbox 走 APISIX key-auth；**app-cloud → app-ts 直连内部 API（`/internal/cloud/document-text` 与 `/internal/rag/{ingest,delete,search}`，apikey 共享）**：云盘解析后的切块/embedding/向量写入/语义检索全部由 app-ts 提供；app-ts/app-go 各服务经内网直连 MySQL/Mongo/Redis/PostgreSQL(pgvector)/MinIO/Higress。
 
 **管理台（不经主站 OpenResty/APISIX）**：UI `app-admin :3001` 与 API `app-admin-api :8016` 都仅回环；浏览器访问 UI，UI Nginx 同源代理 `/api`。API 直连共享 MySQL 读用户/分享元数据、只写 `cloud_shares` 审核 4 列；受控内容预览（Issue #154）经 app-cloud `GET /internal/cloud/admin-review/*`（Bearer 共享令牌）换取短时效内联授权，每次查看落 `admin_audit`。`app-cloud` 同时负责审核列 schema migration，但不代理 admin 查询。
 
@@ -61,13 +61,12 @@ APISIX :9080 / :9443（鉴权 + 路由 + 限流；etcd 为运行期真值，模�
 | higress | Higress all-in-one | 8080 gw / 18081 console | 127.0.0.1:18080 / :18081 | ai | AI 网关：平台 LLM/embedding/rerank 出网统一入口 + 计量 |
 | frontend | Next.js 16（`frontendv2/`） | 3000 | `3000`（compose 字面量） | 默认（standalone） | 用户端 SPA（standalone 构建） |
 | openresty | openresty/openresty:1.27.1.2-alpine | 80 / 443 | 80 / 443 | 默认（standalone） | 统一入口：TLS、负载均衡（APISIX upstream）、页面/接口分发、多级缓存 + 软 purge；业务 API → APISIX |
-| apisix | atoncooper/mind-base-apisix（stock 3.20 + sync） | 9080 / 9443 / 9180 | 宿主 19180:9180，仅本机/指定 IP（compose 端口 + config allow_admin） | 默认（traditional + etcd） | API 网关：forward-auth / key-auth / 路由 / 限流；配置存 etcd，Admin API/内嵌 Dashboard（HTTPS）管理 |
+| apisix | atoncooper/mind-base-apisix（stock 3.20） | 9080 / 9443 | 无宿主端口（仅容器网络；调试 `docker compose exec apisix`） | 默认（standalone yaml） | API 网关：forward-auth / key-auth / 路由 / 限流；运行时配置 = 启动时渲染的 `conf/apisix.yaml`（模板在 git 内），无 etcd/Admin API/Dashboard，改配置=改模板+重建容器 |
 | mysql | mysql:8.4 | 3306 | 127.0.0.1:3306 | 始终 | 主库 `mind_base`（`db/system.sql` 初始化） |
 | mongo | mongo:7 | 27017 | 127.0.0.1:27017 | 始终 | 库 `mind_base`（Go 服务 + 共享集合）与 `mind_base_ts`（app-ts 自有） |
 | redis | redis:7 | 6379 | 127.0.0.1:6379 | 始终 | 限流/验证码/quota/分享缓存/云盘事件通知 |
-| etcd | etcd v3.5 | — | — | 默认（standalone） | APISIX 配置存储 + Milvus 元数据 |
+| postgres | pgvector/pgvector:pg17 | 5432 | 127.0.0.1:5432 | 默认（`""` / storage / full） | 向量库：PostgreSQL 17 + pgvector，库 `mind_base_ts`、表 `cloud_drive_chunks`；仅 `hostssl`（dev CA，SAN=postgres） |
 | minio | MinIO | 9000 / 控制台 9001 | 127.0.0.1:9001 | 默认（standalone） | 云盘对象 `drive-videos` / 技能 zip / 壁纸 |
-| milvus | milvus v2.6 standalone | 19530 | 127.0.0.1:19530 / :9091 | 默认（storage） | 向量库（Milvus database `mind_base_ts`：`cloud_drive`） |
 | app-pay-mysql | mysql:8.4 | 3306 | 127.0.0.1:3307 | 默认（pay） | 交易库 `app_pay` |
 | app-pay-test-mysql | mysql:8.4 | 3306 | 127.0.0.1:18306 | pay-test | 测试库 `app_pay_test` |
 | redis-commander / mongo-express | — | 8081 | 127.0.0.1:8081 / 127.0.0.1:8082（BasicAuth） | tools | 仅本机调试 |
@@ -101,7 +100,7 @@ profile 汇总：
 - **直连（绕 APISIX，仅上传元数据）**：`/mindbase/api/v1/cloud/upload/*` 通过 `auth_request` 子请求向 app-user `/internal/auth/verify` 校验并注入 `X-Uid`/`X-Roles` 后直连 app-cloud:8007；上传字节走预签名直传 MinIO，不经过网关。**其余 `/cloud/*`（含旧 `/cloud/` 裸前缀）一律经 APISIX forward-auth。**
 - **legacy 双用途（仅兼容旧客户端）**：`/notes`、`/quiz`、`/settings`、`/skills`、`/chat` 等旧前缀仍靠 `X-Requested-With: XMLHttpRequest` 区分页面/API；新代码不得依赖该头，统一走 `/mindbase/api/v1`。
 
-### APISIX（`apisix/apisix.yaml.template` 启动时渲染；**etcd 为运行期真值**，模板仅首启种子 + 证书/consumer 同步；47 条路由，无 catch_all，未列举路径一律 404）
+### APISIX（standalone yaml：`apisix/apisix.yaml.template` 是唯一配置来源，启动时渲染为运行时 `conf/apisix.yaml`（必须以 `#END` 结尾）；无 etcd / Admin API / Dashboard；模板含 35 条路由、无 catch_all，未列举路径一律 404）
 
 > 下表是 OpenResty 剥离 `/mindbase/api/v1` 前缀后、APISIX 内部匹配的裸路径；客户端实际请求为 `/mindbase/api/v1/<path>`。legacy 裸前缀仍可直接访问（兼容面，新代码不要用）。
 
@@ -142,7 +141,7 @@ forward-auth 统一调 app-user 的 `POST /internal/auth/verify` 宽验证 `Auth
 | 板元数据（board 表，AutoMigrate） | MySQL `mind_base` | app-content（board 域） |
 | quiz 题目正文 / 板正文 | Mongo `mind_base`（`quiz_questions`/`board_documents`） | app-content（quiz/board 域）写 |
 | 聊天会话/消息、会话总结、云盘向量账本、技能元数据、会话文档 | Mongo `mind_base_ts` | app-ts 自有库（旧 Python 聊天历史不迁移） |
-| 向量 | Milvus（database `mind_base_ts`：`cloud_drive`） | app-ts（唯一写/查方，仅云盘文档；app-cloud 经 M2M 触发入库与检索） |
+| 向量 | PostgreSQL 17 + pgvector（库 `mind_base_ts`：表 `cloud_drive_chunks`，1024 维，默认精确检索/可选 HNSW） | app-ts（唯一写/查方，仅云盘文档；app-cloud 经 M2M 触发入库与检索） |
 | 文件（云盘/技能 zip/壁纸） | MinIO | 预签名 URL 经 `/minio-proxy/` 同源访问 |
 | 限流/验证码/quiz quota/分享缓存/云盘事件通知 | Redis | app-user（auth 域）/ app-content（quiz 域）/ app-ts；app-content board 面缓存用 db 2 |
 | 订单/会员/支付事件/回调流水/SKU/job lock | MySQL `app_pay`（Flyway 迁移） | app-pay 独有；app-admin 经第二连接只读共享 + 补偿开通（唯一资金写），退款复核经 app-pay internal 端点 |
@@ -154,7 +153,7 @@ forward-auth 统一调 app-user 的 `POST /internal/auth/verify` 宽验证 `Auth
 
 | 服务 | 配置入口 | 环境前缀 | 文档 |
 |------|---------|---------|------|
-| app-ts | `app-ts/src/config/`（`default.yaml` + 环境变量） | 无前缀 env + 共享 `MONGO__URI`/`REDIS__URL`/`AI_GATEWAY__*` | [app-ts/AGENTS.md](../app-ts/AGENTS.md) |
+| app-ts | `app-ts/src/config/`（`default.yaml` + 环境变量；`postgres:` + `vector:` 段落） | 无前缀 env + 共享 `MONGO__URI`/`REDIS__URL`/`POSTGRES__PASSWORD`/`AI_GATEWAY__*` | [app-ts/AGENTS.md](../app-ts/AGENTS.md) |
 | app-user | `app-go/app-user/default.yaml`（服务根目录，embed） | `APPAUTH__` / `APPSETTINGS__` | AGENTS.md §2.13 |
 | app-content | `app-go/app-content/default.yaml`（服务根目录，embed；进程级 + 唯一 database 段 + quiz 参数） | `CONTENT__*`（数据源 `CONTENT__DATABASE__*`；旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 兼容） | AGENTS.md §2.15 |
 | 其余 app-go 服务 | `internal/config/default.yaml`（embed）← env 覆盖 | `APPCLOUD__`/`APPADMIN__`/`SANDBOX__` | AGENTS.md §2.14-2.21 |
@@ -174,7 +173,7 @@ src/
   transport/           网络边界：http/server+routes、sse.ts 帧协议、grpc.ts、internal-client
   services/            业务编排（chat/quiz/云盘 RAG/session-summary/skills/office…）
   {agent,tools,harness}/  agent 编排（main + note/code/quiz/board 子 agent）+ 工具层 + 门面
-  rag/                 RAG 包（chunk/embed/rerank/rrf/Milvus 适配，仅云盘文档）
+  rag/                 RAG 包（chunk/embed/rerank/rrf/pgvector 适配，仅云盘文档）
   repository/          契约在根目录，实现按 memory/ mongo/ grpc/ 归位
   config/              配置加载；prompts/*.md = agent 提示词；test/ = vitest 离线单测
 ```

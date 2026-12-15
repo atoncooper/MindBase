@@ -22,7 +22,6 @@ services:
       - APPCLOUD__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:-}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - AI_GATEWAY__BASE_URL=${AI_GATEWAY__BASE_URL:-}
-      - MILVUS__URI=${MILVUS__URI:-http://milvus:19530}
       - APPCLOUD__LOG__OUTPUT=both
       - SECURITY__API_KEY_ENCRYPTION_KEY_FILE=/run/secrets/api_key_encryption_key
       # app-admin-only review preview token (Issue #154); empty = disabled

@@ -1,20 +1,21 @@
-# APISIX declarative SEED (not the runtime route source).
+# APISIX declarative RUNTIME config (standalone yaml provider -> conf/apisix.yaml).
 # ========================================================
-# Rendered at container start by apisix/render-config.sh and consumed by
-# apisix-sync (baked into atoncooper/mind-base-apisix):
-#   - etcd EMPTY (first migration / disaster rebuild) -> full seed import;
-#   - afterwards -> only ssls + internal consumers are refreshed.
+# 容器启动时 apisix/entrypoint.sh 调用 render-config.sh，把本模板渲染到
+# /usr/local/apisix/conf/apisix.yaml；APISIX 每秒轮询该文件，变化即热加载。
 #
-# Runtime source of truth is etcd. Manage routes/upstreams/plugins through the
-# embedded Dashboard (https://<admin>:9180/ui/) or the Admin API. Editing this
-# file does NOT change a running deployment unless etcd is empty.
+# 本模板是唯一配置来源：改路由/上游/消费者/证书 = 改本文件后重建并重启容器；
+# 在容器里直接改运行中的 conf/apisix.yaml 只对本次容器有效，重启即丢。
+# 3.20 standalone 模式没有 etcd、没有 Admin API（9180）、没有内嵌 Dashboard。
+#
+# 必须以字面量 `#END` 结尾，否则 yaml provider 不加载（模板末尾已带；
+# render-config.sh 末尾还会兜底补一行）。
 #
 # Secrets are NOT stored here: __APISIX_CONSUMER_KEY__ / __PAY_READONLY_KEY__ /
 # __PAY_OPS_KEY__ / TLS PEM placeholders are substituted at render time; the
-# generated seed stays inside the container and is gitignored.
+# rendered runtime file stays inside the container and is gitignored.
 #
 # Upstreams use compose service names (app-ts:8000 / app-user:8006 ...) on
-# mind-base-net. All deployment stacks mount this same seed + config.yaml.
+# mind-base-net. All deployment stacks mount this same template + config.yaml.
 #
 # Auth model:
 #   - User endpoints (/auth/*, /chat/*, /notes/*, /quiz/*, /cloud/*, /pay/*,
@@ -28,7 +29,7 @@
 #     internal_sandbox); uid is passed explicitly by the authenticated AI side.
 #
 # Secrets are injected at render time by render-config.sh (__APISIX_* placeholders);
-# runtime config lives in etcd and is managed through the Admin API / Dashboard.
+# the rendered output of this file IS the runtime config (no external config store).
 #
 # Upstream normalization:
 #   - retries: 2 by default; 0 for the non-idempotent pay-grant upstream.
@@ -770,7 +771,7 @@ routes:
   # priority 100 so /internal/board/* never falls into board_user.
   # limit-req: per-caller (remote_addr) 20 rps + burst 10 — the gateway-side
   # backstop so no key-auth holder can stampede app-content (standalone mode
-  # keeps counters in local shm, no etcd needed).
+  # keeps counters in local shm, no external config store needed).
   - id: board_internal
     uri: /internal/board/*
     methods: [GET, POST, PUT, DELETE, PATCH]
@@ -1175,7 +1176,7 @@ routes:
   # 更高优先级 + 精确前缀，避免被 academic_ts 的 forward-auth 路由吞掉；token
   # 无效/过期/撤销由 app-ts 端点自己返回 404。
   # limit-req：免登录面必须自带 per-IP 限流（remote_addr 10 rps + burst 20），
-  # 防止 token 扫描/刷接口打满 app-ts（standalone 计数走本地 shm，无需 etcd）。
+  # 防止 token 扫描/刷接口打满 app-ts（standalone 计数走本地 shm，无外部存储依赖）。
   - id: academic_shared_public
     uris: [/academic/shared, /academic/shared/*]
     priority: 60

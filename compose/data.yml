@@ -1,6 +1,6 @@
-# 数据组件（被根 docker-compose.yml include）：mysql（主/支付/测试）、redis、mongo、milvus、etcd、minio。
+# 数据组件（被根 docker-compose.yml include）：mysql（主/支付/测试）、redis、mongo、postgres（pgvector 向量库）、minio。
 #
-# 宿主端口策略：数据面/控制面端口（mysql/redis/mongo/milvus/minio 控制台）一律只绑
+# 宿主端口策略：数据面/控制面端口（mysql/redis/mongo/postgres/minio 控制台）一律只绑
 # 127.0.0.1（本机调试用），容器间通过 mind-base-net 服务名互访，不依赖宿主发布端口。
 # 密钥类变量一律用 "${VAR:?…}" 形式：缺失/为空时 docker compose 直接报错，不再回流到弱默认口令。
 
@@ -112,49 +112,31 @@ services:
       timeout: 5s
       retries: 5
 
-  milvus:
+  postgres:
     <<: *defaults
-    image: milvusdb/milvus:v2.6.22
-    container_name: mind-base-milvus
+    image: pgvector/pgvector:pg17
+    container_name: mind-base-postgres
     profiles: ["", "storage", "full"]
-    command: milvus run standalone
-    ports:
-      - "127.0.0.1:19530:19530"
-      - "127.0.0.1:9091:9091"
-    environment:
-      - ETCD_ENDPOINTS=etcd:2379
-      - MINIO_ADDRESS=minio:9000
-      # Milvus 读取的是 MINIO_ACCESS_KEY_ID / MINIO_SECRET_ACCESS_KEY（不是 MINIO_ACCESS_KEY）。
-      - MINIO_ACCESS_KEY_ID=${MINIO_ACCESS_KEY:?set_MINIO_ACCESS_KEY_in_.env}
-      - MINIO_SECRET_ACCESS_KEY=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
-    volumes:
-      - milvus_data:/var/lib/milvus
-      - ../deploy/config/milvus/milvus.yaml:/milvus/configs/milvus.yaml:ro
-      - ../secrets/certs/milvus:/certs:ro
-      - ../secrets/certs/etcd:/etcd-certs:ro
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
     depends_on:
-      etcd:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-
-  etcd:
-    <<: *defaults
-    image: quay.io/coreos/etcd:v3.5.14
-    container_name: mind-base-etcd
-    profiles: ["", "standalone", "storage", "task", "full"]
-    depends_on:
+      # TLS 服务端证书由 cert-gen 生成（secrets/certs/postgres，dev CA 签发，SAN 含 postgres）
       cert-gen:
         condition: service_completed_successfully
-    command: ["etcd", "--config-file=/etc/etcd/etcd.conf.yml"]
-    mem_limit: 1g
-    cpus: 1.0
+    environment:
+      - POSTGRES_USER=mindbase
+      - POSTGRES_PASSWORD=${POSTGRES__PASSWORD:?set_POSTGRES__PASSWORD_in_.env}
+      - POSTGRES_DB=mind_base_ts
+      - PGDATA=/var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:5432:5432"
     volumes:
-      - etcd_data:/etcd
-      - ../secrets/certs/etcd:/certs:ro
-      - ../deploy/config/etcd/etcd.conf.yml:/etc/etcd/etcd.conf.yml:ro
+      - postgres_data:/var/lib/postgresql/data
+      - ../deploy/config/postgresql/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ../deploy/config/postgresql/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ../deploy/config/postgresql/init/01-vector.sql:/docker-entrypoint-initdb.d/01-vector.sql:ro
+      - ../secrets/certs/postgres:/certs:ro
     healthcheck:
-      test: ["CMD", "etcdctl", "--endpoints=https://127.0.0.1:2379", "--cacert=/certs/dev-ca.crt", "--cert=/certs/server.crt", "--key=/certs/server.key", "endpoint", "health"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U mindbase -d mind_base_ts"]
       interval: 10s
       timeout: 5s
       retries: 5

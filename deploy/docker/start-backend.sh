@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ================================================================
-# server2（数据层 + 后端）一键启动：数据层 -> milvus -> Go服务/MCP -> 支付/任务/AI
+# server2（数据层 + 后端）一键启动：数据层 -> postgres(pgvector) -> Go服务/MCP -> 支付/任务/AI
 # 前提：../../ 下已有 .env、secrets/（含 certs/）、app-pay/certs/（从 server1 拷贝）
 #       swarm worker 已加入；overlay 可见（docker network ls | grep mind-base-overlay）
 # 可选：90-higress（.env 未指向外部网关时）、96-app-admin（统一后台，含支付运营）
@@ -82,9 +82,8 @@ echo "==> [1.5/4] 远程依赖门（server1 边缘层：minio / apisix —— �
 wait_http http://minio:9000/minio/health/live 300
 wait_http http://apisix:9080/ 300
 
-echo "==> [2/4] Milvus（etcd/minio 走 overlay 连 server1）"
-up 23-milvus.yml milvus
-sleep 10   # milvus 无健康检查，给初始化留时间
+echo "==> [2/4] PostgreSQL/pgvector 向量库（TLS 证书随 secrets/ 从 server1 拷贝）"
+up 23-postgres.yml postgres;         wait_ready mind-base-postgres 180
 
 echo "==> [3/4] Go 服务 + MCP"
 for f in 30-app-user 30-app-content 34-app-cloud 38-app-content-mcp; do

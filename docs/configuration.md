@@ -24,8 +24,8 @@
 | 服务直接读取 env 的开关（代码内 `os.Getenv`，无 YAML 键） | compose 字面量 | `MYSQL_TLS_MODE` / `LANGCHAIN_TRACING_V2` / `LANGSMITH_*`（非密钥部分） / `ALIPAY_ENABLED` / `ALIPAY_GATEWAY_URL` / `ALIPAY_NOTIFY_URL` / `EMAIL__FROM_EMAIL` |
 
 **仍然必须留在 `.env` 的**：密码、API key、token、加密密钥、带凭据的 DSN
-（`RDBMS__URL` / `MONGO__URI` / `REDIS__URL` / `MILVUS__URI` / `PAY_ADMIN_RDBMS_URL`）、
-APISIX consumer/admin key、支付/支付宝密钥、沙箱与 MCP 令牌等，见
+（`RDBMS__URL` / `MONGO__URI` / `REDIS__URL` / `POSTGRES__PASSWORD` / `PAY_ADMIN_RDBMS_URL`）、
+APISIX consumer key、支付/支付宝密钥、沙箱与 MCP 令牌等，见
 [`.env.example`](../.env.example)。
 
 升级已有部署：
@@ -42,17 +42,16 @@ APISIX consumer/admin key、支付/支付宝密钥、沙箱与 MCP 令牌等，�
 
 ## 组件配置目录：`deploy/config/`
 
-第三方基础设施组件（etcd / Redis / MySQL / MongoDB / Milvus）的**非密钥**配置放在
+第三方基础设施组件（Redis / MySQL / MongoDB / PostgreSQL(pgvector)）的**非密钥**配置放在
 [`deploy/config/`](../deploy/config/README.md)，由 compose 栈只读挂载、由 K8s 用同一份
-文件生成 ConfigMap（`mysql-conf` / `mongo-conf` / `redis-conf` / `etcd-conf`）：
+文件生成 ConfigMap（`mysql-conf` / `mongo-conf` / `redis-conf` / `postgres-conf`）：
 
 | 组件 | 文件 | 挂载点 |
 |------|------|--------|
-| etcd | `deploy/config/etcd/etcd*.conf.yml` | `/etc/etcd/etcd.conf.yml`（`--config-file`） |
+| PostgreSQL | `deploy/config/postgresql/postgresql.conf` + `pg_hba.conf` + `init/01-vector.sql` | `/etc/postgresql/postgresql.conf`（`config_file`）、`/etc/postgresql/pg_hba.conf`（`hba_file`）、`/docker-entrypoint-initdb.d/01-vector.sql` |
 | Redis | `deploy/config/redis/redis*.conf` | `/usr/local/etc/redis/redis.conf` |
 | MySQL | `deploy/config/mysql/conf.d/00-base.cnf` + `10-tls.cnf` + `95-binlog.cnf` + `entrypoint-autosize.sh` | `/etc/mysql/conf.d/*.cnf`（容量由 entrypoint 生成 99-auto-sizing.cnf） |
 | MongoDB | `deploy/config/mongodb/mongod.tmpl.conf` + `entrypoint-autosize.sh` | `/tmp/mongod.conf`（渲染） |
-| Milvus | `deploy/config/milvus/milvus.yaml` | `/milvus/configs/milvus.yaml` |
 
 - 文件里**不出现密码/密钥**：口令仍走 `.env`（compose env / K8s Secret）
   或命令行参数（如 `redis-server ... --requirepass $REDIS_PASSWORD`）；
@@ -64,16 +63,16 @@ APISIX consumer/admin key、支付/支付宝密钥、沙箱与 MCP 令牌等，�
 
 - **endpoint、服务名、端口、模型名、开关、超时、并发** → 写各服务 YAML（app-ts `config/default.yaml`、app-user/app-cloud 等 `default.yaml`）；
 - **密钥、含密码的连接串**（API key、AccessKey、RDBMS/Mongo/Redis DSN）→ 只放 `.env` 或 Docker secret / `_FILE`；
-- Docker compose 不再重复设置 `APP_*_BASE_URL`、`AI_GATEWAY__BASE_URL`、`MILVUS__ADDRESS`、`CONTENT_MCP__URL` 等 endpoint；
+- Docker compose 不再重复设置 `APP_*_BASE_URL`、`AI_GATEWAY__BASE_URL`、`CONTENT_MCP__URL` 等 endpoint；
 - 本地非 Docker 开发需要 127.0.0.1 时，用各服务支持的 `config/local.yaml`（gitignored）覆盖，不要往 `.env` 塞 endpoint。
 
 ## 各服务配置入口
 
 | 服务 | 配置入口 | env 前缀 | 敏感值占位符 |
 |------|---------|---------|------|
-| app-ts | `app-ts/src/config/`（`default.yaml` + loader） | 无前缀（如 `MILVUS__*`、`REDIS__URL`、`MONGO__URI`） | `AI_GATEWAY__*`（**唯一模型凭证**；OCR/embedding/rerank 复用） |
+| app-ts | `app-ts/src/config/`（`default.yaml` + loader；`postgres:` 连接 + `vector:` 表/索引段） | 无前缀（如 `POSTGRES__*`、`VECTOR__INDEX_MODE`、`REDIS__URL`、`MONGO__URI`） | `AI_GATEWAY__*`（**唯一模型凭证**；OCR/embedding/rerank 复用）；`POSTGRES__PASSWORD` |
 | app-user | `app-go/app-user/default.yaml`（服务根目录，embed 进二进制；单文件含 auth/settings 两段） | `APPAUTH__`（auth）/ `APPSETTINGS__`（settings） | auth：`EMAIL__*`/`REDIS__URL`；settings：`RDBMS__URL`/`MINIO__*`/`AI_GATEWAY__*`；主密钥走 `_FILE` |
-| app-cloud | `app-go/app-cloud/internal/config/default.yaml` | `APPCLOUD__` | `MINIO__*`/`AI_GATEWAY__*`/`MILVUS__*`/`MONGO__URI`/`REDIS__URL`；提取码加密密钥走 `_FILE`（同 app-user 主密钥） |
+| app-cloud | `app-go/app-cloud/internal/config/default.yaml` | `APPCLOUD__` | `MINIO__*`/`AI_GATEWAY__*`/`MONGO__URI`/`REDIS__URL`；AI 核心调用 app-ts（`APPCLOUD__APP_TS__*`）；提取码加密密钥走 `_FILE`（同 app-user 主密钥） |
 | app-content | `app-go/app-content/default.yaml`（服务根目录，embed；进程级 + 唯一 database 段 + quiz 参数） | `CONTENT__`（数据源 `CONTENT__DATABASE__*`；旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 兼容但须一致） | `RDBMS__URL`/`MONGO__URI`/`REDIS__URL` 仍可作为共享来源；TLS 走 `CONTENT__SERVER__TLS__*` |
 | app-content-mcp（内容域 MCP：board/note/quiz 12 工具） | 代码内默认值（少量 env，无 embed YAML） | `CONTENTMCP__`（三域共用一份） | `APISIX_CONSUMER_KEY`（经 compose 注入 `CONTENTMCP__UPSTREAM__API_KEY` / `...__SERVICE_API_KEY`） |
 | app-pay | `application.yaml` + docker/test profile 变体（Flyway 管 schema） | 经 `${VAR:默认}` 占位符 | `PAY_MYSQL_*`/`ALIPAY_*`/`PAY_TLS_*` |
@@ -255,7 +254,7 @@ quota:
 | MySQL `mind_base` | app-go 五服务 | `RDBMS__URL`（或 `APP<域>__RDBMS__URL`） |
 | Mongo `mind_base`（Go 共享）+ `mind_base_ts`（app-ts 自有） | Go 服务 / app-ts | `MONGO__URI`（app-ts 以库区分） |
 | Redis | app-user（auth 限流/验证码）、app-content（quiz quota/分享缓存；board 缓存 db 2）、app-ts（事件桥） | `REDIS__URL` |
-| Milvus | app-ts（`mind_base_ts`：cloud_drive，云盘文档向量） | app-ts config（`MILVUS__*`） |
+| PostgreSQL 17 + pgvector | app-ts（`mind_base_ts`：`cloud_drive_chunks`，云盘文档向量） | app-ts config `postgres:`（连接，密码 `POSTGRES__PASSWORD`）+ `vector:`（表/索引） |
 | MinIO | app-cloud（drive-videos）、app-ts（技能 zip/壁纸） | `MINIO__*`（app-cloud 内网直连；对外预签名 URL 经 nginx `/minio-proxy/`） |
 
 ## AI 网关（Higress，`--profile ai`）
@@ -264,7 +263,7 @@ quota:
 
 - 业务服务侧只持有 consumer key `AI_GATEWAY__API_KEY`（Higress consumer `mindbase-backend` 的 key-auth 凭证）。
 - 用户不配置任何 API Key（BYOK 已于 2026-10-07 退役，app-user（settings 路由）的 `/credentials` 与 `/settings/*-configs` 端点已删除）；会员档位决定模型额度。
-- 模型名在网关侧原样透传；**embedding 换模型 = Milvus 对应集合全量重建**。
+- 模型名在网关侧原样透传；**embedding 换模型 = 向量表（`cloud_drive_chunks`）全量重建**（app-ts 启动按维度 RED LINE 重建空表，再用 `scripts/reindex-cloud-vectors.sh --apply` 全量重嵌入）。
 - 网关侧计量：usage-logger Wasm 上报 + Console Dashboard（详见 AGENTS.md §2.10）。
 
 ## 部署期密钥清单（.env 必填项）

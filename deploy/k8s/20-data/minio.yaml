@@ -1,5 +1,5 @@
-# MinIO — app object storage (cloud drive / code artifacts) AND Milvus
-# object backend. Redis event notifications drive the cloud-drive pipeline.
+# MinIO — app object storage (cloud drive files / code artifacts).
+# Redis event notifications drive the cloud-drive pipeline.
 apiVersion: v1
 kind: Service
 metadata:

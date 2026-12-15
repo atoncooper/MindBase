@@ -3,21 +3,21 @@ import { createLogger } from "../logger.js";
 import type { CloudDocumentText } from "../clients/app-cloud-client.js";
 import type { CloudContent } from "../rag/service.js";
 import { RagScopeRequiredError } from "../rag/service.js";
-import type { Document, RagFilter } from "../rag/types.js";
+import type { RagFilter, SearchOutcome } from "../rag/types.js";
 
 /**
  * RAG ingestion/search orchestration for the internal M2M face.
  *
  * app-cloud owns the document (parse + Mongo full text) and calls this service;
- * app-ts owns the AI core (chunking / embedding / Milvus writes and retrieval).
+ * app-ts owns the AI core (chunking / embedding / vector writes and retrieval).
  * The service is deliberately transport-agnostic: the HTTP route maps
  * RagIngestionError.status to the response, so the same behaviour is testable
- * without Fastify or Milvus.
+ * without Fastify or the vector store.
  *
  * Errors by contract:
  *  - 422 document body missing/too short (nothing to index),
  *  - 502 app-cloud document-text fetch failed,
- *  - 503 embedding/Milvus unavailable (nothing is silently degraded to "0 hits").
+ *  - 503 embedding/vector store unavailable (nothing is silently degraded to "0 hits").
  */
 const log = createLogger("RAG-INGEST");
 
@@ -43,7 +43,7 @@ export class RagIngestionError extends Error {
 export interface RagIngestionRagPort {
   readonly cloudStore: { readonly available: boolean };
   addCloudContent(doc: CloudContent): Promise<number>;
-  search(query: string, k: number, filter: RagFilter): Promise<Document[]>;
+  search(query: string, k: number, filter: RagFilter): Promise<SearchOutcome>;
   deleteCloudVectors(uploadUuid: string): Promise<void>;
 }
 
@@ -144,18 +144,24 @@ export class RagIngestionService {
 
   /**
    * uid-scoped semantic search for app-cloud. The tenant scope is mandatory (the
-   * RAG layer rejects unscoped queries); excludeUploadUuid removes one file from
-   * the result set afterwards (similar-files semantics).
+   * RAG layer rejects unscoped queries); excludeUploadUuid is pushed into the
+   * vector-store filter (similar-files semantics) and degraded retrieval is a
+   * fail-closed 503, never an empty hit list.
    */
   async search(req: RagSearchRequest): Promise<RagSearchResult> {
     this.requireRag("检索");
     const k = req.limit ?? config.search.defaultK;
+    const excludeUploadUuid =
+      typeof req.excludeUploadUuid === "string" && req.excludeUploadUuid.trim().length > 0
+        ? req.excludeUploadUuid.trim()
+        : undefined;
 
-    let docs: Document[];
+    let outcome: SearchOutcome;
     try {
-      docs = await this.rag.search(req.query, k, {
+      outcome = await this.rag.search(req.query, k, {
         uid: req.uid,
         ...(req.uploadUuids && req.uploadUuids.length > 0 ? { uploadUuids: req.uploadUuids } : {}),
+        ...(excludeUploadUuid !== undefined ? { excludeUploadUuid } : {}),
       });
     } catch (err) {
       if (err instanceof RagScopeRequiredError) {
@@ -163,19 +169,21 @@ export class RagIngestionService {
       }
       throw new RagIngestionError(503, "rag_unavailable", `向量检索失败：${messageOf(err)}`);
     }
-
-    const hits: RagSearchHit[] = [];
-    for (const doc of docs) {
-      const uploadUuid = doc.metadata.uploadUuid ?? "";
-      if (req.excludeUploadUuid !== undefined && uploadUuid === req.excludeUploadUuid) continue;
-      hits.push({
-        uploadUuid,
-        chunkId: doc.metadata.chunkId,
-        text: doc.text,
-        ...(doc.score !== undefined ? { score: doc.score } : {}),
-        ...(doc.rerankScore !== undefined ? { rerankScore: doc.rerankScore } : {}),
-      });
+    if (outcome.degraded) {
+      throw new RagIngestionError(
+        503,
+        "rag_unavailable",
+        "向量检索暂不可用（向量库/查询向量异常），检索请求未执行",
+      );
     }
+
+    const hits: RagSearchHit[] = outcome.documents.map((doc) => ({
+      uploadUuid: doc.metadata.uploadUuid ?? "",
+      chunkId: doc.metadata.chunkId,
+      text: doc.text,
+      ...(doc.score !== undefined ? { score: doc.score } : {}),
+      ...(doc.rerankScore !== undefined ? { rerankScore: doc.rerankScore } : {}),
+    }));
     return { hits };
   }
 
@@ -194,7 +202,7 @@ export class RagIngestionService {
       throw new RagIngestionError(
         503,
         "rag_unavailable",
-        `向量库暂不可用（Milvus 未就绪），${action}请求未执行`,
+        `向量库暂不可用（PostgreSQL/pgvector 未就绪），${action}请求未执行`,
       );
     }
   }

@@ -70,6 +70,32 @@ func TestSearchSemanticAggregatesByFile(t *testing.T) {
 	}
 }
 
+// Snippets are a preview of the chunk, not the whole chunk: 500 runes keep the
+// file-level context that the semantic search result is meant to show, while a
+// short chunk is returned untouched.
+func TestSearchSemanticSnippetDepth(t *testing.T) {
+	longText := strings.Repeat("片", 600)
+	index := &fakeSearchClient{hits: []appts.ChunkHit{
+		{UploadUUID: "u1", ChunkID: "c1", Text: longText, Score: 0.9},
+		{UploadUUID: "u1", ChunkID: "c2", Text: "短片段", Score: 0.8},
+	}}
+	svc := service.NewSearchServiceWithPorts(nil, semanticCatalog(), &fakeFolderTree{}, nil, index)
+
+	results, err := svc.SearchSemantic(context.Background(), 42, "q", nil, 10)
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("results = %d, want 1", len(results))
+	}
+	if got := len([]rune(results[0].Snippets[0])); got != 500 {
+		t.Fatalf("long snippet runes = %d, want 500", got)
+	}
+	if results[0].Snippets[1] != "短片段" {
+		t.Fatalf("short snippet = %q, want the original text", results[0].Snippets[1])
+	}
+}
+
 func TestSearchSemanticRespectsLimit(t *testing.T) {
 	hits := []appts.ChunkHit{
 		{UploadUUID: "u1", Text: "a", Score: 0.9},

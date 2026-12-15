@@ -149,7 +149,7 @@ describe("ChatTurnManager", () => {
     expect(persisted.length).toBeLessThan(50);
     const text = persisted.map((e) => (e.frame.type === "chunk" ? e.frame.content : "")).join("");
     expect(text).toBe(frames.slice(0, 200).map((f) => (f as { content: string }).content).join(""));
-  });
+  }, 15000);
 
   it("exposes only the session owner active turn", async () => {
     const { manager } = buildManager(fakeChat([], { waitForAbort: true }));

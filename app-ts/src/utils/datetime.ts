@@ -3,7 +3,7 @@ import { config } from "../config/index.js";
 /**
  * Timezone-aware date helpers. All persisted timestamps are epoch ms (timezone-safe);
  * the only timezone-sensitive surfaces are human-readable dates: the "today" in agent
- * prompts and Milvus monthly partition naming. Both go through here (default TZ from config).
+ * prompts and legacy monthly partition labels. Both go through here (default TZ from config).
  * Implemented with Intl — no external dependency.
  */
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
@@ -54,7 +54,7 @@ export function addDays(day: string, delta: number): string {
   return new Date(base + delta * 86_400_000).toISOString().slice(0, 10);
 }
 
-/** Milvus monthly partition name `_YYYY_MM` in the configured timezone. */
+/** Legacy monthly partition label `_YYYY_MM` in the configured timezone (kept for compatibility). */
 export function partitionNameForMonth(date: Date, timeZone: string = config.timezone.name): string {
   const ymd = formatDateIn(date, timeZone);
   const [y, m] = ymd.split("-");

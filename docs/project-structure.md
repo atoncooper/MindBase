@@ -48,7 +48,7 @@ app-ts/
     ├── services/              # 业务编排（chat / quiz / 向量化 / admission / 子 agent 服务…）
     ├── agent/                 # 编排：orchestrator / react / lifecycle / manifest + 1 主 5 子 agent
     ├── tools/                 # 工具层（按域分组，registry 注册）
-    ├── rag/                   # chunk / embed / rerank / rrf / Milvus 适配
+    ├── rag/                   # chunk / embed / rerank / rrf / pgvector 适配（cloud_drive_chunks）
     ├── repository/            # 契约在根，实现按 memory/ mongo/ grpc/ 归位（含 MikroORM 试点）
     ├── context/ llm/          # agent 上下文 / 网关模型工厂
     ├── transport/http/routes/ # 每域一个 controller 模块
@@ -140,7 +140,7 @@ frontend-admin/             # 独立 SPA，不复用 frontendv2 代码
 
 | 范围 | 命令 | 说明 |
 |------|------|------|
-| app-ts | `npm run typecheck`、`npm test` | vitest 离线；Mongo / Milvus 用例无实例自动 skip |
+| app-ts | `npm run typecheck`、`npm test` | vitest 离线；Mongo 依赖用例无实例自动 skip，PostgreSQL 一律用注入 fake Pool |
 | Go 服务 | `go test ./...` | 各 `app-go/app-*`（含 `app-content-mcp`） |
 | app-sandbox | `go test ./...`（`tests/` 目录） | black-box；MySQL 用例需 `SANDBOX__TEST_DSN` |
 | app-pay | `mvn test` | 纯 JUnit，无外部 DB |

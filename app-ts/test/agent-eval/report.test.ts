@@ -2,16 +2,17 @@ import { afterEach, describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { normalizeAgentEvalConfig } from "./config.js";
-import { computeMetrics, evaluateGate, type TaskRunResult } from "./metrics.js";
+import { normalizeAgentEvalConfig } from "./src/config.js";
+import { computeMetrics, evaluateGate, type TaskRunResult } from "./src/metrics.js";
 import {
+  REPORT_HISTORY_NAME,
   REPORT_JSON_NAME,
   REPORT_MD_NAME,
   buildAgentEvalReport,
   loadBaselineMetrics,
   renderAgentEvalMarkdown,
   writeAgentEvalReport,
-} from "./report.js";
+} from "./src/report.js";
 
 /** 报告构建/渲染/落盘单测（离线临时目录）。 */
 
@@ -27,7 +28,7 @@ afterEach(() => {
 
 function result(overrides: Partial<TaskRunResult> = {}): TaskRunResult {
   return {
-    taskId: "agent-001",
+    taskId: "main-rag-chunking",
     agent: "main",
     tags: ["rag"],
     passed: true,
@@ -35,6 +36,9 @@ function result(overrides: Partial<TaskRunResult> = {}): TaskRunResult {
     toolSelectionScore: 1,
     steps: 2,
     toolCalls: 1,
+    toolCallsStarted: 1,
+    unfinishedToolCalls: 0,
+    runErrorCount: 0,
     tokens: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
     durationMs: 50,
     ...overrides,
@@ -58,7 +62,7 @@ describe("buildAgentEvalReport / renderAgentEvalMarkdown", () => {
     const cfg = config();
     const results = [
       result(),
-      result({ taskId: "agent-002", agent: "note", passed: false, toolSelectionScore: 0.5, checks: [{ name: "rule:no_error", ok: false, detail: "错误帧：boom" }] }),
+      result({ taskId: "note-save-structured", agent: "note", passed: false, toolSelectionScore: 0.5, checks: [{ name: "rule:no_error", ok: false, detail: "错误帧：boom" }] }),
     ];
     const metrics = computeMetrics(results);
     const gates = evaluateGate(cfg, metrics);
@@ -70,6 +74,7 @@ describe("buildAgentEvalReport / renderAgentEvalMarkdown", () => {
       gates,
       baselinePath: "/tmp/baseline.json",
       baselineMetrics: { taskSuccessRate: 0.9, toolSelectionRate: 0.9 },
+      selection: { selectedTaskIds: ["main-rag-chunking"], totalDatasetTasks: 17, only: ["main-rag-chunking"] },
     });
 
     expect(report.schemaVersion).toBe(1);
@@ -80,9 +85,16 @@ describe("buildAgentEvalReport / renderAgentEvalMarkdown", () => {
     const markdown = renderAgentEvalMarkdown(report);
     expect(markdown).toContain("# Agent 质量评估报告");
     expect(markdown).toContain("任务成功率");
+    expect(markdown).toContain("| 任务选择 | 1/17（--only main-rag-chunking） |");
+    expect(markdown).toContain("有效任务成功率");
+    expect(markdown).toContain("基础设施失败任务");
     expect(markdown).toContain("## 未通过任务");
-    expect(markdown).toContain("agent-002");
+    expect(markdown).toContain("note-save-structured");
     expect(markdown).toContain("错误帧：boom");
+    expect(markdown).toContain("## 延迟 / token 成本");
+    expect(markdown).toContain("## 按 tag");
+    expect(markdown).toContain("## 断言通过率");
+    expect(markdown).toContain("## 失败分类");
     expect(markdown).toContain("## 基线对比");
   });
 });
@@ -108,6 +120,21 @@ describe("writeAgentEvalReport", () => {
     const files = writeAgentEvalReport(cfg, report);
     expect(files.markdownPath).toBeNull();
     expect(existsSync(join(cfg.report.dir, REPORT_MD_NAME))).toBe(false);
+  });
+
+  it("每次写报告追加 history.jsonl", () => {
+    const cfg = config();
+    const results = [result()];
+    const report = buildAgentEvalReport({ config: cfg, mode: "replay", results, metrics: computeMetrics(results), gates: [] });
+    writeAgentEvalReport(cfg, report);
+    writeAgentEvalReport(cfg, { ...report, generatedAt: "2026-12-13T00:00:00.000Z" });
+    const lines = readFileSync(join(cfg.report.dir, REPORT_HISTORY_NAME), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(lines).toHaveLength(2);
+    expect(lines[1].generatedAt).toBe("2026-12-13T00:00:00.000Z");
+    expect(lines[1].metrics.totalTasks).toBe(1);
   });
 });
 

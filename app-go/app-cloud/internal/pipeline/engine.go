@@ -1,7 +1,7 @@
 // Engine — the document pipeline machinery: MinIO download → extraction
 // (text parsers + vision OCR) → Mongo full text → app-ts AI-core ingest.
 //
-// Chunking, embedding, vector writes and the Milvus cloud_drive collection
+// Chunking, embedding, vector writes and the pgvector cloud_drive_chunks table
 // belong to app-ts; app-cloud parses, persists the body and triggers ingest.
 // Pure machinery by design: orchestration concerns (L1 summary, routing-graph
 // writes) live in the service layer and are injected through VectorizeHooks —
@@ -108,8 +108,8 @@ func (e *Engine) Vectorize(ctx context.Context, f *model.CloudFile, hooks Vector
 
 	contentHash := sha256Hex(data)
 	// Idempotency: done + same hash means the AI core already holds this
-	// document's vectors. The old Milvus count cross-check is gone with the
-	// local index — the persisted chunk count is the authoritative record, and
+	// document's vectors. The old vector-store count cross-check is gone with
+	// the local index — the persisted chunk count is the authoritative record, and
 	// a lost collection is repaired by an explicit reprocess.
 	if f.VectorStatus != nil && *f.VectorStatus == "done" && f.ContentHash != nil && *f.ContentHash == contentHash {
 		slog.Info("[PIPELINE] already vectorized, content unchanged", "upload_uuid", f.UploadUUID)
@@ -135,7 +135,7 @@ func (e *Engine) Vectorize(ctx context.Context, f *model.CloudFile, hooks Vector
 
 	// ── Phase 2: AI core ingest ──
 	// app-ts pulls the body back from /internal/cloud/document-text, then
-	// chunks, embeds and versions the Milvus cloud_drive rows. A 4xx answer
+	// chunks, embeds and versions the vector rows in PostgreSQL/pgvector. A 4xx answer
 	// means this request/document can never succeed (permanent for this
 	// content → not_supported upstream); 5xx/transport/timeout stays retryable.
 	chunks, err := e.ai.Ingest(ctx, f.UID, f.UploadUUID, sourceType)

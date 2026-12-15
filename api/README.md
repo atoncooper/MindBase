@@ -517,7 +517,7 @@ APISIX forward-auth 为**宽松校验**：无凭证放行（不注入身份）�
 - app-admin 管理 API（:8016）与管理台 UI（:3001）：仅回环/SSH 隧道，不经 APISIX/主站 nginx；
 - app-pay `/test/pay/*`、`/actuator/*`：测试/运维面，APISIX 不路由；
 - 各服务 `/metrics`、`/debug/*`；
-- APISIX Admin API/UI（宿主 `127.0.0.1:19180`，HTTPS + allow_admin）；
+- APISIX Admin API/UI：已随 etcd 移除（standalone yaml 模式无管理面）；网关配置 = `apisix/apisix.yaml.template` 渲染后的 `conf/apisix.yaml`，改配置走模板 + 重建容器；
 - app-ts `/agent/models`、`/agent/runtime`：调试面，当前公网 404；
 - app-content-mcp `/mcp`：外部 MCP 宿主/app-ts 直连，不暴露公网。
 

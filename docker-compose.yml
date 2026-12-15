@@ -1,6 +1,6 @@
 # MindBase — 生产编排入口（模块化：compose/*.yml，按职责拆分）
 #
-#   compose/data.yml     数据组件：mysql / redis / mongo / milvus / etcd / minio
+#   compose/data.yml     数据组件：mysql / redis / mongo / postgres(pgvector) / minio
 #   compose/apps.yml     业务服务：frontend / app-ts / app-go / app-pay / app-admin / sandbox
 #   compose/gateway.yml  入口与 AI 网关：openresty / apisix / higress
 #   compose/certs.yml    证书与信任初始化：cert-gen / cert-truststore
@@ -32,8 +32,7 @@ volumes:
   mysql_data:
   redis_data:
   mongo_data:
-  milvus_data:
-  etcd_data:
+  postgres_data:
   minio_data:
   certbot_www:
   openresty_cache:

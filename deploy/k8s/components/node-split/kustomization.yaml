@@ -8,7 +8,7 @@
 #
 # 分配现状（换节点/调整时改对应 patch 的 hostname）：
 #   database1 (ip-172-31-38-145): mysql / app-pay-mysql / mongo /
-#                                 redis / etcd / minio / milvus  （7 个 StatefulSet）
+#                                 redis / minio / postgres  （6 个 StatefulSet）
 #
 # ⚠️ local-path PV 绑定在「首次调度到的节点」：改某服务的 hostname = 搬家，必须按
 #    README §7 的搬节点流程删 PVC 重建，否则 pod 永远 Pending（卷挂不上）。
@@ -21,6 +21,5 @@ patches:
   - path: patches/database1-app-pay-mysql.yaml
   - path: patches/database1-mongo.yaml
   - path: patches/database1-redis.yaml
-  - path: patches/database1-etcd.yaml
   - path: patches/database1-minio.yaml
-  - path: patches/database1-milvus.yaml
+  - path: patches/database1-postgres.yaml

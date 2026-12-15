@@ -16,7 +16,7 @@ import type { Source } from "../../context/types.js";
  *
  * Identity comes from the tool context only (ctx.uid). app-cloud stays the
  * authority: these tools only read its existing search endpoints and never
- * touch embeddings or Milvus directly. A degraded search service is reported
+ * touch embeddings or the vector store directly. A degraded search service is reported
  * as readable text so the turn continues with other tools.
  */
 
@@ -76,7 +76,7 @@ export function createCloudSemanticSearchTool(client: CloudSearchClient) {
     description:
       "在用户云盘内按语义精确检索文件：输入自然语言问题/关键词，返回文件级结果（文件名、相关度、匹配片段、uploadUuid）。" +
       "用户问“云盘里哪份文档讲过 X”“找一下关于 X 的文件”时使用；" +
-      "通用知识库问答（视频/云盘混合）仍用 vector_search。",
+      "通用知识库问答仍用 vector_search。",
     inputSchema: z.object({
       query: z.string().min(1).max(500).describe("自然语言检索问题或关键词（1-500 字符）"),
       folderId: z.number().int().positive().optional().describe("限定文件夹 ID（含其子文件夹）；省略 = 全云盘"),

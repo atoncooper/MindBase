@@ -4,7 +4,7 @@ import { setupTracing, shutdownTracing } from "../llm/tracing.js";
 import { connectMongo } from "../infra/mongo.js";
 import { connectMikroOrm } from "../infra/mikro-orm.js";
 import { connectRedis, connectRedisPair } from "../infra/redis.js";
-import { connectMilvus, closeMilvus } from "../infra/milvus.js";
+import { connectPostgres, closePostgres } from "../infra/postgres.js";
 import { connectMinio } from "../infra/minio.js";
 import { createLiteratureClient } from "../infra/literature.js";
 import {
@@ -294,7 +294,7 @@ const CONTENT_MCP_BOARD_TOOL_NAMES = [
 /**
  * Composition root: wiring DI → Harness → Fastify (the process entry is a thin
  * launcher in index.ts).
- * Any unavailable dependency (Milvus/gateway offline) degrades startup instead of crashing.
+ * Any unavailable dependency (PostgreSQL/gateway offline) degrades startup instead of crashing.
  */
 /** Wire everything and start serving. */
 export async function bootstrap() {
@@ -305,7 +305,7 @@ export async function bootstrap() {
   // Every stateful client below is injected from here; adapters never dial.
   const mongo = await connectMongo();
   const orm = mongo && config.mongo.orm === "mikro" ? await connectMikroOrm() : null;
-  const milvus = connectMilvus();
+  const postgres = connectPostgres();
   const minio = connectMinio();
   const redis = await connectRedis(config.redis.url);
   const redisPair = await connectRedisPair(config.redis.url);
@@ -328,8 +328,8 @@ export async function bootstrap() {
     log.warn("[BOOT] chat persistence: memory fallback (mongodb unreachable/unconfigured)");
   }
 
-  // 2. RAG (enters degraded mode when Milvus is unavailable; init wiring lives in rag/bootstrap.ts)
-  const rag = await createRAGService(milvus);
+  // 2. RAG (enters degraded mode when PostgreSQL is unavailable; init wiring lives in rag/bootstrap.ts)
+  const rag = await createRAGService(postgres);
 
   // 2.45 Chat image attachments: MinIO-backed (chat-images/*); display signs
   // presigned URLs against the PUBLIC endpoint, model context reads back
@@ -1747,7 +1747,9 @@ export async function bootstrap() {
   if (config.server.tls.enabled) {
     log.info(`[BOOT] internal TLS enabled cert=${config.server.tls.cert}`);
   }
-  log.info(`[BOOT] gateway=${config.aiGateway.baseUrl} milvus=${config.milvus.address}/${config.milvus.database}`);
+  log.info(
+    `[BOOT] gateway=${config.aiGateway.baseUrl} postgres=${config.postgres.host}:${config.postgres.port}/${config.postgres.database}`,
+  );
 
   const shutdown = async (signal: string) => {
     log.info(`[BOOT] received ${signal}, shutting down`);
@@ -1756,7 +1758,7 @@ export async function bootstrap() {
     // directory deliberately: the process is stopping).
     await tempWorkspaces.close();
     // Infra owns connection lifecycle: close the shared handles once.
-    await closeMilvus(milvus);
+    await closePostgres(postgres);
     chatTurnBus?.close();
     chatTurns?.stop();
     if (autopilotTimer) clearInterval(autopilotTimer);

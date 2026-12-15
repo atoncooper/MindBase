@@ -1,25 +1,18 @@
-# Derived APISIX image for MindBase.
+# Derived APISIX image for MindBase — standalone yaml mode (no etcd, no Admin API).
 #
-# Adds one small static Go binary (apisix-sync) that bootstraps an empty etcd
-# from the rendered declarative seed and keeps ssls/consumers (certificate and
-# internal API-key rotation) in sync. Everything else is the stock upstream
-# image, including its /docker-entrypoint.sh (which runs apisix init +
-# init_etcd for traditional mode).
+# The only addition over the stock upstream image is entrypoint.sh: it renders the
+# declarative runtime config (conf/apisix.yaml) from apisix.yaml.template + env
+# and then hands over to the stock /docker-entrypoint.sh, which starts OpenResty.
+# No custom Go binary / sync agent anymore: APISIX polls conf/apisix.yaml itself.
 ARG APISIX_IMAGE=apache/apisix:3.20.0-debian
-
-FROM golang:1.25-alpine AS build
-ENV CGO_ENABLED=0
-WORKDIR /src
-COPY sync/go.mod sync/go.sum ./
-RUN go mod download
-COPY sync/main.go ./
-RUN go build -trimpath -ldflags="-s -w" -o /out/apisix-sync .
 
 FROM ${APISIX_IMAGE}
 USER root
-COPY --from=build /out/apisix-sync /usr/local/bin/apisix-sync
 COPY entrypoint.sh /usr/local/bin/mindbase-apisix-entrypoint.sh
-RUN chmod 0755 /usr/local/bin/apisix-sync /usr/local/bin/mindbase-apisix-entrypoint.sh
+# The entrypoint writes the rendered apisix.yaml into conf/, so the apisix user
+# must own that directory.
+RUN chmod 0755 /usr/local/bin/mindbase-apisix-entrypoint.sh \
+    && chown -R apisix:apisix /usr/local/apisix/conf
 USER apisix
 ENTRYPOINT ["/usr/local/bin/mindbase-apisix-entrypoint.sh"]
 CMD ["docker-start"]

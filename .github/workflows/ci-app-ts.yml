@@ -34,15 +34,12 @@ jobs:
       - name: Type check
         run: npx tsc --noEmit
 
+      # 评测（test/rag-eval、test/agent-eval）需要本地数据/模型/沙箱，不在 CI 跑；
+      # 这里只跑单元测试，避免 eval 目录被默认 include。
       - name: Test
-        run: npx vitest run
+        run: >-
+          npx vitest run
+          --exclude "test/rag-eval/**"
+          --exclude "test/agent-eval/**"
 
-      # Agent 质量回归（replay）：无录制时自动跳过，不阻塞初始接入。
-      - name: Agent quality eval (replay, opt-in)
-        run: |
-          count=$(find test/agent-eval/dataset/replay -maxdepth 1 -name '*.jsonl' 2>/dev/null | wc -l)
-          if [ "$count" -gt 0 ]; then
-            npm run eval:agent
-          else
-            echo "[agent-eval] no replay recordings yet; skipped"
-          fi
+      # eval 相关测试/录制只在本地或手动 workflow 执行，CI 不跑。

@@ -7,7 +7,7 @@ package pipeline
 // (no OCR configured, unusable media, nothing readable) from "temporarily
 // failed" (gateway/timeout) — only the latter is worth retrying.
 //
-// Pure gateway adapter: no orchestration, no Mongo, no Milvus.
+// Pure gateway adapter: no orchestration, no Mongo, no vector store.
 
 import (
 	"bytes"

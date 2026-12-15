@@ -64,12 +64,13 @@ cp .env.example .env        # PowerShell: Copy-Item .env.example .env
 
 `.env` 只放密钥和含密码的连接串；数据库密码等已有本地默认值，初体验不用改。
 
-### 3.3 必填项（打开 `.env`，填这 3 项）
+### 3.3 必填项（打开 `.env`，填这 4 项）
 
 | 变量 | 怎么填 |
 |------|--------|
 | `AI_GATEWAY__API_KEY` | AI 网关的「通行证」。先自己生成一串：`openssl rand -hex 32`，填到等号右边；第 5 步在网关控制台创建消费者 `mindbase-backend` 时填**同一个值**。留空会导致 `app-user`（bili 路由）起不来、所有 AI 能力不可用。 |
 | `APISIX_CONSUMER_KEY` | 服务之间互相认证的共享密钥，**只需填 `.env` 一处**：APISIX 启动时由 `apisix/render-config.sh` 从 env 渲染进 `apisix.yaml`（仓库里的模板只含占位符，不含真实 key）。生成：`openssl rand -base64 36 | tr -d '\n=+/'`；轮换 = 改 `.env` 后重建 apisix。 |
+| `POSTGRES__PASSWORD` | app-ts 向量库（PostgreSQL 17 + pgvector）密码，compose 强制校验，缺失直接起不来；生成：`openssl rand -hex 24`。首次 initdb 写入库内，之后改 `.env` 不会改库内口令。 |
 | `secrets/api_key_encryption_key` | 3.1 已生成，**不需要**写进 `.env`。 |
 
 ### 3.4 可选项（用到再填，留空即可）
@@ -127,7 +128,7 @@ MindBase 不让用户各自填供应商密钥：所有 AI 请求统一经自建 
 1. 确认网关已启动：`docker compose ps higress` 应为 `running` / `healthy`（需先执行 4.2 的 `--profile ai`）。
 2. 浏览器打开 `http://127.0.0.1:18081`（本机访问；该端口默认对所有网卡开放，公网部署请在防火墙限制来源），首次进入按提示初始化控制台管理员。
 3. 配置**供应商（Provider）**，填供应商真实 key。至少需要两类：一个能提供平台默认对话模型 `z-ai/glm-5.3-flash` 的供应商（如 OpenRouter，OpenAI 兼容接口）；以及 **DashScope（阿里云百炼）**——平台默认 embedding 模型 `text-embedding-v4`、rerank 模型 `gte-rerank-v2` 和语音转写 ASR 都走它（经 `/api/v1` 原生透传）。
-4. 配置**模型路由**（覆盖 `/v1`、`/api/v1`、`/api-ws`）并保持模型名**原样透传**；平台默认请求的模型名见 `app-ts/config/default.yaml`。**不要更换 embedding 模型**，否则需清空并重建 Milvus 向量库。
+4. 配置**模型路由**（覆盖 `/v1`、`/api/v1`、`/api-ws`）并保持模型名**原样透传**；平台默认请求的模型名见 `app-ts/config/default.yaml`。**不要更换 embedding 模型**，否则需清空并重建 PostgreSQL 向量表（`cloud_drive_chunks`，`scripts/reindex-cloud-vectors.sh --apply`）。
 5. 创建**消费者** `mindbase-backend`，认证方式 Key-Auth，key 填 3.3 写进 `.env` 的那个值（两者必须完全一致）。
 6. 保存后立即生效，并持久化在 `./data/higress`（已 gitignore）：重建容器不丢配置。
 7. 若两处 key 不一致：改 `.env` 使其一致，然后重建读取它的三个服务：
@@ -152,7 +153,7 @@ docker compose up -d app-ts app-cloud app-user
 各服务的 `/health` 只绑定本机回环，直接打端口：
 
 ```bash
-curl -s http://127.0.0.1:8000/health      # AI 域主服务；milvus.available=true 表示向量库就绪
+curl -s http://127.0.0.1:8000/health      # AI 域主服务；vector.available=true 表示 PostgreSQL/pgvector 向量库就绪
 curl -s http://127.0.0.1:8001/health      # 定时任务执行器
 curl -s http://127.0.0.1:8016/health      # 管理台 API
 curl -sk https://127.0.0.1:8002/health    # 交易/会员（HTTPS；未启 pay 时无输出属正常）

@@ -1,6 +1,6 @@
 # TLS / 内部服务加密（已完成）
 
-> 状态：**阶段一（网关/身份/MCP/任务/支付链路）+ 阶段二（应用自身 TLS 监听）+ 阶段三（数据层 TLS/mTLS）均已上线并验证**（2026-11-15）。
+> 状态：**阶段一（网关/身份/MCP/任务/支付链路）+ 阶段二（应用自身 TLS 监听）+ 阶段三（数据层 TLS）均已上线并验证**（2026-11-15）；2026-12 起数据层向量库由 PostgreSQL/pgvector 承担、APISIX 为 standalone 配置模式（Milvus/etcd 已退役）。
 
 ## 1. 证书体系（仓库根 secrets/certs/，整体 gitignored；app-pay 例外）
 
@@ -14,12 +14,12 @@
     │   └── server.key
 
 - 由 scripts/gen-certs.sh 统一签发（compose cert-gen 一次性容器，幂等/自动续期）；scripts/certgen.Dockerfile 增加 ca-certificates 以生成信任 bundle。
-- 所有叶子共用一份 CA，**SAN 覆盖全部服务/数据面别名**（app-user、apisix、mysql、mongo、milvus、**etcd**…），任何客户端都能按 compose DNS 名校验证书。
-- **叶子 EKU = serverAuth,clientAuth**：同一批叶子既做服务端证书，也用于 mTLS 客户端身份（etcd --client-cert-auth 需要 clientAuth，否则报 x509: certificate specifies an incompatible key usage）。
+- 所有叶子共用一份 CA，**SAN 覆盖全部服务/数据面别名**（app-user、apisix、mysql、mongo、redis、**postgres**、minio…），任何客户端都能按 compose DNS 名校验证书。
+- **叶子 EKU = serverAuth,clientAuth**：同一批叶子既做服务端证书，也为将来需要 mTLS 的链路预留客户端身份（当前各数据面均为单向 TLS，客户端不要求证书）。
 - app-pay 例外：叶子仍在 app-pay/certs/（PAY_TLS_CERT/KEY 相对路径契约）。
 - 信任注入：
   - Go 服务：挂载 ca-bundle.crt 覆盖 /etc/ssl/certs/ca-certificates.crt，SSL_CERT_FILE 指向它；
-  - Node（app-ts）：同上挂载 + NODE_EXTRA_CA_CERTS；Milvus SDK 另外显式传 tls.rootCertPath；
+  - Node（app-ts）：同上挂载 + NODE_EXTRA_CA_CERTS；PostgreSQL 客户端另外显式传 ssl.ca + servername（唯一映射点 `src/infra/postgres.ts`）；
   - Java（app-pay）：一次性 cert-truststore 容器用 keytool 生成 app-pay/certs/truststore.p12（PKCS12, changeit），**先导入 JRE 默认 cacerts（公网 CA，支付宝/微信等出站必需），再追加内部 dev CA**，经 JAVA_TOOL_OPTIONS 注入；只导入内部 CA 会导致 PKIX path building failed；
   - OpenResty：proxy_ssl_verify on + proxy_ssl_trusted_certificate /etc/openresty/certs/dev-ca.crt。
 
@@ -57,9 +57,8 @@
 | MySQL（mind_base / app_pay） | --require-secure-transport=ON（8.4 自动证书，非 dev CA） | Go 各服务 DSN 追加 &tls=skip-verify（MYSQL_TLS_MODE，compose 注入）；app-pay JDBC sslMode=REQUIRED&useSSL=true&requireSSL=true（CLI 覆盖，镜像未重建） |
 | MongoDB | --tlsMode requireTLS --tlsCertificateKeyFile /tls/server.pem --tlsCAFile /tls/ca.crt --tlsAllowConnectionsWithoutCertificates（secrets/certs/mongo） | .env MONGO__URI 追加 &tls=true（Go / app-ts 全部） |
 | Redis | --tls-port 6379 + --port 6380（legacy 明文仅给 MinIO bucket notify）；dev CA 证书 | 业务客户端一律 rediss://（CA 走 ca-bundle） |
-| MinIO | /root/.minio/certs/{public.crt,private.key}（dev CA 叶子，SAN 含 minio） | OpenResty / app-ts / app-cloud / app-sandbox / Milvus 全部 https |
-| Milvus | proxy gRPC **TLS**（tls.serverPemPath=/certs/server.crt，common.security.tlsMode=1）；REST 关闭；etcd **mTLS**；MinIO https | app-ts SDK ssl:true + tls.rootCertPath=/app/certs/dev-ca.crt + serverName=milvus（统一工厂 src/clients/milvus-client.ts，云盘文档 chunk store 使用） |
-| etcd | **mTLS**（--cert-file/--key-file/--trusted-ca-file/--client-cert-auth，secrets/certs/etcd） | Milvus etcd.ssl.{enabled,tlsCert,tlsKey,tlsCACert}（/etcd-certs/*）；APISIX traditional+etcd 用 **mTLS**（k8s 例外：与 Milvus 共享集群内 plain etcd） |
+| MinIO | /root/.minio/certs/{public.crt,private.key}（dev CA 叶子，SAN 含 minio） | OpenResty / app-ts / app-cloud / app-sandbox 全部 https |
+| PostgreSQL（pgvector） | **TLS-only**：`postgresql.conf` 开 `ssl=on`（`/certs/server.crt` + `server.key` + `dev-ca.crt`）；`pg_hba.conf` 仅 `hostssl` 允许 TCP（`host … reject`），scram-sha-256；私钥 0600 + 属主 postgres(999)（`scripts/gen-certs.sh` 统一修正） | app-ts `pg` Pool：`ssl.ca=/app/certs/dev-ca.crt` + `servername=postgres` + `rejectUnauthorized=true`（`src/infra/postgres.ts` 唯一映射点） |
 
 ## 3. 已验证（2026-11-15，真实请求）
 
@@ -74,22 +73,20 @@
 - **MySQL**：SHOW GLOBAL STATUS LIKE 'Ssl_accepts' = 28（mind_base）/ 23（app_pay）→ 客户端确实走 TLS。
 - **Redis**：redis-cli --tls --cacert /certs/dev-ca.crt -p 6379 ping → PONG。
 - **Mongo**：mongosh --tls ... --eval 'db.adminCommand({ping:1})' → { ok: 1 }。
-- **Milvus**：容器外 TLS 握手 CN=milvus；app-ts 日志 [RAG] initialized ... cloud_drive(ok)；Milvus 日志 useSSL=true、Proxy listen on external grpc listener、Milvus Proxy successfully initialized。
-- **etcd**：healthcheck healthy（etcdctl --cacert/--cert/--key），Milvus 以 mTLS 连接成功。
+- **PostgreSQL**：容器 healthcheck healthy（`pg_isready`）；app-ts 日志 `[PGVECTOR] initialized ... cloud_drive_chunks`、`/health` 的 `vector.available=true`；`psql "sslmode=require"` 可连接（`SHOW ssl` = on）。
 - **app-pay**：[PAY] env_summary ... rdbms=jdbc:mysql://app-pay-mysql:3306/app_pay?sslMode=REQUIRED...。
 - **app-ts**：MCP 12 工具 kind=ok、board 5/5 注册、[BOOT] listening on https://0.0.0.0:8000。
 
 ## 4. 关键实现要点 / 坑
 
 1. **APISIX 3.20**：ssl.listen 里 enable_http2 已废弃（去掉）；9443 证书必须由声明式 `ssls` 按 SNI 提供（`apisix/render-config.sh` 注入 PEM，证书缺失时删掉整块）；`apisix.ssl.cert/key` 不参与该 listener（CLI 固定使用 `cert/ssl_PLACE_HOLDER.crt` 占位，已在 3.11→3.20 升级时删除这两个死配置）。
-2. **Milvus TLS 与 REST 冲突**：proxy HTTP 监听与外部 gRPC 共用 19530 时 Milvus 要求 tlsMode=0，否则报 proxy server(http) and external grpc server share the same port, tls mode must be 0；因此 proxy.http.enabled: false（本栈不用 Milvus REST）。
-3. **Milvus 配置必须完整**：`deploy/config/milvus/milvus.yaml` 是镜像默认配置的**完整副本**（只改 minio/TLS/etcd 几行），由根 compose 挂载到 `/milvus/configs/milvus.yaml`；`deploy/k8s/20-data/milvus.yaml` 是 K8s StatefulSet 清单（kustomize resource），两者不是同一类文件，不要把服务端配置塞进 k8s 清单目录。曾用被截断的半份文件挂载 → 启动 30s 后 panic: context canceled / proxy 端口 bind 失败（极难定位），损坏时直接重新从镜像拷默认配置再改。
-4. **Milvus 客户端统一入口**：src/clients/milvus-client.ts 的 createMilvusClient() 是进程内唯一 MilvusClient 工厂（仅云盘文档 chunk store 使用），避免两处 TLS/SNI 漂移。
-5. **etcd mTLS**：etcd 客户端证书需要 clientAuth EKU；SAN 必须含 etcd（Milvus 用 endpoint 主机名做 serverName）。旧叶子删除后重签（gen-certs.sh 的 alias 刷新只认 app-ts，删目录最稳）。
-6. **Redis 双端口**：MinIO bucket notify 不支持 rediss://（too many colons in address），所以保留 6380 明文仅供 MinIO；业务客户端全部 rediss://。
-8. **Windows curl**：本机 curl 是 schannel 后端，--cacert 之外必须加 --ssl-no-revoke（否则 schannel: the revocation status is unknown），localhost 解析到 ::1 时用 -6。
+2. **PostgreSQL 私钥权限**：postgres 以 uid 999 运行，`secrets/certs/postgres/server.key` 必须 0600 且属主 999，否则启动报 private key file has group or world access / must be owned by the PostgreSQL user；cert-gen 在容器内以 root 运行时自动 `chown 999:999` + 0600（K8s 由 StatefulSet 的 initContainer 修正 Secret 卷权限）。
+3. **PostgreSQL 配置必须完整**：`deploy/config/postgresql/postgresql.conf` 是唯一服务端配置源（根 compose / deploy/docker / k8s ConfigMap `postgres-conf` 共用），以 `config_file` 方式挂载；`pg_hba.conf` 通过 `hba_file` 显式指向挂载点（不在 PGDATA 默认路径）。改配置 = 改文件 + 重建容器/滚动重启，不要把服务端配置塞进 k8s 清单目录。
+4. **PostgreSQL 客户端统一入口**：`src/infra/postgres.ts` 的 `connectPostgres()` / `postgresSslConfig()` 是进程内唯一 `pg.Pool` 工厂与 TLS/SNI 映射点，infra 之外禁止 new Pool 或读连接配置。
+5. **Redis 双端口**：MinIO bucket notify 不支持 rediss://（too many colons in address），所以保留 6380 明文仅供 MinIO；业务客户端全部 rediss://。
+6. **Windows curl**：本机 curl 是 schannel 后端，--cacert 之外必须加 --ssl-no-revoke（否则 schannel: the revocation status is unknown），localhost 解析到 ::1 时用 -6。
 
-8. **APISIX 配置源 / Admin（3.20）**：配置迁到 etcd（traditional），路由/上游/消费者/SSL 由内嵌 Dashboard 或 Admin API 管理；Admin 仅 HTTPS（`https_admin` + apisix leaf），宿主端口写死在 compose 字面量（默认回环），来源 IP 由 config 的 `allow_admin` 限制（Docker 发布端口下 APISIX 看到的是 Docker 网关 IP，真正的客户端 IP 限制由宿主绑定/防火墙承担）。compose/deploy 栈的 APISIX→etcd 走 mTLS（`deployment.etcd.tls` + 共享 dev CA）；k8s 因 Milvus 共用同一 etcd，暂保持集群内 plain HTTP，后续与 Milvus TLS 一起收紧。
+7. **APISIX 配置源（3.20 standalone）**：`deployment.role: data_plane` + `role_data_plane.config_provider: yaml`，运行时真值 = 启动时渲染的 `conf/apisix.yaml`（模板 `apisix/apisix.yaml.template`，必须以 `#END` 结尾）；没有 etcd、没有 Admin API（9180）、没有内嵌 Dashboard，也没有 `APISIX_ADMIN_KEY`。改配置 = 改模板后重建容器；备份 = git + `.env` + `secrets/`（无 etcd 快照）。
 
 ## 5. 维护 / 轮换
 
@@ -106,7 +103,6 @@
 | 项 | 现状 | 原因 / 后续 |
 |---|---|---|
 | APISIX → 上游 | 只加密不校验证书 | APISIX 3.20 已支持 `tls.verify`/`tls.ca_certs`；当前未挂内部 CA，换正式 CA 后可逐 upstream 打开，或在 OpenResty→APISIX 侧保持真校验。 |
-| Milvus REST API | 关闭（proxy.http.enabled=false） | TLS 模式下 http/grpc 不能共用 19530；本栈只用 gRPC SDK，无 REST 调用方。 |
 | 管理台 UI 入口 | 127.0.0.1:3001 明文（仅回环/SSH 隧道） | 静态 SPA + `/api` 反代；`/api` 到 app-admin-api 已是 https 且真校验，302/登录 cookie 在回环内。要全链路 https 可再给 admin UI nginx 加 8443 TLS 监听（非必需）。 |
-| deploy/k8s（K8s 清单） | 数据层 `20-data/*` 仍明文（Milvus/MinIO/etcd/Redis/Mongo 未挂证书 ConfigMap/Secret），应用侧 `30-apps` 已部分同步 | 需要给 20-data 各 StatefulSet 增加 cert Secret 挂载 + TLS 参数、给 Milvus 增加 `milvus-config.yaml` 的 ConfigMap（当前 StatefulSet 只用 env，不挂服务端配置）；单机 compose 是已验证路径。 |
+| deploy/k8s（K8s 清单） | PostgreSQL TLS 已接（Secret `postgres-tls` + initContainer 修正私钥权限）；MinIO/Redis/Mongo 等数据层仍未挂证书 ConfigMap/Secret，应用侧 `30-apps` 已部分同步 | 逐组件补 cert Secret 挂载与 TLS 参数；单机 compose 是已验证路径。 |
 | secrets/certs 目录 | 整体 gitignored | 新 clone 后第一次 docker compose up 由 cert-gen 自动生成。 |

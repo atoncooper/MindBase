@@ -19,7 +19,13 @@
     "audit:office": "tsx scripts/office-structure-audit.ts",
     "eval:office": "tsx scripts/office-visual-regression.ts",
     "research:eval": "tsx scripts/research-eval.ts",
-    "eval:agent": "tsx scripts/agent-eval.ts"
+    "eval:agent": "tsx scripts/agent-eval.ts",
+    "eval:agent:live": "tsx scripts/agent-eval.ts --mode live",
+    "eval:agent:seed": "node test/agent-eval/scripts/seed-eval.mjs",
+    "eval:agent:check": "node test/agent-eval/scripts/seed-eval.mjs --check",
+    "eval:rag": "tsx scripts/rag-eval.ts",
+    "eval:rag:record": "tsx scripts/rag-eval.ts --mode record",
+    "eval:all": "npm run eval:agent && npm run eval:rag"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^2.0.113",
@@ -36,7 +42,6 @@
     "@opentelemetry/sdk-node": "^0.222.0",
     "@opentelemetry/sdk-trace-base": "^2.11.0",
     "@opentelemetry/semantic-conventions": "^1.43.0",
-    "@zilliz/milvus2-sdk-node": "^2.5.0",
     "ai": "^5.0.0",
     "dotenv": "^16.4.5",
     "fastify": "^5.0.0",
@@ -47,6 +52,7 @@
     "minio": "^8.0.7",
     "mongodb": "^7.7.0",
     "pdf-parse": "^2.4.5",
+    "pg": "^8.16.0",
     "pino": "^10.4.0",
     "rotating-file-stream": "^4.0.0",
     "yaml": "^2.9.1",
@@ -54,6 +60,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/pg": "^8.15.0",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0",
     "vitest": "^2.1.0"

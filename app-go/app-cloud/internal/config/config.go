@@ -243,7 +243,7 @@ type TrashConfig struct {
 
 // EmbeddingConfig is the shared outbound AI gateway connection (Higress,
 // OpenAI-compatible). app-cloud no longer embeds or stores vectors itself —
-// chunking/embedding/Milvus writes belong to app-ts (AI core) — but the L1
+// chunking/embedding/vector writes belong to app-ts (AI core) — but the L1
 // summary stage and vision OCR still call the same gateway, so the connection
 // (base URL + key) stays here and is NOT a per-feature credential.
 type EmbeddingConfig struct {

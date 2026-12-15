@@ -1,6 +1,6 @@
 // Package appts is the app-cloud → app-ts AI-core HTTP client.
 //
-// The AI core (chunking, embedding, Milvus cloud_drive writes, semantic
+// The AI core (chunking, embedding, vector writes into PostgreSQL/pgvector, semantic
 // retrieval) lives in app-ts; app-cloud only parses documents, stores the full
 // text in Mongo and drives the cloud_vector_tasks state machine. This package
 // is the single place that talks to app-ts's internal RAG API:

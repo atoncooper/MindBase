@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SseFrame } from "../../src/transport/sse.js";
-import { normalizeAgentEvalConfig, type LoadedAgentEvalConfig } from "./config.js";
+import { normalizeAgentEvalConfig, type LoadedAgentEvalConfig } from "./src/config.js";
 import {
   AgentEvalReplayError,
   assertCaseId,
@@ -12,7 +12,7 @@ import {
   recordingPath,
   summarizeAgentRecording,
   writeAgentRecording,
-} from "./replay.js";
+} from "./src/replay.js";
 
 /** replay 录制 I/O + 摘要单测（离线）。 */
 
@@ -72,12 +72,12 @@ describe("录制 I/O", () => {
   it("write → read 往返一致，路径为 <replayDir>/<caseId>.jsonl", () => {
     const config = configWithReplayDir();
     const frames = sampleFrames();
-    const path = writeAgentRecording(config, "agent-001", frames);
+    const path = writeAgentRecording(config, "main-rag-chunking", frames);
 
-    expect(path).toBe(recordingPath(config, "agent-001"));
-    expect(path.endsWith("agent-001.jsonl")).toBe(true);
+    expect(path).toBe(recordingPath(config, "main-rag-chunking"));
+    expect(path.endsWith("main-rag-chunking.jsonl")).toBe(true);
 
-    const read = readAgentRecording(config, "agent-001");
+    const read = readAgentRecording(config, "main-rag-chunking");
     expect(read).toEqual(frames);
   });
 
@@ -88,10 +88,10 @@ describe("录制 I/O", () => {
       yield { type: "chunk", content: "第二段" };
       yield { type: "done" };
     }
-    const result = await recordAgentRun(config, "agent-002", frames());
+    const result = await recordAgentRun(config, "note-save-structured", frames());
     expect(result.frames).toBe(3);
     expect(readFileSync(result.path, "utf8").trim().split("\n")).toHaveLength(3);
-    expect(summarizeAgentRecording(readAgentRecording(config, "agent-002")).text).toBe("第一段第二段");
+    expect(summarizeAgentRecording(readAgentRecording(config, "note-save-structured")).text).toBe("第一段第二段");
   });
 
   it("缺文件 → replay_not_found；损坏/未知帧 → replay_parse_failed/replay_invalid", () => {
@@ -110,7 +110,7 @@ describe("录制 I/O", () => {
   });
 
   it("caseId 只允许字母/数字/._-（防路径穿越）", () => {
-    expect(assertCaseId("agent-001")).toBe("agent-001");
+    expect(assertCaseId("main-rag-chunking")).toBe("main-rag-chunking");
     for (const bad of ["../escape", "a/b", "", ".hidden?", "x y"]) {
       expectReplayError(() => assertCaseId(bad), "invalid_case_id");
     }
@@ -122,7 +122,7 @@ describe("录制 I/O", () => {
       { configPath: join(tempDir(), "agent-eval.config.yaml") },
     );
     expect(liveConfig.dataset.replayDir).toBeNull();
-    expectReplayError(() => writeAgentRecording(liveConfig, "agent-001", []), "replay_unconfigured");
+    expectReplayError(() => writeAgentRecording(liveConfig, "main-rag-chunking", []), "replay_unconfigured");
   });
 });
 

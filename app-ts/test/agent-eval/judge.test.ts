@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { normalizeAgentEvalConfig } from "./config.js";
-import type { AgentEvalTask } from "./dataset.js";
-import { AgentEvalJudge, AgentEvalJudgeError } from "./judge.js";
-import type { AgentRunSummary } from "./replay.js";
+import { normalizeAgentEvalConfig } from "./src/config.js";
+import type { AgentEvalTask } from "./src/dataset.js";
+import { AgentEvalJudge, AgentEvalJudgeError } from "./src/judge.js";
+import type { AgentRunSummary } from "./src/replay.js";
 
 /** judge 单测：注入 fetch，完全离线。 */
 
@@ -32,7 +32,7 @@ function config(overrides: Record<string, unknown> = {}) {
 }
 
 const task: AgentEvalTask = {
-  id: "agent-001",
+  id: "main-rag-chunking",
   task: "总结云盘 RAG 文档",
   expect: { rules: ["text_non_empty"], judge: { points: ["分块策略"] } },
 };

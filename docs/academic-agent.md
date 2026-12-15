@@ -618,7 +618,7 @@ cd app-ts
 # 类型闸门
 npm run typecheck        # = tsc --noEmit
 
-# 学术域单测（离线，不依赖网关/Milvus/Mongo）
+# 学术域单测（离线，不依赖网关/向量库/Mongo）
 npx vitest run test/academic/academic-repository.test.ts test/literature/literature-client.test.ts test/academic/academic-tools.test.ts test/academic-agent.test.ts
 
 # 全量（提交前）

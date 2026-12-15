@@ -61,9 +61,10 @@ export function registerSystemRoutes(
     const stats = await deps.rag.getCollectionStats();
     return {
       status: "ok",
-      milvus: {
+      vector: {
+        store: "pgvector",
         available: stats.available,
-        collection: stats.collectionName,
+        table: stats.table,
         totalChunks: stats.totalChunks,
         totalDocuments: stats.totalDocuments,
       },

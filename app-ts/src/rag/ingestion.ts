@@ -1,23 +1,31 @@
 import { createLogger } from "../logger.js";
 import type { EmbeddingsClient } from "../llm/embeddings.js";
-import type { InsertRow, MilvusStore } from "./milvus.js";
+import type { PgVectorStore } from "./pgvector-store.js";
 import { SemanticChunker } from "./chunking.js";
+import { chunkTextHash } from "./embedding-cache.js";
+import type { EmbeddingCachePort, InsertRow } from "./types.js";
 
 /**
- * Shared cloud-document ingestion core (chunk → embed → versioned write).
+ * Shared cloud-document ingestion core (chunk → embed → atomic version switch).
  *
  * This is the ONE write path for the cloud-drive RAG corpus, consumed by:
  *  - RAGService.addCloudContent (agent-side write entry),
  *  - the /internal/rag/ingest M2M face (app-cloud vector pipeline),
- *  - the rag-eval ingestor (same core, independent evaluation collection).
+ *  - the rag-eval ingestor (same core, independent evaluation table).
  *
  * Keeping it a free function (not a service method) means the evaluation and the
  * production path can never drift into two different chunking/versioning rules.
  *
- * Versioned reindex: the new version is inserted FIRST, old versions are deleted
- * only after the write succeeded. A failed insert must never erase the previous
- * searchable index (the old delete-then-insert order did exactly that), which
- * also makes a retried ingest idempotent.
+ * Atomic reindex: replaceDocument() deletes the previous version and inserts the
+ * new one in a SINGLE transaction. A failed write must never erase the previous
+ * searchable index, and a crash can never leave two searchable versions at once
+ * (the old insert-then-delete order had both windows).
+ *
+ * Embedding cost: every chunk's embedding text is hashed (sha256). With an
+ * injected cache, unchanged chunks (re-indexed documents, shared boilerplate)
+ * reuse the stored vector and only cache misses are sent to the gateway; the
+ * cache is best-effort, so a lookup/store failure only logs a warning and the
+ * ingestion still embeds everything it needs.
  */
 const log = createLogger("RAG");
 
@@ -34,14 +42,78 @@ export interface CloudIngestDocument {
   pageTitle?: string | null;
 }
 
-/** Injected ports: the LLM-gateway embeddings client and the cloud Milvus store. */
+/** Injected ports: the LLM-gateway embeddings client and the cloud pgvector store. */
 export interface CloudIngestDeps {
   embeddings: EmbeddingsClient;
-  store: MilvusStore;
+  store: PgVectorStore;
+  /** Optional chunk-level embedding reuse cache (absent = always embed). */
+  embeddingCache?: EmbeddingCachePort;
+}
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /**
- * Write one cloud document's chunks into the cloud collection.
+ * Resolve one vector per chunk, in chunk order.
+ *
+ * Identical embedding texts are embedded once (first-seen order), cache hits
+ * skip the gateway entirely, and freshly embedded vectors are written back to
+ * the cache. Cache failures degrade to "embed the misses" — they never abort an
+ * ingest, because the cache only removes work rather than changing the result.
+ */
+async function resolveVectors(
+  deps: CloudIngestDeps,
+  texts: string[],
+  hashes: string[],
+): Promise<number[][]> {
+  // Unique keys in first-seen order: repeated text is embedded once.
+  const textByHash = new Map<string, string>();
+  const uniqueHashes: string[] = [];
+  for (let i = 0; i < hashes.length; i++) {
+    const hash = hashes[i];
+    if (textByHash.has(hash)) continue;
+    textByHash.set(hash, texts[i]);
+    uniqueHashes.push(hash);
+  }
+
+  let cached = new Map<string, number[]>();
+  const cache = deps.embeddingCache;
+  if (cache?.enabled) {
+    try {
+      cached = await cache.lookup(uniqueHashes);
+    } catch (err) {
+      log.warn(`[RAG] embedding cache lookup failed, embedding all chunks: ${messageOf(err)}`);
+    }
+  }
+
+  const missingHashes = uniqueHashes.filter((hash) => !cached.has(hash));
+  const embedded = new Map<string, number[]>();
+  if (missingHashes.length > 0) {
+    const missingTexts = missingHashes.map((hash) => textByHash.get(hash) as string);
+    const vectors = await deps.embeddings.embedDocuments(missingTexts);
+    if (vectors.length !== missingTexts.length) {
+      throw new Error(`embedding 数量不一致：待嵌入=${missingTexts.length} vectors=${vectors.length}`);
+    }
+    missingHashes.forEach((hash, i) => embedded.set(hash, vectors[i]));
+    if (cache?.enabled && cache && embedded.size > 0) {
+      try {
+        await cache.store([...embedded.entries()].map(([hash, embedding]) => ({ hash, embedding })));
+      } catch (err) {
+        log.warn(`[RAG] embedding cache store failed (ingest continues): ${messageOf(err)}`);
+      }
+    }
+  }
+
+  return hashes.map((hash, i) => {
+    const vector = cached.get(hash) ?? embedded.get(hash);
+    if (!vector) throw new Error(`embedding 缺失：chunk=${i} hash=${hash}`);
+    return vector;
+  });
+}
+
+/**
+ * Write one cloud document's chunks into the cloud vector table.
  * Returns the number of chunks actually written (0 = content too short / no
  * embedding-able chunk). Throws when the write is incomplete, so callers can map
  * a failed indexing run to an explicit error instead of silently serving an
@@ -59,7 +131,9 @@ export async function ingestCloudDocument(
   const usable = chunks.filter((c) => c.embeddingText.length > 5);
   if (usable.length === 0) return { chunks: 0 };
 
-  const vectors = await deps.embeddings.embedDocuments(usable.map((c) => c.embeddingText));
+  const texts = usable.map((c) => c.embeddingText);
+  const hashes = texts.map(chunkTextHash);
+  const vectors = await resolveVectors(deps, texts, hashes);
   if (vectors.length !== usable.length) {
     throw new Error(`embedding 数量不一致：chunks=${usable.length} vectors=${vectors.length}`);
   }
@@ -78,13 +152,12 @@ export async function ingestCloudDocument(
     text: c.embeddingText,
     embedding: vectors[i],
   }));
-  const written = await deps.store.insert(rows, deps.store.useMonthlyPartitions ? new Date() : undefined);
+  const written = await deps.store.replaceDocument(rows);
   if (written !== rows.length) {
     throw new Error(`云盘索引写入不完整：written=${written} expected=${rows.length}`);
   }
-  // Best-effort cleanup; if it fails, the new version is already searchable and
-  // a later reindex retries the cleanup.
-  await deps.store.deleteByFilter(`upload_uuid == "${doc.uploadUuid}" && chunk_id not like "${prefix}%"`);
-  log.info(`[RAG] ingest_cloud_document upload=${doc.uploadUuid} uid=${doc.uid} chunks=${written}`);
+  log.info(
+    `[RAG] ingest_cloud_document upload=${doc.uploadUuid} uid=${doc.uid} chunks=${written} cache=${deps.embeddingCache?.enabled ? "on" : "off"}`,
+  );
   return { chunks: written };
 }

@@ -1,6 +1,6 @@
 # app-ts —— AI 域核心（agent/云盘 RAG/quiz AI/科研，Node/Fastify）—— server2
 #   docker compose --env-file ../../.env -f 43-app-ts.yml up -d
-# 依赖（均经 overlay 按名解析）：mongo/redis(本机)、minio/etcd(server1)、
+# 依赖（均经 overlay 按名解析）：mongo/redis/postgres(本机)、minio(server1)、
 #   app-user(本机 8006)/app-content-mcp(本机 8019)/apisix(server1)、higress(见 90)
 name: mb-app-ts
 
@@ -22,6 +22,8 @@ services:
       - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin}
       - MINIO__BUCKET=${MINIO_BUCKET:-drive-videos}
       - MONGO__URI=${MONGO__URI:-mongodb://admin:mind-base@mongo:27017/?authSource=admin}
+      # PostgreSQL/pgvector 向量库（服务端仅 hostssl；CA = /app/certs/dev-ca.crt）
+      - POSTGRES__PASSWORD=${POSTGRES__PASSWORD:?err_POSTGRES__PASSWORD_not_set_in_.env}
       # AI 网关：.env 配置了则以 .env 为准
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - LLM__QUIZ_MODEL=z-ai/glm-5.3-flash
@@ -30,6 +32,9 @@ services:
       - LOG__FILEENABLED=false
     ports:
       - "127.0.0.1:${APP_TS_PORT:-8000}:8000"
+    volumes:
+      # 容器内 /app/certs/dev-ca.crt：校验 postgres 服务端证书（SAN=postgres）的共享 dev CA
+      - ../../secrets/certs/app-ts:/app/certs:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/health || exit 1"]
       interval: 15s

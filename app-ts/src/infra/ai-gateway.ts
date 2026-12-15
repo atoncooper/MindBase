@@ -2,6 +2,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { randomUUID } from "node:crypto";
 import { config } from "../config/index.js";
 import { getRequestContext } from "../context/request-context.js";
+import { Semaphore } from "../utils/concurrency.js";
 
 /**
  * AI gateway connection layer (infra).
@@ -154,12 +155,21 @@ export function resolveEmbeddingsConfig(overrides: Partial<EmbeddingsConfig> = {
  *
  * The gateway connection is resolved per request (config may be patched at
  * runtime); pass `gateway` to pin an explicit endpoint.
+ *
+ * Throughput and cost:
+ *  - embedDocuments splits one document into gateway batches and runs at most
+ *    embedding.concurrency of them in parallel (Semaphore); results are written
+ *    back by batch index, so vector order always matches the input order.
+ *  - embedQuery keeps an in-process LRU of query vectors (embedding.queryCacheSize,
+ *    0 disables): the same question within one process reuses its vector.
  */
 export class GatewayEmbeddings implements EmbeddingsClient {
   private readonly model: string;
   private readonly batchSize: number;
   private readonly timeoutMs: number;
   private readonly gateway?: AiGatewayConfig;
+  /** Query-vector LRU; Map insertion order doubles as recency order. */
+  private readonly queryCache = new Map<string, number[]>();
 
   constructor(
     model: string = config.embedding.model,
@@ -174,17 +184,60 @@ export class GatewayEmbeddings implements EmbeddingsClient {
   }
 
   async embedDocuments(texts: string[]): Promise<number[][]> {
-    const out: number[][] = [];
-    for (let i = 0; i < texts.length; i += this.batchSize) {
-      const batch = texts.slice(i, i + this.batchSize);
-      out.push(...(await this.request(batch)));
+    if (texts.length === 0) return [];
+    const size = Math.max(1, Math.trunc(this.batchSize) || 1);
+    const batches: string[][] = [];
+    for (let i = 0; i < texts.length; i += size) {
+      batches.push(texts.slice(i, i + size));
     }
-    return out;
+    // A single embedDocuments call fans out over one document's batches; the
+    // semaphore caps the gateway fan-out and a slot frees within one request
+    // timeout, so the wait budget below only guards against a wedged request.
+    const limit = Math.max(
+      1,
+      Math.min(batches.length, Math.trunc(Number(config.embedding.concurrency) || 1)),
+    );
+    const gate = new Semaphore(limit, "embedding");
+    const results: number[][][] = new Array(batches.length);
+    await Promise.all(
+      batches.map(async (batch, index) => {
+        const release = await gate.acquire(this.timeoutMs * 2);
+        if (release === null) {
+          throw new Error("[EMBEDDING] concurrency slot wait timed out");
+        }
+        try {
+          results[index] = await this.request(batch);
+        } finally {
+          release();
+        }
+      }),
+    );
+    return results.flat();
   }
 
   async embedQuery(text: string): Promise<number[]> {
-    const [vec] = await this.request([text]);
-    return vec;
+    const limit = Math.max(0, Math.trunc(Number(config.embedding.queryCacheSize) || 0));
+    if (limit === 0) return this.requestOne(text);
+    const cached = this.queryCache.get(text);
+    if (cached !== undefined) {
+      // Refresh recency: delete + re-insert moves the key to the newest slot.
+      this.queryCache.delete(text);
+      this.queryCache.set(text, cached);
+      return cached;
+    }
+    const vector = await this.requestOne(text);
+    this.queryCache.set(text, vector);
+    while (this.queryCache.size > limit) {
+      const oldest = this.queryCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.queryCache.delete(oldest);
+    }
+    return vector;
+  }
+
+  private async requestOne(text: string): Promise<number[]> {
+    const [vector] = await this.request([text]);
+    return vector;
   }
 
   async probeDimension(): Promise<number> {

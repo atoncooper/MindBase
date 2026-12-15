@@ -1,6 +1,6 @@
 # OpenResty 入口（TLS 终结 + 路由 + 静态/媒体缓存）—— server1
 #   docker compose --env-file ../../.env -f 14-openresty.yml up -d
-# 依赖：证书已生成(00)、etcd/minio/apisix/frontend 已启动（顺序见 start-frontend.sh）。
+# 依赖：证书已生成(00)、minio/apisix/frontend 已启动（顺序见 start-frontend.sh）。
 # locations.conf 用 resolver+变量 proxy_pass，后端暂时缺失只会 502，不会崩 OpenResty。
 #
 # ⚠️ 入口镜像必须是 openresty/openresty：现行配置用到 lua_shared_dict、access_by_lua_file、

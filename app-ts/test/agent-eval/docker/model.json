@@ -1,0 +1,6 @@
+{
+  "default": "deepseek-v4.1-flash",
+  "models": [
+    { "id": "deepseek-v4.1-flash", "label": "DeepSeek V4.1 Flash (OpenCode Go)", "description": "agent-eval main model" }
+  ]
+}

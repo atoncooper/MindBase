@@ -52,7 +52,7 @@ export function toErrorPayload(err: unknown, requestId: string): ErrorPayload {
     const e = err as FastifyError;
     return { status, body: { detail: e.message, code: e.code ?? `http_${status}` } };
   }
-  // upstream connectivity problems (gateway/Milvus down) get an actionable, sanitized message
+  // upstream connectivity problems (gateway/vector store down) get an actionable, sanitized message
   if (err instanceof Error && (err.name === "AI_RetryError" || /ECONNREFUSED|ENOTFOUND|fetch failed|No connection established/i.test(err.message))) {
     return { status: 503, body: { detail: "上游服务暂不可用，请稍后重试", code: "upstream_unavailable", error_id: requestId } };
   }

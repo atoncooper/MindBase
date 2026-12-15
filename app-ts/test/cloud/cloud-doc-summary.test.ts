@@ -41,7 +41,7 @@ function summaryBody(overrides: Record<string, unknown> = {}) {
     summary: {
       overview: "介绍云盘上传与摘要闭环。",
       topics: ["云盘", "摘要"],
-      entities: ["app-cloud", "Milvus"],
+      entities: ["app-cloud", "pgvector"],
       key_points: ["上传后异步生成摘要", "摘要写入 Mongo"],
       todos: ["补充 OCR 用例", "回归语义检索"],
       answers_questions: ["摘要怎么生成？", "支持哪些文件类型？"],
@@ -61,7 +61,7 @@ const fullResponse: CloudSummaryResponse = {
   summary: {
     overview: "介绍云盘上传与摘要闭环。",
     topics: ["云盘", "摘要"],
-    entities: ["app-cloud", "Milvus"],
+    entities: ["app-cloud", "pgvector"],
     key_points: ["上传后异步生成摘要", "摘要写入 Mongo"],
     todos: ["补充 OCR 用例", "回归语义检索"],
     answers_questions: ["摘要怎么生成？", "支持哪些文件类型？"],
@@ -160,7 +160,7 @@ describe("cloud_doc_summary tool", () => {
     expect(content).toContain("【云盘文档摘要】云盘架构说明.pdf");
     expect(content).toContain("介绍云盘上传与摘要闭环。");
     expect(content).toContain("主题：云盘、摘要");
-    expect(content).toContain("实体：app-cloud、Milvus");
+    expect(content).toContain("实体：app-cloud、pgvector");
     expect(content).toContain("1. 上传后异步生成摘要");
     expect(content).toContain("1. 补充 OCR 用例");
     expect(content).toContain("1. 摘要怎么生成？");

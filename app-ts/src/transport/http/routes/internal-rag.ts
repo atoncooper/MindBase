@@ -19,7 +19,7 @@ import {
  * Errors keep the project-wide shape {detail: string}:
  *   400 malformed body, 401 bad key, 422 empty/too-short document body,
  *   502 app-cloud document-text fetch failed, 503 key missing / embedding /
- *   Milvus unavailable.
+ *   vector store unavailable.
  */
 
 export interface InternalRagRouteDeps {

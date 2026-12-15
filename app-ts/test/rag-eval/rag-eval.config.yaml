@@ -1,95 +1,98 @@
-# =============================================================================
-# RAG 质量评估配置（test/rag-eval）
+# RAG 质量评估唯一配置（全部参数写在本文件，不读 .env / 环境变量）。
 #
-# 加载器：./config.ts（loadRagEvalConfig / normalizeRagEvalConfig），zod 严格校验：
-#   - 未知字段、重复截断值/变体/metrics/报告格式、非法阈值 key、非法枚举值一律报错；
-#   - dataset.recordingsDir / rubricPath / report.dir / dataset.path 的相对路径
-#     一律按「本配置文件所在目录」解析为绝对路径（不按进程 cwd 猜）。
+# 默认口径（本地可跑）：CRUD-RAG 数据集 + Ollama bge-m3 + docker 独立评估库。
+# 切换口径只改本文件：
+#   - 生产基线（text-embedding-v4 + rerank）：embedding.model/baseUrl/apiKey 清空，
+#     variants 增加 dense-rerank（需要 AI 网关可用）；
+#   - starter 小数据集：dataset.path/corpusDir/recordingsDir 改成 ./dataset/...
 #
-# 运行方式（执行器后续步骤提供）：
-#   npx vitest run test/rag-eval                 # 包内单测
-#   RAG_EVAL_CONFIG=/path/to/custom.yaml ...     # 换配置
-# =============================================================================
-
+# 运行：
+#   docker compose -f test/rag-eval/docker-compose.yml up -d   # 手动启动评估库（脚本不启动库）
+#   npm run eval:rag:record             # 入库 + 检索录制
+#   npm run eval:rag                    # 离线指标 + 报告
 version: 1
 
 dataset:
-  # 金标准查询集：jsonl 每行一个 case；json 为 case 数组
-  # case 约定（执行器读取）：{ id, query, expected: [{ uploadUuid, chunkId?, grade? }], ... }
-  path: ./dataset/cloud-drive.jsonl
+  # CRUD-RAG 金标（4,394 检索 + 30 条负例 = 4,424 cases）
+  path: ./dataset/crud-rag/golden.jsonl
   format: jsonl
-  # case 中查询文本的字段名（换字段名不用改代码）
   queryField: query
-  # 离线检索回放：<recordingsDir>/<variant.id>.jsonl，每行 { caseId, documents: [...] }
-  # run.mode=offline 时必填；CI 用回放保证确定性，不依赖 Milvus/网关
-  recordingsDir: ./dataset/recordings
+  corpusDir: ./dataset/crud-rag/corpus
+  recordingsDir: ./dataset/crud-rag/recordings
 
 embedding:
-  # 评估用 embedding 模型。留空 = 复用 app-ts 生产配置（config.embedding.model，
-  # 默认 text-embedding-v4）——与生产同一向量空间，评测结果可直接对齐生产行为。
-  # 仅在对比「候选 embedding 模型」时填写；评估 collection 独立（cloud_drive_eval），
-  # 不影响生产向量。
-  model: ""
-  # 期望维度：0 = 启动时探测（推荐）；>0 = 探测后核对，不一致直接报错（防串库/防维度漂移）
-  dimension: 0
-  # 可选：独立 OpenAI 兼容网关（baseUrl + apiKey 必须成对；均留空 = 复用 AI 网关
-  # AI_GATEWAY__*）。apiKey 直接填写，真实密钥勿提交。
-  baseUrl: ""
-  apiKey: ""
-  # embedding 磁盘缓存目录（按 model + 文本内容寻址）：首次真实调用，之后重复
-  # ingest/多检索变体复用向量，零 API 成本。留空 = 关闭缓存。
-  # 缓存文件含向量数据，已 gitignore（dataset/.cache/）。
-  cacheDir: ./dataset/.cache/embeddings
+  # 本地 Ollama（先 ollama pull bge-m3）；OpenAI 兼容 /v1/embeddings
+  model: bge-m3
+  dimension: 1024
+  baseUrl: http://127.0.0.1:11434/v1
+  apiKey: ollama
+  cacheDir: ./dataset/crud-rag/.cache/embeddings
+
+# 独立评估库：由同目录 docker-compose.yml 启动（端口 55432，不碰生产库）
+storage:
+  host: 127.0.0.1
+  port: 55432
+  database: rag_eval
+  user: rager
+  password: rag_eval_pw
+  ssl: false
+  tlsRootCert: ""
+  tlsServerName: ""
+  poolMax: 4
+  connectionTimeoutMs: 5000
+  statementTimeoutMs: 15000
+
+# 生成质量评测（本地 Ollama qwen3.5:4b）。
+# 前置：ollama pull qwen3.5:4b（首次加载较慢，timeoutMs 放宽到 120s）。
+# 生成失败会在回放里写 answerError，不会中断检索录制；报告会显示生成失败数。
+generation:
+  enabled: true
+  model: qwen3.5:4b
+  baseUrl: http://127.0.0.1:11434/v1
+  apiKey: ollama
+  # 拼进 prompt 的检索上下文上限（字符）：覆盖 top-10 文档
+  maxContextChars: 8000
+  maxTokens: 512
+  temperature: 0
+  timeoutMs: 120000
 
 retrieval:
-  # 指标使用的 top-K 截断（可多个；每个指标分别在这些 K 上计算）
   k: [5, 10]
-  # 产品线上单轮检索实际使用的 k（写入报告，便于把评测口径对齐线上行为）
   defaultK: 8
-  # 对比的检索变体；live 模式按 rerank/hybrid 生效
+  # Ollama 没有 rerank 服务，本地先只跑 dense；接生产网关后可加 dense-rerank
   variants:
     - id: dense
       rerank: false
       hybrid: false
-    - id: dense-rerank
-      rerank: true
-      hybrid: false
 
-# 指标（全部按 top-K 截断）：recall / hitRate / mrr / ndcg / precision
-metrics: [recall, hitRate, mrr, ndcg]
+metrics: [recall, hitRate, mrr, ndcg, map]
 
-# 门禁阈值（可选）：key = <metric>@<k>，value ∈ [0,1]。
-# 空 = 只出报告不卡门禁；示例：
-#   thresholds:
-#     recall@5: 0.80
-#     mrr@10: 0.75
-thresholds: {}
+# 门禁阈值（首版临时下限，跑出报告后按 CI 下限调整；不要当最终生产门禁）
+# 口径：每个变体都要达到；缺失回放/失败 case 按未命中计。
+thresholds:
+  recall@5: 0.60
+  map@5: 0.35
+  ndcg@10: 0.50
 
-# 生成质量判分（可选，默认关闭；需要真实模型与独立 Key，不适合进 PR 阻塞门禁）
-# 判分走独立的 OpenAI 兼容端点：apiKey + model 都在本配置文件里显式指定，
-# 不复用系统被测模型的网关凭证，避免同源偏差。
 judge:
   enabled: false
-  # 判分模型（OpenAI 兼容 chat/completions 的 model 名，如 gpt-4o-mini / qwen-plus）
   model: ""
-  # 判分端点（OpenAI 兼容 base URL）；留空 = https://api.openai.com/v1
   baseUrl: ""
-  # 判分专用 API Key
   apiKey: ""
-  # 最多送判的 case 数；0 = 全量
   maxCases: 0
-  # 通过门禁的最低平均分（0–5，0 = 只记录不卡门禁；对齐旧 judge 的 answer_quality 口径）
   minScore: 0
-  # 评分 rubric 文件（相对本配置目录），留空 = 用执行器内置 rubric
   rubricPath: ""
 
 run:
-  # offline = 读回放（确定性，CI 可跑）；live = 直连 RAGService/Milvus（需要真实环境）
   mode: offline
-  concurrency: 2
-  timeoutMs: 30000
+  # 检索录制并发（变体内并发；变体之间仍串行，避免 rerank 全局开关互相污染）
+  concurrency: 4
+  # 入库并发（文件级；单文件内部 embedding 还会按 config.embedding.concurrency 并发）
+  ingestConcurrency: 2
+  # 单个检索 case 超时（0 = 不限制）；本地 GPU 首次冷加载 embedding 会慢，放宽到 120s
+  timeoutMs: 120000
 
 report:
   formats: [json, markdown]
-  # 报告输出目录（相对本配置文件目录；已加入 .gitignore 的建议方式见 README）
+  # 报告目录（相对本配置目录；包内 reports/，已 gitignore）
   dir: ./reports

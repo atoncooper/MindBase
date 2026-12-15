@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { loadAgentEvalConfig, normalizeAgentEvalConfig, type LoadedAgentEvalConfig } from "./config.js";
+import { loadAgentEvalConfig, normalizeAgentEvalConfig, type LoadedAgentEvalConfig } from "./src/config.js";
 import {
   AgentEvalDatasetError,
   isValidAgentEvalRule,
   loadAgentTasks,
-} from "./dataset.js";
+} from "./src/dataset.js";
 
 /** golden 任务集加载器单测：离线、临时目录。 */
 
@@ -71,8 +71,13 @@ const minimalTask = (overrides: Record<string, unknown> = {}): Record<string, un
 // ---------------------------------------------------------------------------
 
 describe("loadAgentTasks — 包内 golden 任务集", () => {
-  it("加载并校验 dataset/tasks.jsonl（覆盖 main/note/code/quiz/board）", () => {
+  it("加载并校验 dataset/tasks.jsonl（覆盖 main/note/code/quiz/board）", (ctx) => {
     const cfg = loadAgentEvalConfig({ env: {} });
+    // 评测数据集不入库：未携带本地数据集的检出（如 CI）跳过该校验。
+    if (!existsSync(cfg.dataset.path)) {
+      ctx.skip();
+      return;
+    }
     const tasks = loadAgentTasks(cfg);
 
     expect(tasks.length).toBeGreaterThanOrEqual(10);

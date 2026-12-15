@@ -2,12 +2,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { normalizeAgentEvalConfig, type LoadedAgentEvalConfig } from "./config.js";
-import type { AgentEvalTask } from "./dataset.js";
-import type { AgentEvalJudge } from "./judge.js";
-import type { AgentRunner } from "./live.js";
-import { readAgentRecording, recordingPath, writeAgentRecording } from "./replay.js";
-import { runAgentEval } from "./runner.js";
+import { normalizeAgentEvalConfig, type LoadedAgentEvalConfig } from "./src/config.js";
+import type { AgentEvalTask } from "./src/dataset.js";
+import type { AgentEvalJudge } from "./src/judge.js";
+import type { AgentRunner } from "./src/live.js";
+import { readAgentRecording, recordingPath, writeAgentRecording } from "./src/replay.js";
+import { runAgentEval } from "./src/runner.js";
 import type { SseFrame } from "../../src/transport/sse.js";
 
 /** 执行器单测：replay 摘要断言 + live 注入 runner 录制（全程离线）。 */
@@ -114,6 +114,67 @@ describe("runAgentEval — live（注入 runner）", () => {
     expect(readAgentRecording(cfg, "live-1")).toEqual(passingFrames());
   });
 
+  it("error 帧 → run:infra，且不覆盖已有 last-good 录制", async () => {
+    const cfg = config({ run: { mode: "live" }, thresholds: {} });
+    writeAgentRecording(cfg, "live-1", passingFrames());
+    let calls = 0;
+    const runner: AgentRunner = {
+      async *run() {
+        calls += 1;
+        yield { type: "error", message: "Upstream request failed: [400001]" };
+        yield { type: "usage", usage: {} };
+        yield { type: "done" };
+      },
+    };
+
+    const outcome = await runAgentEval({
+      config: cfg,
+      tasks: [task("live-1")],
+      runner,
+      infraRetries: 1,
+      infraRetryDelayMs: 0,
+    });
+
+    expect(calls).toBe(2);
+    expect(outcome.results[0]?.passed).toBe(false);
+    expect(outcome.results[0]?.failureCategory).toBe("run");
+    expect(outcome.results[0]?.checks.some((check) => check.name === "run:infra")).toBe(true);
+    expect(readAgentRecording(cfg, "live-1")).toEqual(passingFrames());
+    expect(outcome.metrics.infraErrorTasks).toBe(1);
+    expect(outcome.metrics.validTasks).toBe(0);
+  });
+
+  it("首次 infra 错误后重试成功 → 通过并写入新录制", async () => {
+    const cfg = config({ run: { mode: "live" }, thresholds: {} });
+    const good = passingFrames();
+    let calls = 0;
+    const runner: AgentRunner = {
+      async *run() {
+        calls += 1;
+        if (calls === 1) {
+          yield { type: "error", message: "Upstream request failed: [400001]" };
+          yield { type: "done" };
+          return;
+        }
+        yield* good;
+      },
+    };
+
+    const outcome = await runAgentEval({
+      config: cfg,
+      tasks: [task("live-1")],
+      runner,
+      infraRetries: 1,
+      infraRetryDelayMs: 0,
+    });
+
+    expect(calls).toBe(2);
+    expect(outcome.results[0]?.passed).toBe(true);
+    expect(outcome.results[0]?.runErrorCount).toBe(0);
+    expect(readAgentRecording(cfg, "live-1")).toEqual(good);
+    expect(outcome.metrics.infraErrorTasks).toBe(0);
+  });
+
   it("runner 抛错 → 任务失败（run），不中断其它任务", async () => {
     const cfg = config({ run: { mode: "live" }, thresholds: {} });
     const runner: AgentRunner = {
@@ -148,5 +209,31 @@ describe("runAgentEval — live（注入 runner）", () => {
     expect(outcome.results[0]?.judge).toEqual({ score: 4, reason: "好" });
     expect(outcome.metrics.judgeAverage).toBe(4);
     expect(outcome.gates.find((gate) => gate.metric === "judge")?.ok).toBe(true);
+  });
+
+  it("断点续跑：复用结果不再调用 runner，结果按任务顺序合并", async () => {
+    const cfg = config({ run: { mode: "live" }, thresholds: {} });
+    const calls: string[] = [];
+    const runner: AgentRunner = {
+      async *run(item) {
+        calls.push(item.id);
+        yield* passingFrames();
+      },
+    };
+    const first = await runAgentEval({ config: cfg, tasks: [task("live-1")], runner });
+    calls.length = 0;
+
+    const seen: string[] = [];
+    const second = await runAgentEval({
+      config: cfg,
+      tasks: [task("live-1"), task("live-2")],
+      runner,
+      resumeResults: first.results,
+      onTaskResult: (result) => seen.push(result.taskId),
+    });
+    expect(calls).toEqual(["live-2"]);
+    expect(seen).toEqual(["live-2"]);
+    expect(second.resumedTasks).toBe(1);
+    expect(second.results.map((result) => result.taskId)).toEqual(["live-1", "live-2"]);
   });
 });

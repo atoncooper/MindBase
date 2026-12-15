@@ -1,9 +1,9 @@
 # =============================================================================
 # app-ts 分层配置（仓库默认值）
 # 加载顺序（后者覆盖前者）：default.yaml → config.yaml(可选) → local.yaml(个人, gitignored) → 环境变量(最高)
-# 环境变量命名规则：段__键（camelCase 自动转 SNAKE），如 milvus.address → MILVUS__ADDRESS
+# 环境变量命名规则：段__键（camelCase 自动转 SNAKE），如 postgres.host → POSTGRES__HOST
 # 敏感值用 ${VAR} 占位符引用 .env（支持 ${VAR:默认值}）；.env 只放密钥/连接串。
-# 红线：换 embedding 模型 = Milvus 全量重建；timezone 变更 = Milvus 分区命名漂移。
+# 红线：换 embedding 模型/维度 = 向量表 RED LINE 重建 + 云盘文档全量重灌。
 # =============================================================================
 
 server:
@@ -112,35 +112,76 @@ embedding:
   model: text-embedding-v4
   dimension: 1024
   batchSize: 10
+  # 单文档 embedding 批次的并发数（>1 时并行请求，保持结果顺序）
+  concurrency: 2
+  # 查询向量的进程内 LRU 缓存条数（0 = 关闭）
+  queryCacheSize: 256
+  # chunk 级 embedding 复用：相同文本（sha256）不重复调用网关
+  chunkCacheEnabled: true
 
 rerank:
   enabled: true
   model: gte-rerank-v2
   timeoutMs: 30000
+  # over-recall 上限：effective = clamp(k * topNPerK, topNMin, topN)
   topN: 30
-  minRelevanceScore: 0
+  topNPerK: 3
+  topNMin: 20
+  # 精排分数下限（0 = 不过滤）；低于该值的候选不进入上下文
+  minRelevanceScore: 0.2
 
-milvus:
-  address: milvus:19530
-  token: ${MILVUS__TOKEN}
-  # app-ts 独立新库，与 Python/Go 后端数据隔离
+postgres:
+  # app-ts 自有库（与 Mongo 同名不同引擎；向量与租户元数据同库）
+  host: postgres
+  port: 5432
   database: mind_base_ts
-  # 云盘文档 collection（唯一 RAG 语料；需独立灌库）
-  cloudCollection: cloud_drive
-  # hybrid 检索（BM25 sparse + dense，RRF 融合；Milvus 2.5+；切换会改 schema）
-  hybridSearch: false
-  dimension: 1024
-  indexType: IVF_FLAT
-  metricType: COSINE
-  nlist: 1024
-  nprobe: 16
-  useMonthlyPartitions: false
-  # Milvus gRPC over TLS (server-side TLS enforced; certs issued by the shared dev CA)
-  ssl: ${MILVUS__SSL:-false}
-  # dev CA path for verifying the Milvus server cert (docker: /app/certs/dev-ca.crt)
-  tlsRootCert: ${MILVUS__TLS__ROOT_CERT:-}
+  user: mindbase
+  password: ${POSTGRES__PASSWORD}
+  # 单向 TLS：服务端证书由共享 dev CA 签发、SAN=postgres；服务端仅 hostssl 允许连接
+  ssl: ${POSTGRES__SSL:true}
+  # dev CA path for verifying the PostgreSQL server cert (docker: /app/certs/dev-ca.crt)
+  tlsRootCert: ${POSTGRES__TLS__ROOT_CERT:/app/certs/dev-ca.crt}
   # SNI / cert SAN to verify against (cert SANs carry the docker service alias)
-  tlsServerName: ${MILVUS__TLS__SERVER_NAME:-milvus}
+  tlsServerName: ${POSTGRES__TLS__SERVER_NAME:postgres}
+  poolMax: ${POSTGRES__POOL_MAX:10}
+  connectionTimeoutMs: 5000
+  statementTimeoutMs: 15000
+
+vector:
+  # 云盘文档 chunk 表（唯一 RAG 语料；换 embedding 模型/维度 = RED LINE 重建 + 全量重灌）
+  table: cloud_drive_chunks
+  # none = 精确检索（<100 万行推荐，零调参）；hnsw = 建 HNSW 索引
+  indexMode: ${VECTOR__INDEX_MODE:none}
+  hnswM: 16
+  hnswEfConstruction: 64
+  hnswEfSearch: 100
+  # off | relaxed_order | strict_order（pgvector >= 0.8；<0.8 自动降级 off 并 warn 一次）
+  iterativeScan: relaxed_order
+  # 维度红线触发重建时，把旧表重命名保留（<table>_backup_<ts>）而不是直接 DROP
+  keepRecreatedTable: true
+  # /health 的 chunk/document 统计缓存时间（避免健康检查触发全表扫描）
+  statsCacheTtlMs: 60000
+  # 同查询结果进程内缓存（0 = 关闭）；写入/删除后自动失效
+  searchCacheTtlMs: 30000
+  searchCacheMaxEntries: 512
+  # 词法检索路（与 dense 结果 RRF 融合）：pg_trgm 3-gram 相似度 + 子串命中
+  lexical:
+    enabled: true
+    candidateLimit: 30
+    minSimilarity: 0.05
+    # 为 text 建 GIN(gin_trgm_ops) 索引（大表首次建索引较慢，可按需关闭）
+    indexEnabled: true
+  # 结果去重与每文档配额
+  dedupe:
+    enabled: true
+    maxChunksPerDocument: 3
+    # 相邻块文本相似度达到该值视为重复（0 = 只按 chunkId 去重）
+    minTextSimilarity: 0.9
+  # 命中块的前后邻块扩展（补齐被切断的上下文）
+  neighborExpansion:
+    enabled: true
+    radius: 1
+    maxChunks: 12
 
 mongo:
   uri: ${MONGO__URI}
@@ -263,6 +304,8 @@ tempFiles:
 
 search:
   defaultK: 8
+  # 文件级检索结果的正文预览长度（字符）
+  previewChars: 50000
 
 web:
   # 单页抓取大小上限（字节）与重定向跳数
@@ -296,7 +339,7 @@ tools:
   minTimeoutMs: 1000
   # 钳制上限（manager 永不接受超过 1 小时）
   maxTimeoutMs: 3600000
-  # 全局并发工具执行上限（保护 Milvus/Mongo/网关不被并发请求打挂）
+  # 全局并发工具执行上限（保护 PostgreSQL/Mongo/网关不被并发请求打挂）
   maxConcurrent: 8
   # 有界排队：等槽位超过该时长即快速失败（浅队列，不做深排队）
   queueWaitMs: 5000

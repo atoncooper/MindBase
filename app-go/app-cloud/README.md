@@ -3,7 +3,7 @@
 > 云盘域唯一权威：分块上传（10MB 分片 presigned multipart + 心跳 + 断点续传）、文件夹树、
 > 存储配额、百度式分享（提取码/有效期/下载上限）、回收站、搜索、RAG 工作区，
 > 文档解析/OCR 与 `cloud_vector_tasks` 状态机在 Go（PDF/Office/md/html/text + 图片/截图/扫描 PDF OCR
-> → Mongo 全文）；**AI 核心（切块/embedding/Milvus 写入/语义检索）由 app-ts 提供**（经内部 API 调用）。
+> → Mongo 全文）；**AI 核心（切块/embedding/向量写入/语义检索）由 app-ts 提供**（经内部 API 调用）。
 > 另有 AI 摘要、语义检索、相似文件等能力面。
 > **多实例就绪**（2026-10-15 完成 ①–⑤ 分布式强化）。
 
@@ -20,7 +20,7 @@
 | `/metrics` | Prometheus 指标（HTTP 黄金信号 / 上传完成结果 / 配额预留结果 / 管线队列 / 租约竞争；集群内可达，nginx 不路由） |
 | `/health` | 探活 |
 
-## 数据所有权（共享 mind_base MySQL + MinIO/Mongo；Milvus 由 app-ts 读写）
+## 数据所有权（共享 mind_base MySQL + MinIO/Mongo；向量库 PostgreSQL/pgvector 由 app-ts 读写）
 
 MySQL：`cloud_files` / `cloud_folders` / `cloud_shares` / `workspaces` / `workspace_bindings`
 + 新表 `cloud_vector_tasks`（向量化 outbox）/ `cloud_refs`（保存到我的云盘引用，1.0.16）/
@@ -28,7 +28,7 @@ MySQL：`cloud_files` / `cloud_folders` / `cloud_shares` / `workspaces` / `works
 服务启动 `db.Migrate` 自建（CREATE IF NOT EXISTS；`cloud_shares` 另有一组**幂等 ALTER**：
 查 information_schema 列不存在才 ADD COLUMN，守护测试 pin 死这组 ALTER 白名单）。
 MinIO `drive-videos`（`{uid}/{upload_uuid}/file{ext}`，唯一写者）；Mongo 解析全文；
-**Milvus `cloud_drive` 由 app-ts 唯一读写**（app-cloud 经 `POST /internal/rag/{ingest,delete,search}` 调用）。
+**PostgreSQL/pgvector（`mind_base_ts.cloud_drive_chunks`）由 app-ts 唯一读写**（app-cloud 经 `POST /internal/rag/{ingest,delete,search}` 调用）。
 
 ## 分享合规与引用（plan/1.0.16）
 

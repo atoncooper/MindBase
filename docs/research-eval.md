@@ -6,7 +6,7 @@
 
 ## 一、定位
 
-- **纯离线、确定性**：不访问网络、不调 LLM、不连 Mongo/Milvus/MinIO；直接 import 生产代码里的同一份纯函数（`services/research/citation-render.ts`、`compliance.ts`、`screening.ts` 的 `computePrisma`），不做快照复制。
+- **纯离线、确定性**：不访问网络、不调 LLM、不连 Mongo/PostgreSQL/MinIO；直接 import 生产代码里的同一份纯函数（`services/research/citation-render.ts`、`compliance.ts`、`screening.ts` 的 `computePrisma`），不做快照复制。
 - **跨用例能力体检**：单测（vitest）守住边界与契约细节；eval 输出可归档的通过率指标，方便改动前后对比回归。
 - **不评价 LLM 生成质量**：叙述式综述、模拟审稿等依赖模型的生成能力不在本 eval 范围（需要真实网关且输出不确定）。
 - **零副作用**：脚本在 import 应用模块前设置 `LOG__FILE_ENABLED=false`、`LOG__LEVEL=silent`，不写日志文件，`--json` 输出是干净 JSON。
