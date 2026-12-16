@@ -93,6 +93,8 @@ export function createPlanAndRunTool(runner: PlanRunner, builtinAgents: string[]
         uid: ctx.uid,
         ...(ctx.academicProjectId ? { academicProjectId: ctx.academicProjectId } : {}),
         scope: ctx.scope,
+        ...(ctx.suppressDerivedContext ? { suppressDerivedContext: true } : {}),
+        ...(ctx.historyVersion !== undefined ? { historyVersion: ctx.historyVersion } : {}),
         ...(ctx.model ? { model: ctx.model } : {}),
         ...(signal ? { signal } : {}),
         onUpdate: (snapshot) => {
