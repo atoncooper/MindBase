@@ -59,8 +59,8 @@ spec:
         - name: postgres
           image: pgvector/pgvector:pg17
           imagePullPolicy: IfNotPresent
-          # 服务端参数全部在 ConfigMap postgres-conf；PGDATA 用子目录（与 compose 一致）。
-          command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+          # 保留镜像入口，以完成 initdb、执行初始化 SQL 并切换到 postgres 用户。
+          args: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
           env:
             - name: POSTGRES_USER
               value: mindbase
