@@ -123,7 +123,7 @@ export function ChatInput({
   isStreaming = false,
   streamStartedAt,
   onStop,
-  placeholder = "问我任何关于你云盘资料的问题…",
+  placeholder = "问我任何问题，或让我检索资料、整理笔记、写代码…",
   hideDisclaimer = false,
   selectedSkills = [],
   onToggleSkill,
