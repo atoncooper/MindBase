@@ -50,6 +50,9 @@ export class ContextCompressionService {
   /** Returns the saved summary when compression ran, null when below threshold / nothing to do. */
   async maybeCompress(sessionId: string): Promise<{ summary: string; summarizedCount: number } | null> {
     const { compressThreshold, recentKeep } = config.context;
+    // Capture the history version before reading so a clear/truncate/regenerate
+    // that lands while the LLM call is in flight rejects this stale summary.
+    const expectedVersion = await this.sessions.getHistoryVersion(sessionId);
     const total = await this.messages.countDone(sessionId);
     const prev = await this.sessions.getSummary(sessionId);
     const already = prev?.summarizedCount ?? 0;
@@ -69,7 +72,11 @@ export class ContextCompressionService {
 
     const summary = await this.summarize(this.prompts.render("chat/compress", {}), prompt);
     const saved = { summary, summarizedCount: target, updatedAt: Date.now() };
-    await this.sessions.saveSummary(sessionId, saved);
+    const persisted = await this.sessions.saveSummaryIfVersion(sessionId, saved, expectedVersion);
+    if (!persisted) {
+      log.info(`[COMPRESS] session=${sessionId} discarded stale summary (history version changed)`);
+      return null;
+    }
     log.info(`[COMPRESS] session=${sessionId} summarized_upto=${target} chars=${summary.length}`);
     return saved;
   }
@@ -83,30 +90,62 @@ export class ContextCompressionService {
     sessionId: string,
     agentName: string,
     port: import("../repository/agent-context.js").AgentContextRepository,
-  ): Promise<{ summary: string; summarizedCount: number } | null> {
+  ): Promise<{ summary: string; summarizedCount: number; summarizedSeq: number } | null> {
     const { compressThreshold, recentKeep } = config.context;
+    const expectedVersion = await this.sessions.getHistoryVersion(sessionId);
     const total = await port.countEntries(sessionId, agentName);
     const prev = await port.getSummary(sessionId, agentName);
-    const already = prev?.summarizedCount ?? 0;
+    // Cursor is the only safe offset: summarizedCount is cumulative and stays
+    // larger than the retained array after pruning. Legacy summaries without a
+    // cursor are rebuilt from the retained entries instead of being extended.
+    const cursor = prev?.summarizedSeq ?? 0;
+    const legacySummary = prev !== undefined && prev.summarizedSeq === undefined;
 
     const target = total - recentKeep;
-    if (target - already < compressThreshold) return null;
+    if (target <= 0) return null;
 
-    const entries = await port.listEntries(sessionId, agentName, already, target - already);
-    if (entries.length === 0) return null;
+    const prefix = await port.listEntries(sessionId, agentName, 0, target);
+    const entries = prefix.filter((entry) => (entry.seq ?? 0) > cursor);
+    if (entries.length < compressThreshold) return null;
 
     const transcript = entries
       .map((e) => `${e.role === "user" ? "任务" : "结果"}：${e.content.slice(0, 2000)}`)
       .join("\n\n");
-    const previous = prev?.summary ?? "（无）";
+    const previous = prev && !legacySummary ? prev.summary : "（无）";
     const prompt = `# 已有摘要\n${previous}\n\n# 新增对话\n${transcript}`;
 
     const summary = await this.summarize(this.prompts.render("chat/compress", {}), prompt);
-    const saved = { summary, summarizedCount: target, updatedAt: Date.now() };
-    await port.saveSummary(sessionId, agentName, saved);
-    await port.trim(sessionId, agentName, recentKeep);
-    log.info(`[COMPRESS] agent=${agentName} session=${sessionId} summarized_upto=${target} chars=${summary.length}`);
-    return saved;
+    const lastSeq = entries[entries.length - 1].seq ?? cursor + entries.length;
+    const saved = {
+      summary,
+      summarizedCount: (legacySummary ? 0 : (prev?.summarizedCount ?? 0)) + entries.length,
+      summarizedSeq: lastSeq,
+      historyVersion: expectedVersion,
+      sessionId,
+      agentName,
+      updatedAt: Date.now(),
+    };
+    // The bucket version is updated by agent appends; a history mutation that
+    // only bumped the session version (new turn, cleared history) must also
+    // invalidate this in-flight summary before the atomic commit.
+    const currentVersion = await this.sessions.getHistoryVersion(sessionId);
+    if (currentVersion !== expectedVersion) {
+      log.info(`[COMPRESS] agent=${agentName} session=${sessionId} discarded stale summary (history version changed)`);
+      return null;
+    }
+    // Atomic commit: prune only entries with seq <= cursor and reject the write
+    // when the cursor/history version moved while the LLM call was running.
+    const persisted = await port.commitCompression(sessionId, agentName, {
+      summary: saved,
+      expectedCursor: cursor,
+      expectedHistoryVersion: expectedVersion,
+    });
+    if (!persisted) {
+      log.info(`[COMPRESS] agent=${agentName} session=${sessionId} discarded stale summary (cursor/history changed)`);
+      return null;
+    }
+    log.info(`[COMPRESS] agent=${agentName} session=${sessionId} summarized_seq=${lastSeq} count=${entries.length} chars=${summary.length}`);
+    return { summary, summarizedCount: saved.summarizedCount, summarizedSeq: lastSeq };
   }
 
   /** Fire-and-forget per-agent compression; dedupe key = session:agent. */

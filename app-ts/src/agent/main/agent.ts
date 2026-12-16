@@ -54,6 +54,9 @@ export function createMainAgent(
     toolNames: [
       "vector_search",
       "save_memory",
+      "list_memories",
+      "update_memory",
+      "delete_memory",
       "delegate_to_agent",
       "sandbox_bash",
       "sandbox_pwsh",
@@ -99,7 +102,7 @@ export function createMainAgent(
       const sessionDocsSection = sessionDocs
         ? await buildSessionDocSection(sessionDocs, input.chatSessionId, input.query)
         : "";
-      const conversationSection = getSummary
+      const conversationSection = getSummary && !input.suppressDerivedContext
         ? await buildConversationSection(getSummary, input.chatSessionId)
         : "";
       let skillsSection = "";

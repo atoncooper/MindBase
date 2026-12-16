@@ -78,7 +78,9 @@ describe("MongoChatStore", () => {
     // The second turn's assistant message stays pending
     await store.appendChunk(t2.assistantMsg.id, "写一半");
     const recent = await store.recentMessages(sessionId, 10);
-    expect(recent.map((m) => m.content)).toEqual(["第一问"]);
+    // Both user messages are done; the second turn's assistant message is still
+    // pending, so only the second user message joins the first turn's user row.
+    expect(recent.map((m) => m.content)).toEqual(["第一问", "第二问"]);
   });
 
   it("list 按 uid 隔离", async (ctx) => {
@@ -88,5 +90,55 @@ describe("MongoChatStore", () => {
     const listed = await store.list(uid);
     expect(listed).toHaveLength(1);
     expect(listed.every((s) => s.uid === uid)).toBe(true);
+  });
+
+  it("enforces session ownership on getOrCreate/assertOwnedOrAbsent", async (ctx) => {
+    if (!store) return ctx.skip();
+    const id = `s-${randomUUID()}`;
+    await store.getOrCreate(id, 42);
+    await expect(store.getOrCreate(id, 43)).rejects.toMatchObject({ name: "SessionOwnershipError" });
+    await expect(store.assertOwnedOrAbsent(id, 43)).rejects.toMatchObject({ name: "SessionOwnershipError" });
+    expect((await store.assertOwnedOrAbsent(id, 42))?.uid).toBe(42);
+    expect(await store.assertOwnedOrAbsent(`s-${randomUUID()}`, 43)).toBeUndefined();
+    expect(await store.get(id, 43)).toBeUndefined();
+  });
+
+  it("historyVersion guards conditional summaries", async (ctx) => {
+    if (!store) return ctx.skip();
+    const id = `s-${randomUUID()}`;
+    await store.getOrCreate(id, 1);
+    expect(await store.getHistoryVersion(id)).toBe(0);
+    expect(
+      await store.saveSummaryIfVersion(id, { summary: "S1", summarizedCount: 2, updatedAt: 1 }, 0),
+    ).toBe(true);
+    expect((await store.getSummary(id))?.summary).toBe("S1");
+    expect(await store.bumpHistoryVersion(id)).toBe(1);
+    expect(
+      await store.saveSummaryIfVersion(id, { summary: "stale", summarizedCount: 4, updatedAt: 2 }, 0),
+    ).toBe(false);
+    await store.clearSummary(id);
+    expect(await store.getSummary(id)).toBeUndefined();
+    expect(
+      await store.saveSummaryIfVersion(id, { summary: "S2", summarizedCount: 4, updatedAt: 3 }, 1),
+    ).toBe(true);
+    expect((await store.getSummary(id))?.summary).toBe("S2");
+  });
+
+  it("recentMessagesBefore excludes the anchor and later turns", async (ctx) => {
+    if (!store) return ctx.skip();
+    const id = `s-${randomUUID()}`;
+    await store.getOrCreate(id, 1);
+    const turns = [];
+    for (let i = 0; i < 4; i += 1) {
+      const turn = await store.beginTurn(id, `问 ${i}`);
+      await store.appendChunk(turn.assistantMsg.id, `答 ${i}`);
+      await store.finalizeTurn(turn.assistantMsg.id, { status: "done" });
+      turns.push(turn);
+    }
+    const before = await store.recentMessagesBefore(id, turns[2].userMsg.id, 2);
+    expect(before?.map((m) => m.content)).toEqual(["问 1", "答 1"]);
+    const allBefore = await store.recentMessagesBefore(id, turns[2].userMsg.id, 10);
+    expect(allBefore?.map((m) => m.content)).toEqual(["问 0", "答 0", "问 1", "答 1"]);
+    expect(await store.recentMessagesBefore(id, "missing", 10)).toBeUndefined();
   });
 });

@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { AgentHarness } from "../harness/app.js";
-import type { ChatSessionRepository, ChatMessage, MessageRepository, StoredChatImage } from "../repository/persistence.js";
+import {
+  SessionOwnershipError,
+  type ChatSession,
+  type ChatSessionRepository,
+  type ChatMessage,
+  type MessageRepository,
+  type StoredChatImage,
+} from "../repository/persistence.js";
 import type { ChatImageStorage } from "../repository/chat-images.js";
 import type { SseFrame } from "../transport/sse.js";
 import type { Artifact, SearchScope, Source } from "../context/types.js";
@@ -27,6 +34,7 @@ import type { TempWorkspaceManager } from "../context/temp-workspace.js";
 import { getRequestContext } from "../context/request-context.js";
 import { createGatewayModel } from "../llm/provider.js";
 import type { LanguageModel } from "ai";
+import type { ChatHistoryInvalidator } from "./derived-context.js";
 
 /**
  * Endpoint-level orchestration (mirrors Python services/chat/orchestrator.py):
@@ -97,6 +105,44 @@ export interface AskStreamRequest {
 }
 
 const log = createLogger("CHAT");
+
+/** Error carrying the HTTP status the route should answer with (404 avoids leaking session existence). */
+export class ChatAccessError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ChatAccessError";
+  }
+}
+
+/** How the effective retrieval scope of a turn was chosen. */
+export type ScopeSource = "explicit" | "inherited" | "all";
+
+export interface ResolvedChatScope {
+  scope: SearchScope;
+  source: ScopeSource;
+}
+
+/**
+ * Resolve a turn's retrieval scope.
+ * - explicit file selection: { uploadUuids: [...] } always wins;
+ * - explicit all-cloud request: { inherit: false } with no uploadUuids disables inheritance;
+ * - otherwise inherit the files cited by the most recent assistant answer (if any),
+ *   falling back to all cloud files when history has no file citations.
+ */
+export function resolveChatScope(
+  requested: SearchScope | undefined,
+  history: ChatMessage[],
+): ResolvedChatScope {
+  const files = requested?.uploadUuids?.filter((u) => typeof u === "string" && u.trim().length > 0) ?? [];
+  if (files.length > 0) return { scope: { uploadUuids: files }, source: "explicit" };
+  if (requested?.inherit === false) return { scope: {}, source: "all" };
+  const inherited = inheritScopeFromHistory(history);
+  if (!scopeIsEmpty(inherited)) return { scope: inherited, source: "inherited" };
+  return { scope: {}, source: "all" };
+}
 
 /**
  * Scope inheritance: with no explicit scope, reuse the cloud files from the most
@@ -198,13 +244,56 @@ export class ChatService {
      * harness turn ends — tools/models have no delete path at all.
      */
     private readonly tempWorkspaces?: Pick<TempWorkspaceManager, "disposeRequest">,
+    /** derived-state invalidation (conversation summary, agent contexts, manual summaries) */
+    private readonly history?: ChatHistoryInvalidator,
   ) {}
+
+  /**
+   * Ownership guard for HTTP entry points: absent sessions are allowed (the
+   * turn creates them), existing sessions owned by another user are rejected
+   * with 404 so existence is not leaked.
+   */
+  async assertSessionAccess(
+    sessionId: string,
+    uid: string | undefined,
+    opts: { requireExisting?: boolean } = {},
+  ): Promise<ChatSession | undefined> {
+    let session: ChatSession | undefined;
+    try {
+      session = await this.sessions.assertOwnedOrAbsent(sessionId, uid);
+    } catch (err) {
+      if (err instanceof SessionOwnershipError) throw new ChatAccessError(404, "会话不存在");
+      throw err;
+    }
+    if (opts.requireExisting && !session) throw new ChatAccessError(404, "会话不存在");
+    return session;
+  }
+
+  /**
+   * Validate a turn before any durable/persistent side effect: session ownership
+   * plus, for regeneration, that the anchor is a user message of this session.
+   */
+  async assertTurnAccess(
+    sessionId: string,
+    uid: string | undefined,
+    regenerateFromMsgId?: string,
+  ): Promise<void> {
+    await this.assertSessionAccess(sessionId, uid);
+    if (!regenerateFromMsgId) return;
+    const anchor = await this.messages.getMessage(regenerateFromMsgId);
+    if (!anchor || anchor.sessionId !== sessionId) throw new ChatAccessError(404, "消息不存在");
+    if (anchor.role !== "user") throw new ChatAccessError(400, "只能从用户消息重新生成");
+  }
 
   private get admissionQueue(): WeightedAdmissionQueue | null {
     return this.admission === undefined ? getAdmissionQueue() : this.admission;
   }
 
   async *askStream(req: AskStreamRequest): AsyncGenerator<SseFrame> {
+    const sessionId = req.sessionId ?? randomUUID();
+    // Ownership + regenerate-anchor validation happens before quota, admission
+    // or persistence so a foreign session id can never create rows or turn state.
+    await this.assertTurnAccess(sessionId, req.uid, req.regenerateFromMsgId);
     // Captured at the turn boundary: scratch files created by tools during this
     // turn are removed in the finally below, once the whole harness turn is over
     // (normal done / error / client disconnect / deadline all unwind through it).
@@ -253,7 +342,6 @@ export class ChatService {
         return;
       }
     }
-    const sessionId = req.sessionId ?? randomUUID();
     const session = await this.sessions.getOrCreate(sessionId, req.uid);
     const stored = req.images?.length ? await this.storeImages(session.id, req.images) : undefined;
     const { userMsg, assistantMsg } = await this.messages.beginTurn(
@@ -263,21 +351,40 @@ export class ChatService {
       stored?.refs,
     );
     req.onTurnStarted?.(userMsg.id, assistantMsg.id);
-
-    let history = await this.hydrateHistoryImages(
-      await this.messages.recentMessages(
-        session.id,
-        req.historyLimit ?? historyLimitFor(config.context.recentKeep, gate?.level ?? "L0"),
-      ),
-    );
-    // Regenerate: the model must not see the answer being replaced (nor the
-    // freshly inserted user row); trim the context at the old turn's anchor.
-    if (req.regenerateFromMsgId) {
-      const anchorIdx = history.findIndex((m) => m.id === req.regenerateFromMsgId);
-      if (anchorIdx >= 0) history = history.slice(0, anchorIdx);
+    // Every new turn advances the history version so compression runs started
+    // against older history fail their conditional write.
+    let historyVersion = 0;
+    try {
+      historyVersion = await this.sessions.bumpHistoryVersion(session.id);
+    } catch (err) {
+      log.warn(`[CHAT] history version bump failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
     }
-    const effectiveScope = scopeIsEmpty(req.scope) ? inheritScopeFromHistory(history) : (req.scope ?? {});
-    if (scopeIsEmpty(req.scope) && !scopeIsEmpty(effectiveScope)) {
+
+    const historyLimit = req.historyLimit ?? historyLimitFor(config.context.recentKeep, gate?.level ?? "L0");
+    // Build context strictly before the current/anchored turn. Regeneration must
+    // not rely on the "most recent N" window: an anchor older than that window
+    // still sees only its own prefix, never the answer being replaced or later turns.
+    let rawHistory: ChatMessage[] | undefined;
+    if (req.regenerateFromMsgId) {
+      rawHistory = await this.messages.recentMessagesBefore(session.id, req.regenerateFromMsgId, historyLimit);
+      if (rawHistory === undefined) {
+        // Anchor disappeared between validation and turn start: drop the new rows
+        // and reject instead of silently regenerating against the whole history.
+        await this.messages.truncateFrom(session.id, userMsg.id).catch(() => undefined);
+        throw new ChatAccessError(404, "消息不存在");
+      }
+    } else {
+      rawHistory = await this.messages.recentMessagesBefore(session.id, userMsg.id, historyLimit);
+      if (rawHistory === undefined) {
+        rawHistory = await this.messages.recentMessages(session.id, historyLimit);
+        rawHistory = rawHistory.filter((m) => m.id !== userMsg.id && m.id !== assistantMsg.id);
+      }
+    }
+    const history = await this.hydrateHistoryImages(rawHistory);
+    const resolvedScope = resolveChatScope(req.scope, history);
+    const effectiveScope = resolvedScope.scope;
+    const isRegenerate = Boolean(req.regenerateFromMsgId);
+    if (resolvedScope.source === "inherited") {
       log.info(`[CHAT] scope inherited from previous sources session=${sessionId}`);
     }
 
@@ -293,20 +400,23 @@ export class ChatService {
     // the SSE consumer goes away the generator's `return` skips the code after
     // the loop, so the `finally` below still closes the message out.
     let finalized = false;
+    let finalizedOk = false;
     const finalizeAssistantTurn = async (patch: {
       sources?: Source[];
       artifacts?: Artifact[];
       usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
       status: "done" | "failed";
       error?: string;
-    }): Promise<void> => {
-      if (finalized) return;
+    }): Promise<boolean> => {
+      if (finalized) return finalizedOk;
       finalized = true;
       try {
         await this.messages.finalizeTurn(assistantMsg.id, patch);
+        finalizedOk = true;
       } catch (err) {
         log.warn(`[CHAT] finalize failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
       }
+      return finalizedOk;
     };
 
     // Academic project: an explicit per-turn id wins (research workbench entry),
@@ -405,11 +515,25 @@ export class ChatService {
       // The checkpoint callback rides on the dispatch input: the ReAct loop emits
       // one snapshot per completed step and ChatTurnManager persists it on the
       // durable turn (provider retry / future process-restart resume).
+      // Announce the effective scope when it is narrower than "all cloud files"
+      // (explicit files or history inheritance) or the caller explicitly chose
+      // all files. Plain turns stay byte-compatible with the old frame sequence.
+      if (resolvedScope.source !== "all" || req.scope?.inherit === false) {
+        yield {
+          type: "scope",
+          scope: { uploadUuids: effectiveScope.uploadUuids ?? [], source: resolvedScope.source },
+        };
+      }
       for await (const frame of this.harness.dispatchStream({
         sessionId: session.id,
         query: req.query,
         uid: req.uid,
         scope: effectiveScope,
+        // Regeneration runs against the pre-anchor branch only: derived context
+        // (conversation/agent summaries) from the old branch must not leak in,
+        // and new agent-context entries for the branch are not persisted.
+        suppressDerivedContext: isRegenerate,
+        historyVersion,
         history: history.map((m) => ({
           role: m.role,
           content: m.content,
@@ -454,31 +578,25 @@ export class ChatService {
       idleWatchdog?.dispose();
       idleWatchdog = null;
       const aborted = turnAbort.signal.aborted;
-      if (!aborted && !hadError && req.regenerateFromMsgId) {
-        // Success: finally drop the replaced turn (and any later turns), keeping
-        // the new turn appended at the end. Done only now so a failed
-        // regeneration leaves the previous answer intact.
-        try {
-          await this.messages.deleteRange(session.id, req.regenerateFromMsgId, userMsg.id);
-        } catch (err) {
-          log.warn(`[CHAT] regenerate cleanup failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
-        }
-      }
       // Drop a failed turn when it produced nothing (no empty bubbles on reload),
       // and always drop it for regenerate (the previous turn stays authoritative).
       // A user stop with partial output / a partial failed answer is kept.
-      const isRegenerate = Boolean(req.regenerateFromMsgId);
       const dropFailedTurn =
         (hadError || (aborted && (deadlineHit || idleTimeoutHit))) &&
         (isRegenerate || !fullContent.trim());
       if (dropFailedTurn) {
         try {
           await this.messages.truncateFrom(session.id, userMsg.id);
+          if (!isRegenerate) {
+            // The dropped attempt may have appended sub-agent context entries;
+            // clear those while keeping summaries of the earlier committed turns.
+            await this.history?.invalidate(session.id, "agents");
+          }
         } catch (err) {
           log.warn(`[CHAT] failed-turn cleanup failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
         }
       }
-      await finalizeAssistantTurn({
+      const finalizedNewTurn = await finalizeAssistantTurn({
         sources: finalSources,
         ...(finalArtifacts.length > 0 ? { artifacts: finalArtifacts } : {}),
         usage,
@@ -493,6 +611,31 @@ export class ChatService {
             }
           : {}),
       });
+      if (!aborted && !hadError && req.regenerateFromMsgId) {
+        if (finalizedNewTurn) {
+          // Success: the new turn is durable, so drop the replaced turn (and any
+          // later turns) and invalidate derived state from the old branch. The
+          // old rows are removed only after the new answer was persisted.
+          try {
+            await this.history?.invalidate(session.id);
+          } catch (err) {
+            log.warn(`[CHAT] regenerate derived-state invalidation failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
+          }
+          try {
+            await this.messages.deleteRange(session.id, req.regenerateFromMsgId, userMsg.id);
+          } catch (err) {
+            log.warn(`[CHAT] regenerate cleanup failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
+          }
+        } else {
+          // Persisting the new answer failed: keep the old branch authoritative
+          // and drop the provisional turn instead of losing the previous answer.
+          try {
+            await this.messages.truncateFrom(session.id, userMsg.id);
+          } catch (err) {
+            log.warn(`[CHAT] regenerate rollback failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
+          }
+        }
+      }
       if (aborted) {
         if (idleTimeoutHit) {
           yield {
@@ -580,6 +723,18 @@ export class ChatService {
       }
     } catch (err) {
       await finalizeAssistantTurn({ status: "failed" });
+      if (req.regenerateFromMsgId) {
+        // A thrown failure must leave the pre-anchor branch untouched: drop the
+        // provisional regeneration turn; its derived context was suppressed, so
+        // the old summaries/agent contexts remain valid.
+        try {
+          await this.messages.truncateFrom(session.id, userMsg.id);
+        } catch (cleanupErr) {
+          log.warn(
+            `[CHAT] regenerate failure cleanup failed session=${sessionId}: ${cleanupErr instanceof Error ? cleanupErr.message : cleanupErr}`,
+          );
+        }
+      }
       if (err instanceof QueueFullError) {
         // fail fast on an overloaded system — never entered the queue
         log.warn(`[CHAT] admission queue full session=${sessionId} uid=${req.uid ?? "-"}`);

@@ -11,6 +11,19 @@ export interface ChatSource {
   uploadUuid?: string;
 }
 
+/** How the effective retrieval scope of a turn was chosen. */
+export type ChatScopeSource = "explicit" | "inherited" | "all";
+
+/**
+ * Effective retrieval scope announced by the optional `scope` SSE frame
+ * (emitted before agent output when scope is explicit files, inherited from
+ * history, or the caller explicitly requested all cloud files).
+ */
+export interface ChatScopeInfo {
+  uploadUuids: string[];
+  source: ChatScopeSource;
+}
+
 // File-style artifact (image / downloadable file) produced by a sub-agent or a
 // tool (e.g. run_code). This is the legacy/history shape: identity is `name`.
 export interface ChatFileArtifact {
@@ -333,6 +346,9 @@ export interface StreamCallbacks {
   // Per-turn token usage (`usage` SSE frame, emitted right before `done`).
   // Called once per turn with normalized input/output/total token counts.
   onUsage?: (usage: ChatUsage) => void;
+  // Effective retrieval scope (`scope` SSE frame, emitted before agent output).
+  // Absent on older backends and on plain turns that default to all cloud files.
+  onScope?: (scope: ChatScopeInfo) => void;
   // Fired for every parsed SSE frame before dispatch. Used by the chat view's
   // idle watchdog (a stream that goes silent while no tool runs must error out).
   onFrame?: (frame: { type?: string }) => void;
@@ -374,6 +390,32 @@ function usageFromFrame(raw: unknown): ChatUsage | null {
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
   };
+}
+
+/**
+ * Normalize the optional `scope` frame payload:
+ * { uploadUuids: string[]; source: "explicit" | "inherited" | "all" }.
+ * Malformed payloads return null so an invalid frame never clears a valid
+ * displayed scope; older backends simply never send the frame.
+ */
+function scopeFromFrame(raw: unknown): ChatScopeInfo | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const payload = raw as Record<string, unknown>;
+  const source = payload.source;
+  if (source !== "explicit" && source !== "inherited" && source !== "all") return null;
+  const rawUuids = Array.isArray(payload.uploadUuids) ? payload.uploadUuids : [];
+  const uploadUuids: string[] = [];
+  const seen = new Set<string>();
+  for (const value of rawUuids) {
+    if (typeof value !== "string") continue;
+    const uploadUuid = value.trim();
+    if (!uploadUuid || seen.has(uploadUuid)) continue;
+    seen.add(uploadUuid);
+    uploadUuids.push(uploadUuid);
+  }
+  if (source === "all") return { uploadUuids: [], source };
+  if (uploadUuids.length === 0) return null;
+  return { uploadUuids, source };
 }
 
 /**
@@ -508,6 +550,9 @@ export async function streamChat(
           } else if (data.type === "usage") {
             const usage = usageFromFrame(data.usage);
             if (usage) callbacks.onUsage?.(usage);
+          } else if (data.type === "scope") {
+            const scope = scopeFromFrame(data.scope);
+            if (scope) callbacks.onScope?.(scope);
           } else if (data.type === "error") {
             errored = true;
             callbacks.onError?.(data.message || data.error || "请求失败", {
@@ -596,6 +641,11 @@ export async function streamChatResilient(
       onSeq: (seq) => {
         lastSeq = seq;
         callbacks.onSeq?.(seq);
+      },
+      // The scope describes the turn, not the transport attempt; forward it
+      // unchanged (including frames replayed by a resumed stream).
+      onScope: (scope) => {
+        callbacks.onScope?.(scope);
       },
       onFrame: (frame) => {
         callbacks.onFrame?.(frame);

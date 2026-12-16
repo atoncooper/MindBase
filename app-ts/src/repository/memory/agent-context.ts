@@ -1,4 +1,6 @@
 import type {
+  AgentContextAppendOptions,
+  AgentContextCompressionInput,
   AgentContextEntry,
   AgentContextRepository,
   AgentContextSummary,
@@ -7,6 +9,8 @@ import type {
 interface ContextBucket {
   entries: AgentContextEntry[];
   summary?: AgentContextSummary;
+  nextSeq: number;
+  historyVersion?: number;
 }
 
 /** In-memory implementation: isolation key = `${sessionId}:${agentName}`. */
@@ -21,14 +25,24 @@ export class MemoryAgentContextStore implements AgentContextRepository {
     const k = this.key(sessionId, agentName);
     let b = this.buckets.get(k);
     if (!b) {
-      b = { entries: [] };
+      b = { entries: [], nextSeq: 1 };
       this.buckets.set(k, b);
     }
     return b;
   }
 
-  async append(sessionId: string, agentName: string, entry: AgentContextEntry): Promise<void> {
-    this.bucket(sessionId, agentName).entries.push(entry);
+  async append(
+    sessionId: string,
+    agentName: string,
+    entry: AgentContextEntry,
+    options?: AgentContextAppendOptions,
+  ): Promise<AgentContextEntry> {
+    const b = this.bucket(sessionId, agentName);
+    if (options?.historyVersion !== undefined) b.historyVersion = options.historyVersion;
+    const stored: AgentContextEntry = { ...entry, seq: b.nextSeq };
+    b.nextSeq += 1;
+    b.entries.push(stored);
+    return stored;
   }
 
   private peek(sessionId: string, agentName: string): ContextBucket | undefined {
@@ -53,6 +67,28 @@ export class MemoryAgentContextStore implements AgentContextRepository {
 
   async saveSummary(sessionId: string, agentName: string, summary: AgentContextSummary): Promise<void> {
     this.bucket(sessionId, agentName).summary = summary;
+  }
+
+  async commitCompression(
+    sessionId: string,
+    agentName: string,
+    input: AgentContextCompressionInput,
+  ): Promise<boolean> {
+    const b = this.peek(sessionId, agentName);
+    if (!b) return false;
+    if (
+      input.expectedHistoryVersion !== undefined &&
+      b.historyVersion !== input.expectedHistoryVersion
+    ) {
+      // Legacy buckets that never recorded a version are compatible with version 0.
+      if (!(b.historyVersion === undefined && input.expectedHistoryVersion === 0)) return false;
+    }
+    const currentCursor = b.summary?.summarizedSeq ?? 0;
+    if (currentCursor !== (input.expectedCursor ?? 0)) return false;
+    const cursor = input.summary.summarizedSeq ?? 0;
+    b.summary = { ...input.summary };
+    b.entries = b.entries.filter((e) => (e.seq ?? 0) > cursor);
+    return true;
   }
 
   async trim(sessionId: string, agentName: string, keepLast: number): Promise<void> {

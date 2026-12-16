@@ -4,6 +4,7 @@ import type { ChatMessage, ChatSession, ChatSessionRepository, MessageRepository
 import type { ChatImageStorage } from "../repository/chat-images.js";
 import type { SessionDocumentRepository } from "../repository/session-docs.js";
 import type { Source } from "../context/types.js";
+import type { ChatHistoryInvalidator } from "./derived-context.js";
 
 const log = createLogger("CHAT_SESSIONS");
 
@@ -79,15 +80,22 @@ export class ChatSessionsService {
 
   private readonly chatImages?: ChatImageStorage;
   private readonly sessionDocs?: SessionDocumentRepository;
+  private readonly historyState?: ChatHistoryInvalidator;
 
   constructor(
     private readonly sessions: ChatSessionRepository,
     private readonly messages: MessageRepository,
-    opts: { emptyGraceMs?: number; chatImages?: ChatImageStorage; sessionDocs?: SessionDocumentRepository } = {},
+    opts: {
+      emptyGraceMs?: number;
+      chatImages?: ChatImageStorage;
+      sessionDocs?: SessionDocumentRepository;
+      history?: ChatHistoryInvalidator;
+    } = {},
   ) {
     this.emptyGraceMs = opts.emptyGraceMs ?? EMPTY_SESSION_GRACE_MS;
     this.chatImages = opts.chatImages;
     this.sessionDocs = opts.sessionDocs;
+    this.historyState = opts.history;
   }
 
   /**
@@ -120,6 +128,7 @@ export class ChatSessionsService {
         // payload is uploaded files must not be swept away as "empty".
         const docs = this.sessionDocs ? await this.sessionDocs.list(s.id).catch(() => []) : [];
         if (docs.length === 0) {
+          await this.historyState?.invalidate(s.id);
           await this.sessions.delete(s.id, uid);
           continue;
         }
@@ -164,6 +173,7 @@ export class ChatSessionsService {
     if (this.chatImages?.durable && objectKeys.length > 0) {
       await Promise.allSettled(objectKeys.map((k) => this.chatImages!.remove(k)));
     }
+    await this.historyState?.invalidate(sessionId);
     await this.sessions.delete(sessionId, uid);
     return { success: true };
   }
@@ -201,6 +211,7 @@ export class ChatSessionsService {
     const session = await this.sessions.get(sessionId, uid);
     if (!session) throw new ChatSessionsError(404, "会话不存在");
     await this.messages.deleteBySession(sessionId);
+    await this.historyState?.invalidate(sessionId);
     return { success: true };
   }
 
@@ -215,6 +226,7 @@ export class ChatSessionsService {
     if (!session) throw new ChatSessionsError(404, "会话不存在");
     const deleted = await this.messages.deleteRange(sessionId, fromMsgId, beforeMsgId);
     if (deleted === undefined) throw new ChatSessionsError(404, "消息不存在");
+    await this.historyState?.invalidate(sessionId);
     return { success: true, deleted };
   }
 
@@ -228,6 +240,7 @@ export class ChatSessionsService {
     if (!session) throw new ChatSessionsError(404, "会话不存在");
     const deleted = await this.messages.truncateFrom(sessionId, msgId);
     if (deleted === undefined) throw new ChatSessionsError(404, "消息不存在");
+    await this.historyState?.invalidate(sessionId);
     return { success: true, deleted };
   }
 }

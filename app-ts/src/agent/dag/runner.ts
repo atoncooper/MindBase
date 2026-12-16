@@ -61,6 +61,10 @@ export interface PlanRunInput {
   /** Academic project the turn was asked from (research workbench chat context). */
   academicProjectId?: string;
   scope: SearchScope;
+  /** Regeneration: suppress derived context for every node agent on the pre-anchor branch. */
+  suppressDerivedContext?: boolean;
+  /** Message-history version of the turn (recorded with agent-context appends). */
+  historyVersion?: number;
   /** resolved per-turn model (Coding Plan or caller-supplied) */
   model?: import("ai").LanguageModel;
   signal?: AbortSignal;
@@ -618,6 +622,8 @@ export class PlanRunner {
         chatSessionId: run.sessionId,
         ...(run.academicProjectId ? { academicProjectId: run.academicProjectId } : {}),
         scope: {},
+        ...(run.suppressDerivedContext ? { suppressDerivedContext: true } : {}),
+        ...(run.historyVersion !== undefined ? { historyVersion: run.historyVersion } : {}),
         history: [],
         ...(run.model ? { model: run.model } : {}),
         signal: nodeSignal,

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ChatSessionRepository, MessageRepository } from "../../../repository/persistence.js";
 import type { ChatImageStorage } from "../../../repository/chat-images.js";
 import type { SessionDocumentRepository } from "../../../repository/session-docs.js";
+import type { ChatHistoryInvalidator } from "../../../services/derived-context.js";
 import { ChatSessionsService, ChatSessionsError } from "../../../services/chat-sessions.js";
 import { parseAcademicContext } from "../../../services/research/academic-context.js";
 import { getRequestContext } from "../../../context/request-context.js";
@@ -14,9 +15,19 @@ import { getRequestContext } from "../../../context/request-context.js";
  */
 export function registerChatSessionRoutes(
   app: FastifyInstance,
-  deps: { sessions: ChatSessionRepository; messages: MessageRepository; chatImages?: ChatImageStorage; sessionDocs?: SessionDocumentRepository },
+  deps: {
+    sessions: ChatSessionRepository;
+    messages: MessageRepository;
+    chatImages?: ChatImageStorage;
+    sessionDocs?: SessionDocumentRepository;
+    history?: ChatHistoryInvalidator;
+  },
 ): void {
-  const svc = new ChatSessionsService(deps.sessions, deps.messages, { chatImages: deps.chatImages, sessionDocs: deps.sessionDocs });
+  const svc = new ChatSessionsService(deps.sessions, deps.messages, {
+    chatImages: deps.chatImages,
+    sessionDocs: deps.sessionDocs,
+    history: deps.history,
+  });
 
   const requireUid = (req: FastifyRequest): string | undefined => {
     // uid 在 onRequest 钩子里已按字符串承载（int64 精度安全）

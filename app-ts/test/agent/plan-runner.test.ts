@@ -69,4 +69,34 @@ describe("PlanRunner", () => {
     expect(result.failed).toEqual(["a"]);
     expect(result.skipped).toEqual(["b"]);
   });
+
+  it("propagates regeneration suppression and history version to node agents", async () => {
+    const captured: Array<Record<string, unknown>> = [];
+    const lifecycle = {
+      registeredAgents: () => [{ name: "note", breaker: "closed" }, { name: "code", breaker: "closed" }],
+      invokeReentrant: async (_name: string, _session: string, input: Record<string, unknown>) => {
+        captured.push(input);
+        return { content: "ok", sources: [], failed: false, artifacts: [], interactions: [] };
+      },
+      invokeEphemeral: async () => ({ content: "", sources: [], failed: false, artifacts: [], interactions: [] }),
+    };
+    const runner = new PlanRunner({
+      lifecycle: lifecycle as never,
+      runtime: { listToolDefs: () => [1] } as never,
+      prompts: { render: () => "" } as never,
+    });
+    const result = await runner.run({
+      graph,
+      sessionId: "s1",
+      scope: {},
+      suppressDerivedContext: true,
+      historyVersion: 7,
+    });
+    expect(result.ok).toBe(true);
+    expect(captured).toHaveLength(2);
+    for (const input of captured) {
+      expect(input.suppressDerivedContext).toBe(true);
+      expect(input.historyVersion).toBe(7);
+    }
+  });
 });

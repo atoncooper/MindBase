@@ -26,6 +26,10 @@ export class AgentHarness {
     query: string;
     uid?: string;
     scope: SearchScope;
+    /** Regeneration: suppress derived context on the pre-anchor branch. */
+    suppressDerivedContext?: boolean;
+    /** Message-history version of the turn (agent-context appends). */
+    historyVersion?: number;
     history: Array<{ role: "user" | "assistant"; content: string; images?: string[] }>;
     /** Skips LLM routing when an agent is explicitly specified (mirrors the Python agent_name override) */
     agentName?: string;
@@ -53,6 +57,8 @@ export class AgentHarness {
       uid: input.uid,
       chatSessionId: input.chatSessionId ?? input.sessionId,
       scope: input.scope,
+      ...(input.suppressDerivedContext ? { suppressDerivedContext: true } : {}),
+      ...(input.historyVersion !== undefined ? { historyVersion: input.historyVersion } : {}),
       history: input.history,
       skillIds: input.skillIds,
       ...(input.model ? { model: input.model } : {}),

@@ -44,6 +44,8 @@ export function createDelegateTool(lifecycle: AgentLifecycleManager, delegates: 
         chatSessionId: ctx.chatSessionId,
         ...(ctx.academicProjectId ? { academicProjectId: ctx.academicProjectId } : {}),
         scope: delegateScopeFor(ctx.scope),
+        ...(ctx.suppressDerivedContext ? { suppressDerivedContext: true } : {}),
+        ...(ctx.historyVersion !== undefined ? { historyVersion: ctx.historyVersion } : {}),
         history: [],
         ...(ctx.model ? { model: ctx.model } : {}),
         ...(cancelSignal ? { signal: cancelSignal } : {}),

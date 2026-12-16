@@ -3,6 +3,7 @@
  */
 import { request, getAuthHeaders, API_BASE_URL } from "./client";
 import type { ChatArtifact } from "@/lib/chat-stream";
+export type { ChatScopeInfo, ChatScopeSource } from "@/lib/chat-stream";
 
 // Chat session（app-ts mind_base_ts 会话；唯一身份是 chat_session_id 字符串）
 export interface ChatSession {
@@ -136,6 +137,18 @@ export interface SessionDocumentDeleteResponse {
     deleted: boolean;
 }
 
+/**
+ * 单轮对话的检索范围（POST /chat/ask/agent/stream 的 scope 字段）。三种模式：
+ * - 显式文件：uploadUuids 非空，只在这些云盘文件内检索/回答（优先级最高）；
+ * - 显式全部云盘：{ uploadUuids: [], inherit: false }，不沿用历史来源；
+ * - 默认沿用：不传 scope（或 uploadUuids 为空且未传 inherit: false），后端沿用上一条
+ *   助手回答来源中的云盘文件，无来源时回退全部云盘。
+ */
+export interface ChatRequestScope {
+    uploadUuids?: string[];
+    inherit?: boolean;
+}
+
 // 对话请求载荷（统一构造方式）
 export interface ChatRequestPayload {
     question: string;
@@ -156,9 +169,9 @@ export interface ChatRequestPayload {
     regenerate_from_msg_id?: string;
     // 推理强度（输入框滑动选择器）：连续 0–100；旧版 min|mid|high|max 仍被后端兼容
     reasoning_effort?: number | "min" | "mid" | "high" | "max";
-    // 检索范围：uploadUuids 非空时后端只在这些云盘文件内检索/回答
-    //（/chat?upload_uuid=<uuid> 进入文件级问答）。
-    scope?: { uploadUuids?: string[] };
+    // 检索范围（模式见 ChatRequestScope）：显式文件、显式全部云盘或默认沿用历史来源。
+    // /chat?upload_uuid=<uuid> 进入文件级问答时默认传 uploadUuids=[uuid]。
+    scope?: ChatRequestScope;
 }
 
 export const chatApi = {

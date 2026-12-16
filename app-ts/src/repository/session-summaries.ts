@@ -36,4 +36,6 @@ export interface SessionSummaryInsert {
 export interface SessionSummaryRepository {
   insert(input: SessionSummaryInsert): Promise<SessionSummaryDoc>;
   latest(chatSessionId: string, uid: string): Promise<SessionSummaryDoc | undefined>;
+  /** Delete every persisted summary of a chat session (history cleared/truncated/deleted). */
+  deleteBySession(chatSessionId: string): Promise<number>;
 }

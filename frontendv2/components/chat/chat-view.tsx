@@ -3,7 +3,7 @@
 import { memo, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ChevronDown, FileText, FlaskConical, Loader2, X } from "lucide-react";
+import { ChevronDown, FlaskConical, Loader2, X } from "lucide-react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { ChatSidebar } from "./chat-sidebar";
 import { ChatHeader } from "./chat-header";
@@ -20,13 +20,14 @@ import { ChatHistoryRail, type ChatHistoryItem } from "./chat-history-rail";
 import { QueuedMessages, type QueuedMessage } from "./queued-messages";
 import { ChatEmpty } from "./chat-empty";
 import { SummaryModal } from "./summary-modal";
-import { academicApi, chatApi, codingPlanApi, type AcademicProjectSummary, type ChatModel, type ChatSession, type ChatMessage as ApiChatMessage, type CodingPlan, type SessionDocument } from "@/lib/api";
+import { academicApi, chatApi, codingPlanApi, type AcademicProjectSummary, type ChatModel, type ChatRequestScope, type ChatSession, type ChatMessage as ApiChatMessage, type CodingPlan, type SessionDocument } from "@/lib/api";
 import { STAGE_LABELS } from "@/components/research/research-ui";
 
-import { streamChat, streamChatResilient, artifactKey, STREAM_IDLE_TIMEOUT_MS, type ChatSource, type ChatArtifact, type ChatPlan, type StreamStep, type QueueStatus, type DelegateStatus, type ChatInteraction, type ChatUsage } from "@/lib/chat-stream";
+import { streamChat, streamChatResilient, artifactKey, STREAM_IDLE_TIMEOUT_MS, type ChatSource, type ChatArtifact, type ChatPlan, type ChatScopeInfo, type ChatScopeSource, type StreamStep, type QueueStatus, type DelegateStatus, type ChatInteraction, type ChatUsage } from "@/lib/chat-stream";
 import { emitAppToast } from "@/lib/app-toast";
 import { isPageHidden, maybeEnableBrowserNotifications, notifyTurnComplete } from "@/lib/browser-notify";
 import type { ChatMessageData, ChatSessionSummary } from "./types";
+import { RetrievalScopeBar, type RetrievalScopeFile } from "./retrieval-scope-bar";
 
 // 用户显式选择的聊天模型：kind + value 的 JSON。显式选择优先于 Coding Plan
 // 默认套餐（裁决逻辑见下方挂载时的选择计算）；旧版只存系统模型 id 的 key 会在读取时迁移。
@@ -190,6 +191,55 @@ function toUISession(s: ChatSession): UISession {
   };
 }
 
+/** Effective retrieval scope displayed above the composer. */
+interface ScopeDisplay {
+  source: ChatScopeSource;
+  files: RetrievalScopeFile[];
+  /** The caller explicitly chose all cloud files for this session. */
+  overrideActive: boolean;
+  /** File-level scope comes from the /chat?upload_uuid= entry. */
+  pinnedFile: boolean;
+}
+
+/**
+ * Build the `scope` field sent with one ask.
+ * - explicit all-cloud override: { uploadUuids: [], inherit: false };
+ * - file-level entry: { uploadUuids: [uploadUuid] };
+ * - otherwise undefined so the backend inherits from history before the anchor.
+ * Regenerate/edit reset the override first and call this with overrideAll=false.
+ */
+function buildAskScope(options: {
+  overrideAll: boolean;
+  uploadUuid?: string;
+}): ChatRequestScope | undefined {
+  if (options.overrideAll) return { uploadUuids: [], inherit: false };
+  if (options.uploadUuid) return { uploadUuids: [options.uploadUuid] };
+  return undefined;
+}
+
+/** Extract scoped cloud files (deduplicated, order preserved) from sources. */
+function scopeFilesFromSources(sources: ChatSource[] | undefined): RetrievalScopeFile[] {
+  if (!sources?.length) return [];
+  const files: RetrievalScopeFile[] = [];
+  const seen = new Set<string>();
+  for (const source of sources) {
+    const uploadUuid = source.uploadUuid;
+    if (!uploadUuid || !uploadUuid.trim() || seen.has(uploadUuid)) continue;
+    seen.add(uploadUuid);
+    const title = source.title?.trim();
+    files.push(title ? { uploadUuid, title } : { uploadUuid });
+  }
+  return files;
+}
+
+/** Resolve frame file ids to display entries, filling titles from known sources. */
+function scopeFilesFromIds(ids: string[], titles: Map<string, string>): RetrievalScopeFile[] {
+  return ids.map((uploadUuid) => {
+    const title = titles.get(uploadUuid);
+    return title ? { uploadUuid, title } : { uploadUuid };
+  });
+}
+
 // Client-side placeholder ids ("user-*"/"assistant-*"/"load-err") vs real
 // backend msg_ids (UUIDs, used by history-loaded messages directly).
 function isLocalId(id: string): boolean {
@@ -332,6 +382,34 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sessions, setSessions] = useState<UISession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  // ---- Retrieval scope state (effective scope display + explicit override) ----
+  // Explicit "search all cloud files" override for the active session: sends
+  // scope { uploadUuids: [], inherit: false } on subsequent asks until reset.
+  const [scopeOverrideAll, setScopeOverrideAll] = useState(false);
+  // Latest `scope` SSE frame for the active turn (session-tagged so a late frame
+  // from a stream the user navigated away from cannot override another session).
+  const [scopeFrame, setScopeFrame] = useState<{ sessionId: string; scope: ChatScopeInfo } | null>(null);
+  // Synchronous mirror of activeSessionId used by scope-frame callbacks.
+  const activeSessionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    activeSessionIdRef.current = activeSessionId;
+  }, [activeSessionId]);
+  const resetScopeState = useCallback(() => {
+    setScopeOverrideAll(false);
+    setScopeFrame(null);
+  }, []);
+  const handleSearchAllCloud = useCallback(() => {
+    setScopeOverrideAll(true);
+    setScopeFrame(null);
+  }, []);
+  // Entering or leaving the /chat?upload_uuid= file-level entry changes the
+  // default scope; drop any override or frame tied to the previous entry.
+  const lastUploadUuidRef = useRef(uploadUuid);
+  useEffect(() => {
+    if (lastUploadUuidRef.current === uploadUuid) return;
+    lastUploadUuidRef.current = uploadUuid;
+    resetScopeState();
+  }, [uploadUuid, resetScopeState]);
   const [isStreaming, setIsStreaming] = useState(false);
   // Wall-clock start of the live turn (Date.now() at send). Drives the elapsed
   // time in the pending running row and the "生成中 · Ns" hint by the stop
@@ -402,6 +480,75 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
   const messages = allMessages.filter(
     (m) => !(m.status === "failed" && !m.content.trim() && !m.error)
   );
+  // ---- Effective retrieval scope shown above the composer ----
+  // Titles come from the newest source citing each file (history and live frames).
+  const sourceTitles = useMemo(() => {
+    const titles = new Map<string, string>();
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      for (const source of messages[i].sources ?? []) {
+        const uploadUuid = source.uploadUuid;
+        const title = source.title?.trim();
+        if (!uploadUuid || !title || titles.has(uploadUuid)) continue;
+        titles.set(uploadUuid, title);
+      }
+    }
+    return titles;
+  }, [messages]);
+  // Mirrors backend inheritance: the latest assistant answer whose sources cite
+  // at least one cloud file. Derived from current messages so edits, rollbacks
+  // and regenerations never leave stale inherited files on screen.
+  const inheritedScopeFiles = useMemo<RetrievalScopeFile[] | null>(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i];
+      if (message.role !== "assistant" || !message.sources?.length) continue;
+      // Only committed answers inherit scope on the backend (done messages);
+      // a failed partial answer must not leave its sources displayed as active.
+      if (message.status !== "completed") continue;
+      const files = scopeFilesFromSources(message.sources);
+      if (files.length > 0) return files;
+    }
+    return null;
+  }, [messages]);
+  const activeScopeFrame =
+    scopeFrame && scopeFrame.sessionId === activeSessionId ? scopeFrame.scope : null;
+  const scopeDisplay = useMemo<ScopeDisplay>(() => {
+    const pinnedFile = Boolean(uploadUuid);
+    if (scopeOverrideAll) {
+      return { source: "all", files: [], overrideActive: true, pinnedFile };
+    }
+    if (uploadUuid) {
+      const title = sourceTitles.get(uploadUuid);
+      return {
+        source: "explicit",
+        files: [title ? { uploadUuid, title } : { uploadUuid }],
+        overrideActive: false,
+        pinnedFile: true,
+      };
+    }
+    // During a live turn the backend frame is authoritative. After completion the
+    // messages-derived inheritance reflects what the next question will reuse;
+    // the frame remains a fallback when loaded history has no citations.
+    if (activeScopeFrame && (isStreaming || !inheritedScopeFiles)) {
+      if (activeScopeFrame.source === "all") {
+        return { source: "all", files: [], overrideActive: false, pinnedFile: false };
+      }
+      return {
+        source: activeScopeFrame.source,
+        files: scopeFilesFromIds(activeScopeFrame.uploadUuids, sourceTitles),
+        overrideActive: false,
+        pinnedFile: false,
+      };
+    }
+    if (inheritedScopeFiles) {
+      return {
+        source: "inherited",
+        files: inheritedScopeFiles,
+        overrideActive: false,
+        pinnedFile: false,
+      };
+    }
+    return { source: "all", files: [], overrideActive: false, pinnedFile: false };
+  }, [scopeOverrideAll, uploadUuid, activeScopeFrame, isStreaming, inheritedScopeFiles, sourceTitles]);
   // Previous-message map for MessageRow (Virtuoso's item index includes
   // firstItemIndex, so index-1 is not a reliable data index after prepends).
   const prevMessageById = useMemo(() => {
@@ -632,9 +779,13 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
             : mapped[0].id;
           setActiveSessionId(selected);
           // Make the visible conversation addressable and refresh-safe. Invalid
-          // ?session= ids fall back to the newest conversation.
+          // ?session= ids fall back to the newest conversation. Preserve the
+          // file-level entry query so the first ask still sends explicit files.
           if (selected !== requested) {
-            router.replace(`/chat?session=${encodeURIComponent(selected)}`, { scroll: false });
+            const nextQuery = `session=${encodeURIComponent(selected)}${
+              uploadUuid ? `&upload_uuid=${encodeURIComponent(uploadUuid)}` : ""
+            }`;
+            router.replace(`/chat?${nextQuery}`, { scroll: false });
           }
         } else {
           // 没有任何会话：保持草稿态，不在服务端落空会话（第一条消息才创建）。
@@ -665,7 +816,11 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
     if (!urlSessionId) {
       // Back to /chat after visiting a conversation = new draft. Do not clear
       // during the first /chat render before its auto-selected session URL lands.
-      if (seenSessionUrlRef.current && activeSessionId) setActiveSessionId(null);
+      if (seenSessionUrlRef.current && activeSessionId) {
+        resetScopeState();
+        activeSessionIdRef.current = null;
+        setActiveSessionId(null);
+      }
       return;
     }
     seenSessionUrlRef.current = true;
@@ -679,11 +834,16 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
     if (urlSessionId === activeSessionId) return;
     if (sessions.some((s) => s.id === urlSessionId)) {
       pendingSessionRef.current = null;
+      // Session switched through history navigation: drop any override and
+      // re-derive the displayed scope from the target session's messages.
+      setScopeOverrideAll(false);
+      setScopeFrame(null);
+      activeSessionIdRef.current = urlSessionId;
       setActiveSessionId(urlSessionId);
       stickToBottomRef.current = true;
       setEditingMessageId(null);
     }
-  }, [urlSessionId, isLoadingSessions, startNew, sessions, activeSessionId]);
+  }, [urlSessionId, isLoadingSessions, startNew, sessions, activeSessionId, resetScopeState]);
 
   // ---- Load message history when active session changes (once per session) ----
   useEffect(() => {
@@ -812,6 +972,10 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
               ...s,
               messages: s.messages.map((m) => (m.id === pending.id ? { ...m, sources } : m)),
             }));
+          },
+          onScope: (scope) => {
+            if (activeSessionIdRef.current !== sessionId) return;
+            setScopeFrame({ sessionId, scope });
           },
           onArtifact: (artifact) => {
             updateSession(sessionId, (s) => ({
@@ -1116,11 +1280,15 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
       skillIds?: string[],
       images?: string[],
       regenerate?: { from: string },
+      askScope?: ChatRequestScope,
     ): Promise<{ ok: boolean; error?: string; hasContent: boolean }> => {
       // All optimistic/stream updates below target this turn's session by id.
       const updateActiveSession = (updater: (s: UISession) => UISession) =>
         updateSession(sessionId, updater);
       setIsStreaming(true);
+      // A new ask discards the previous turn's scope frame; the new frame (if
+      // any) arrives before agent output, otherwise display derives from messages.
+      setScopeFrame(null);
       // First send is a user gesture → safe to ask for notification permission once.
       void maybeEnableBrowserNotifications();
       setQuotaBlock(null); // 新一轮开始：清掉上一轮的额度横幅
@@ -1206,8 +1374,9 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
             ...(effectiveAcademicProjectId
               ? { academic_project_id: effectiveAcademicProjectId }
               : {}),
-            // 文件级问答：限定只基于该云盘文件检索/回答；普通聊天不带 scope。
-            ...(uploadUuid ? { scope: { uploadUuids: [uploadUuid] } } : {}),
+            // 检索范围：显式文件、显式全部云盘（inherit:false）或省略以沿用历史来源；
+            // 具体构造见 buildAskScope。
+            ...(askScope ? { scope: askScope } : {}),
           },
           controller.signal
         );
@@ -1260,6 +1429,12 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
                   m.id === assistantMsgId ? { ...m, sources } : m
                 ),
               }));
+            },
+            // Effective retrieval scope resolved by the backend for this turn.
+            // Ignore frames from a turn the user already navigated away from.
+            onScope: (scope: ChatScopeInfo) => {
+              if (activeSessionIdRef.current !== sessionId) return;
+              setScopeFrame({ sessionId, scope });
             },
             onArtifact: (artifact: ChatArtifact) => {
               updateActiveSession((s) => ({
@@ -1505,7 +1680,7 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
       }
       return { ok: !turnError, ...(turnError ? { error: turnError } : {}), hasContent: latestContent.length > 0 };
     },
-    [updateSession, refreshSessions, backfillMessageIds, effectiveAcademicProjectId, uploadUuid, codingPlanModel, selectedModel, modelSelection, codingPlanDefault, chatDefaultModel]
+    [updateSession, refreshSessions, backfillMessageIds, effectiveAcademicProjectId, codingPlanModel, selectedModel, modelSelection, codingPlanDefault, chatDefaultModel]
   );
 
   // ---- Send a message (skillIds: forced-inject skills for this turn only) ----
@@ -1526,7 +1701,13 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
           loadedRef.current.add(ui.id);
           setSessions((prev) => [ui, ...prev]);
           setActiveSessionId(ui.id);
-          router.replace(`/chat?session=${encodeURIComponent(ui.id)}`, { scroll: false });
+          activeSessionIdRef.current = ui.id;
+          // Keep the file-level entry query: the new session stays bound to the
+          // explicit uploadUuid until the user switches sessions or opens /chat.
+          const nextQuery = `session=${encodeURIComponent(ui.id)}${
+            uploadUuid ? `&upload_uuid=${encodeURIComponent(uploadUuid)}` : ""
+          }`;
+          router.replace(`/chat?${nextQuery}`, { scroll: false });
           sessionId = ui.id;
         } catch (e) {
           setLoadError(e instanceof Error ? e.message : "创建会话失败");
@@ -1558,7 +1739,16 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
       }));
 
       setStreamStartedAt(Date.now());
-      const result = await streamQuestion(sessionId, userMessage, assistantMsgId, skillIds, images);
+      const askScope = buildAskScope({ overrideAll: scopeOverrideAll, uploadUuid });
+      const result = await streamQuestion(
+        sessionId,
+        userMessage,
+        assistantMsgId,
+        skillIds,
+        images,
+        undefined,
+        askScope
+      );
       if (!result.ok) {
         // Backend drops empty failed turns; mirror it locally so no empty bubble
         // remains. A partial answer is kept and marked failed instead.
@@ -1574,7 +1764,7 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
       if (skillIds && skillIds.length > 0) setSelectedSkills([]);
     },
     // eslint-disable-next-line react-hooks/preserve-manual-memoization -- see handleSend comment above
-    [activeSessionId, updateSession, streamQuestion, effectiveAcademicProjectId, router]
+    [activeSessionId, updateSession, streamQuestion, effectiveAcademicProjectId, router, scopeOverrideAll, uploadUuid]
   );
 
   // ---- 生成中排队发送：Enter 不打断当前轮，加入 FIFO 队列，轮次结束后自动发送 ----
@@ -1678,6 +1868,11 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         return;
       }
 
+      // Regeneration clears any explicit all-cloud override; the backend then
+      // resolves scope from history before the anchor and emits a fresh frame.
+      resetScopeState();
+      const askScope = buildAskScope({ overrideAll: false, uploadUuid });
+
       const timestamp = new Date().toISOString();
       const userMsgId = `user-${Date.now()}`;
       const newAssistantId = `assistant-${Date.now() + 1}`;
@@ -1702,9 +1897,15 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         ],
       }));
       setStreamStartedAt(Date.now());
-      const result = await streamQuestion(activeSessionId, prevUser.content, newAssistantId, undefined, undefined, {
-        from: anchorId,
-      });
+      const result = await streamQuestion(
+        activeSessionId,
+        prevUser.content,
+        newAssistantId,
+        undefined,
+        undefined,
+        { from: anchorId },
+        askScope
+      );
       if (!result.ok) {
         // Roll back to the previous turn; the server kept it untouched.
         updateActiveSession((s) => ({
@@ -1714,7 +1915,7 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         setLoadError("重新生成失败，已保留原回答" + (result.error ? `：${result.error}` : ""));
       }
     },
-    [activeSessionId, isStreaming, sessions, updateActiveSession, streamQuestion]
+    [activeSessionId, isStreaming, sessions, updateActiveSession, streamQuestion, resetScopeState, uploadUuid]
   );
 
   // ---- Edit a user message (ChatGPT-style rewrite from that turn) ----
@@ -1741,6 +1942,11 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         return;
       }
 
+      // Editing truncates the branch: drop any explicit override and stale
+      // scope frame so the next turn re-derives scope from remaining messages.
+      resetScopeState();
+      const askScope = buildAskScope({ overrideAll: false, uploadUuid });
+
       const timestamp = new Date().toISOString();
       const userMsgId = `user-${Date.now()}`;
       const assistantMsgId = `assistant-${Date.now() + 1}`;
@@ -1765,9 +1971,9 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         ],
       }));
       setStreamStartedAt(Date.now());
-      void streamQuestion(activeSessionId, content, assistantMsgId);
+      void streamQuestion(activeSessionId, content, assistantMsgId, undefined, undefined, undefined, askScope);
     },
-    [activeSessionId, isStreaming, sessions, updateActiveSession, streamQuestion]
+    [activeSessionId, isStreaming, sessions, updateActiveSession, streamQuestion, resetScopeState, uploadUuid]
   );
 
   // Latest implementation ref: MessageRow gets these stable callbacks forever,
@@ -1918,6 +2124,9 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
       // 切到新对话时丢弃尚未发送的排队消息（避免发到另一个会话）。
       clearQueue();
       pendingSessionRef.current = null;
+      // 新会话恢复默认检索范围：清除显式全部云盘覆盖与上一轮的 scope 帧。
+      resetScopeState();
+      activeSessionIdRef.current = null;
       // 进入草稿：不创建服务端会话；项目选择留到第一条消息创建时写入绑定。
       setDraftAcademicProjectId(projectId);
       setActiveSessionId(null);
@@ -1935,13 +2144,16 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         { scroll: false }
       );
     },
-    [activeSessionId, sessions, academicProjectId, uploadUuid, router, clearQueue]
+    [activeSessionId, sessions, academicProjectId, uploadUuid, router, clearQueue, resetScopeState]
   );
 
   const handleSessionSelect = useCallback((sessionId: string) => {
     // 切换会话时丢弃队列，避免把排队消息发到另一个会话。
     clearQueue();
     pendingSessionRef.current = sessionId;
+    // 切换会话时重置检索范围覆盖，显示范围从目标会话的消息重新推导。
+    resetScopeState();
+    activeSessionIdRef.current = sessionId;
     setActiveSessionId(sessionId);
     router.push(`/chat?session=${encodeURIComponent(sessionId)}`, { scroll: false });
     // Fresh session view starts pinned to the bottom.
@@ -1956,19 +2168,24 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
     ) {
       setSidebarOpen(false);
     }
-  }, [clearQueue, router]);
+  }, [clearQueue, router, resetScopeState]);
 
   const handleDeleteSession = useCallback(
     async (sessionId: string) => {
       try {
         await chatApi.deleteSession(sessionId);
-        if (activeSessionId === sessionId) clearQueue();
+        const deletingActive = activeSessionId === sessionId;
+        if (deletingActive) {
+          clearQueue();
+          resetScopeState();
+        }
         loadedRef.current.delete(sessionId);
         const remaining = sessions.filter((s) => s.id !== sessionId);
         setSessions(remaining);
-        if (activeSessionId === sessionId) {
+        if (deletingActive) {
           const nextActive = remaining[0]?.id ?? null;
           pendingSessionRef.current = nextActive;
+          activeSessionIdRef.current = nextActive;
           setActiveSessionId(nextActive);
           router.replace(
             nextActive
@@ -1983,7 +2200,7 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         setLoadError(e instanceof Error ? e.message : "删除会话失败");
       }
     },
-    [activeSessionId, sessions, clearQueue, router]
+    [activeSessionId, sessions, clearQueue, router, resetScopeState]
   );
 
   const handleRenameSession = useCallback(
@@ -2002,8 +2219,10 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
 
   const handleClearChat = useCallback(() => {
     if (!activeSessionId) return;
+    // 清空会话后不再沿用旧来源，也不再保留显式全部云盘覆盖：显示回到全部云盘。
+    resetScopeState();
     updateActiveSession((s) => ({ ...s, messages: [] }));
-  }, [activeSessionId, updateActiveSession]);
+  }, [activeSessionId, updateActiveSession, resetScopeState]);
 
   // ---- ⌘N / Ctrl+N: new chat ----
   useEffect(() => {
@@ -2171,24 +2390,15 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         {/* Input area - bottom padding keeps clear of the iOS home indicator */}
         <div className="relative z-10 shrink-0 bg-gradient-to-t from-white via-white to-white/90 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-5">
           <div className="mx-auto max-w-[768px]">
-            {/* 文件级问答提示：/chat?upload_uuid= 进入时只基于该文件回答 */}
-            {uploadUuid && (
-              <div className="mb-2 flex items-center gap-2 rounded-xl border border-accent/20 bg-accent-soft px-3 py-2 text-[12px] text-foreground">
-                <FileText className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate">
-                  仅基于该云盘文件回答
-                  <span className="ml-1.5 font-mono text-[11px] text-secondary">
-                    {uploadUuid.slice(0, 8)}…
-                  </span>
-                </span>
-                <Link
-                  href="/chat"
-                  className="shrink-0 text-accent transition-opacity hover:opacity-80 hover:underline"
-                >
-                  普通聊天
-                </Link>
-              </div>
-            )}
+            {/* 检索范围：显式文件、沿用上轮来源或全部云盘，可切换并恢复默认 */}
+            <RetrievalScopeBar
+              source={scopeDisplay.source}
+              files={scopeDisplay.files}
+              overrideActive={scopeDisplay.overrideActive}
+              pinnedFile={scopeDisplay.pinnedFile}
+              onSearchAll={handleSearchAllCloud}
+              onRestoreDefault={resetScopeState}
+            />
             {quotaBlock && (
               <div
                 role="alert"

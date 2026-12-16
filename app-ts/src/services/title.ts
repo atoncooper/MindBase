@@ -20,7 +20,8 @@ export async function generateTitle(
   firstQuery: string,
 ): Promise<string | null> {
   try {
-    const session = await sessions.getOrCreate(sessionId);
+    const session = await sessions.get(sessionId);
+    if (!session) return null;
     if (session.title) return null;
     const result = await generateText({
       model: createGatewayModel("title_gen"),

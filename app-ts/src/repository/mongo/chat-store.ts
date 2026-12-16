@@ -10,6 +10,7 @@ import type {
   MessageRepository,
   StoredChatImage,
 } from "../persistence.js";
+import { SessionOwnershipError } from "../persistence.js";
 import type { Source } from "../../context/types.js";
 
 const log = createLogger("MONGO");
@@ -28,6 +29,10 @@ interface SessionDoc {
   createdAt: number;
   updatedAt: number;
   lastMessageAt?: number;
+  /** Monotonic message-history version; bumped on turn start / destructive history edits. */
+  historyVersion?: number;
+  /** History version the rolling summary was built against. */
+  summaryHistoryVersion?: number;
   /** 科研项目绑定（会话级；undef = 普通对话） */
   academicProjectId?: string;
 }
@@ -60,6 +65,7 @@ function toSession(doc: SessionDoc): ChatSession {
     updatedAt: doc.updatedAt,
     lastMessageAt: doc.lastMessageAt,
     academicProjectId: doc.academicProjectId,
+    historyVersion: doc.historyVersion,
   };
 }
 
@@ -125,12 +131,34 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
 
   async getOrCreate(sessionId: string, uid?: string): Promise<ChatSession> {
     const now = Date.now();
-    const doc = await this.sessions.findOneAndUpdate(
-      { _id: sessionId },
-      { $set: { updatedAt: now }, $setOnInsert: { _id: sessionId, uid, createdAt: now } },
-      { upsert: true, returnDocument: "after" },
-    );
-    return toSession(doc as SessionDoc);
+    const existing = await this.sessions.findOne({ _id: sessionId });
+    if (existing) {
+      if (existing.uid !== uid) throw new SessionOwnershipError(sessionId);
+      await this.sessions.updateOne({ _id: sessionId }, { $set: { updatedAt: now } });
+      return toSession({ ...existing, updatedAt: now });
+    }
+    const created: SessionDoc = {
+      _id: sessionId,
+      ...(uid !== undefined ? { uid } : {}),
+      createdAt: now,
+      updatedAt: now,
+      historyVersion: 0,
+    };
+    try {
+      await this.sessions.insertOne(created);
+      return toSession(created);
+    } catch (err) {
+      // Concurrent create on the same id: re-read and enforce ownership.
+      if ((err as { code?: number }).code === 11000) {
+        const raced = await this.sessions.findOne({ _id: sessionId });
+        if (raced && raced.uid === uid) {
+          await this.sessions.updateOne({ _id: sessionId }, { $set: { updatedAt: now } });
+          return toSession({ ...raced, updatedAt: now });
+        }
+        throw new SessionOwnershipError(sessionId);
+      }
+      throw err;
+    }
   }
 
   async touch(sessionId: string): Promise<void> {
@@ -181,11 +209,60 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
     return toSession(doc);
   }
 
+  async assertOwnedOrAbsent(sessionId: string, uid?: string): Promise<ChatSession | undefined> {
+    const doc = await this.sessions.findOne({ _id: sessionId });
+    if (!doc) return undefined;
+    if (doc.uid !== uid) throw new SessionOwnershipError(sessionId);
+    return toSession(doc);
+  }
+
   async delete(sessionId: string, uid?: string): Promise<boolean> {
     const filter: Record<string, unknown> = { _id: sessionId };
     if (uid !== undefined) filter.uid = uid;
     const res = await this.sessions.deleteOne(filter);
     return res.deletedCount > 0;
+  }
+
+  async getHistoryVersion(sessionId: string): Promise<number> {
+    const doc = await this.sessions.findOne({ _id: sessionId }, { projection: { historyVersion: 1 } });
+    return doc?.historyVersion ?? 0;
+  }
+
+  async bumpHistoryVersion(sessionId: string): Promise<number> {
+    const doc = await this.sessions.findOneAndUpdate(
+      { _id: sessionId },
+      { $inc: { historyVersion: 1 } },
+      { returnDocument: "after", projection: { historyVersion: 1 } },
+    );
+    return doc?.historyVersion ?? 0;
+  }
+
+  async clearSummary(sessionId: string): Promise<void> {
+    await this.sessions.updateOne(
+      { _id: sessionId },
+      { $unset: { summary: "", summarizedCount: "", summaryUpdatedAt: "", summaryHistoryVersion: "" } },
+    );
+  }
+
+  async saveSummaryIfVersion(
+    sessionId: string,
+    summary: ConversationSummary,
+    expectedVersion: number,
+  ): Promise<boolean> {
+    const versionFilter: Record<string, unknown>[] = [{ historyVersion: expectedVersion }];
+    if (expectedVersion === 0) versionFilter.push({ historyVersion: { $exists: false } });
+    const res = await this.sessions.updateOne(
+      { _id: sessionId, $or: versionFilter },
+      {
+        $set: {
+          summary: summary.summary,
+          summarizedCount: summary.summarizedCount,
+          summaryUpdatedAt: summary.updatedAt,
+          summaryHistoryVersion: expectedVersion,
+        },
+      },
+    );
+    return res.matchedCount > 0;
   }
 
   // ---------- MessageRepository ----------
@@ -196,7 +273,13 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
     images?: string[],
     imageRefs?: StoredChatImage[],
   ): Promise<{ userMsg: ChatMessage; assistantMsg: ChatMessage }> {
-    const now = Date.now();
+    // Strictly increasing timestamps keep user/assistant ordering and the
+    // regenerate/truncate ranges deterministic even within one millisecond.
+    const latest = await this.messages.findOne(
+      { sessionId },
+      { sort: { createdAt: -1 }, projection: { createdAt: 1 } },
+    );
+    const now = Math.max(Date.now(), (latest?.createdAt ?? 0) + 1);
     const userDoc: MessageDoc = {
       _id: randomUUID(),
       sessionId,
@@ -215,7 +298,7 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
       content: "",
       chunks: [],
       status: "pending",
-      createdAt: now,
+      createdAt: now + 1,
     };
     // Batch-write the two messages of the same turn
     await this.messages.insertMany([userDoc, assistantDoc]);
@@ -274,6 +357,7 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
       summary: doc.summary,
       summarizedCount: doc.summarizedCount ?? 0,
       updatedAt: doc.summaryUpdatedAt ?? 0,
+      ...(doc.summaryHistoryVersion !== undefined ? { historyVersion: doc.summaryHistoryVersion } : {}),
     };
   }
 
@@ -305,6 +389,22 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
     // Fetching the last N: read in reverse order, return in order
     const docs = await this.messages
       .find({ sessionId, status: "done" }, { sort: { createdAt: -1 }, limit })
+      .toArray();
+    return docs.reverse().map(toMessage);
+  }
+
+  async recentMessagesBefore(
+    sessionId: string,
+    anchorMsgId: string,
+    limit: number,
+  ): Promise<ChatMessage[] | undefined> {
+    const anchor = await this.messages.findOne({ _id: anchorMsgId, sessionId }, { projection: { createdAt: 1 } });
+    if (!anchor) return undefined;
+    const docs = await this.messages
+      .find(
+        { sessionId, status: "done", createdAt: { $lt: anchor.createdAt } },
+        { sort: { createdAt: -1 }, limit },
+      )
       .toArray();
     return docs.reverse().map(toMessage);
   }
