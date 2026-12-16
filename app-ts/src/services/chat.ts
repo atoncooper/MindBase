@@ -400,20 +400,23 @@ export class ChatService {
     // the SSE consumer goes away the generator's `return` skips the code after
     // the loop, so the `finally` below still closes the message out.
     let finalized = false;
+    let finalizedOk = false;
     const finalizeAssistantTurn = async (patch: {
       sources?: Source[];
       artifacts?: Artifact[];
       usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
       status: "done" | "failed";
       error?: string;
-    }): Promise<void> => {
-      if (finalized) return;
+    }): Promise<boolean> => {
+      if (finalized) return finalizedOk;
       finalized = true;
       try {
         await this.messages.finalizeTurn(assistantMsg.id, patch);
+        finalizedOk = true;
       } catch (err) {
         log.warn(`[CHAT] finalize failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
       }
+      return finalizedOk;
     };
 
     // Academic project: an explicit per-turn id wins (research workbench entry),
@@ -575,21 +578,6 @@ export class ChatService {
       idleWatchdog?.dispose();
       idleWatchdog = null;
       const aborted = turnAbort.signal.aborted;
-      if (!aborted && !hadError && req.regenerateFromMsgId) {
-        // Success: finally drop the replaced turn (and any later turns), keeping
-        // the new turn appended at the end. Done only now so a failed
-        // regeneration leaves the previous answer intact.
-        try {
-          await this.history?.invalidate(session.id);
-        } catch (err) {
-          log.warn(`[CHAT] regenerate derived-state invalidation failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
-        }
-        try {
-          await this.messages.deleteRange(session.id, req.regenerateFromMsgId, userMsg.id);
-        } catch (err) {
-          log.warn(`[CHAT] regenerate cleanup failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
-        }
-      }
       // Drop a failed turn when it produced nothing (no empty bubbles on reload),
       // and always drop it for regenerate (the previous turn stays authoritative).
       // A user stop with partial output / a partial failed answer is kept.
@@ -608,7 +596,7 @@ export class ChatService {
           log.warn(`[CHAT] failed-turn cleanup failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
         }
       }
-      await finalizeAssistantTurn({
+      const finalizedNewTurn = await finalizeAssistantTurn({
         sources: finalSources,
         ...(finalArtifacts.length > 0 ? { artifacts: finalArtifacts } : {}),
         usage,
@@ -623,6 +611,31 @@ export class ChatService {
             }
           : {}),
       });
+      if (!aborted && !hadError && req.regenerateFromMsgId) {
+        if (finalizedNewTurn) {
+          // Success: the new turn is durable, so drop the replaced turn (and any
+          // later turns) and invalidate derived state from the old branch. The
+          // old rows are removed only after the new answer was persisted.
+          try {
+            await this.history?.invalidate(session.id);
+          } catch (err) {
+            log.warn(`[CHAT] regenerate derived-state invalidation failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
+          }
+          try {
+            await this.messages.deleteRange(session.id, req.regenerateFromMsgId, userMsg.id);
+          } catch (err) {
+            log.warn(`[CHAT] regenerate cleanup failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
+          }
+        } else {
+          // Persisting the new answer failed: keep the old branch authoritative
+          // and drop the provisional turn instead of losing the previous answer.
+          try {
+            await this.messages.truncateFrom(session.id, userMsg.id);
+          } catch (err) {
+            log.warn(`[CHAT] regenerate rollback failed session=${sessionId}: ${err instanceof Error ? err.message : err}`);
+          }
+        }
+      }
       if (aborted) {
         if (idleTimeoutHit) {
           yield {

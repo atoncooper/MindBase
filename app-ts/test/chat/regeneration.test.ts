@@ -223,6 +223,41 @@ describe("regeneration against the pre-anchor branch", () => {
     expect((await sessions.getSummary("s1"))?.summary).toBe("旧摘要");
   });
 
+  it("keeps the old branch when persisting the regenerated answer fails", async () => {
+    const { harness } = scriptedHarness([
+      { type: "route", agent: "main" },
+      { type: "chunk", content: "新答案" },
+      { type: "done" },
+    ]);
+    const { sessions, messages, chat } = makeWorld(harness);
+    await sessions.getOrCreate("s1", "7");
+    const turns: SeededTurn[] = [];
+    for (let i = 1; i <= 3; i += 1) {
+      turns.push(await seedTurn(messages, "s1", `问题 ${i}`, `旧答案 ${i}`, `u${i}`));
+    }
+    await sessions.saveSummary("s1", { summary: "旧摘要", summarizedCount: 2, updatedAt: 1 });
+    const originalFinalize = messages.finalizeTurn.bind(messages);
+    messages.finalizeTurn = async () => {
+      throw new Error("db write failed");
+    };
+    try {
+      for await (const _ of chat.askStream({
+        query: "重写问题 2",
+        uid: "7",
+        sessionId: "s1",
+        regenerateFromMsgId: turns[1].userMsgId,
+      })) {
+        void _;
+      }
+    } finally {
+      messages.finalizeTurn = originalFinalize;
+    }
+    expect((await messages.listBySession("s1")).map((m) => m.content)).toEqual([
+      "问题 1", "旧答案 1", "问题 2", "旧答案 2", "问题 3", "旧答案 3",
+    ]);
+    expect((await sessions.getSummary("s1"))?.summary).toBe("旧摘要");
+  });
+
   it("rejects a missing or foreign regeneration anchor without writing a turn", async () => {
     const { harness } = scriptedHarness([]);
     const { sessions, messages, chat } = makeWorld(harness);
