@@ -104,7 +104,11 @@ func NewHTTPVerifier(cfg Config) *HTTPVerifier {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: timeout}
+		// The verification endpoint is internal; never route the digest through an
+		// environment HTTP proxy (which could be user-influenced in some setups).
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		client = &http.Client{Timeout: timeout, Transport: transport}
 	}
 	now := cfg.Now
 	if now == nil {
