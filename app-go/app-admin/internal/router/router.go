@@ -13,6 +13,7 @@
 //	sandbox.go       - sandbox console proxy (reads viewer+, cancel/release admin)
 //	pay.go           - payment queries / grant / refund review (/api/pay/**)
 //	console_users.go - console account management (/api/console/users)
+//	mcp_keys.go      - MCP API keys (/api/mcp-keys) + internal digest verify
 package router
 
 import (
@@ -57,6 +58,9 @@ type Deps struct {
 	// PayAudit is the fund-operation JSONL sink (pay-audit.jsonl hash chain).
 	// Shared with Grants; nil when the pay module is disabled.
 	PayAudit *service.PayAudit
+	// McpKeys is the MCP API key lifecycle + verification service (always
+	// available: the mcp_api_keys table lives in the shared mind_base database).
+	McpKeys *service.McpKeyService
 }
 
 // Router carries the service dependencies for all handlers.
@@ -76,6 +80,8 @@ type Router struct {
 	console        *service.ConsoleUserService
 	ops            *payops.Client
 	payAudit       *service.PayAudit
+	// mcpKeys owns the mcp_api_keys surface (console CRUD + internal verify).
+	mcpKeys *service.McpKeyService
 }
 
 // New builds the Gin engine: strict proxies, structured access log, security
@@ -107,6 +113,9 @@ func New(cfg *config.Config, deps Deps) *gin.Engine {
 	}
 	if deps.Console == nil {
 		deps.Console = service.NewConsoleUserService()
+	}
+	if deps.McpKeys == nil {
+		deps.McpKeys = service.NewMcpKeyService()
 	}
 	// The SKU catalog write plane rides on the pay module: when its queries are
 	// wired the product service is always available (shared JSONL sink).
@@ -146,6 +155,7 @@ func New(cfg *config.Config, deps Deps) *gin.Engine {
 		console:        deps.Console,
 		ops:            deps.Ops,
 		payAudit:       deps.PayAudit,
+		mcpKeys:        deps.McpKeys,
 	}
 	r.registerRoutes(e)
 	return e
@@ -160,6 +170,10 @@ func (r *Router) registerRoutes(e *gin.Engine) {
 	e.POST("/api/login", r.apiLogin)
 	e.GET("/api/activate", r.apiActivateInfo)
 	e.POST("/api/activate", r.apiActivate)
+
+	// Internal MCP key digest verification (app-content-mcp): authenticated by
+	// X-Internal-Key, deliberately outside the /api session gate.
+	e.POST("/internal/mcp-keys/verify", r.apiVerifyMcpKey)
 
 	api := e.Group("/api", r.sessionGate())
 	api.POST("/logout", r.apiLogout)
@@ -194,6 +208,10 @@ func (r *Router) registerRoutes(e *gin.Engine) {
 	// Console account management: admin_user accounts, admin
 	// only, independent of the payment database.
 	r.registerConsoleUserRoutes(api)
+
+	// MCP API keys: viewer+ list, admin-only lifecycle mutations, plus rotate.
+	// The internal digest verify endpoint above is mounted outside this group.
+	r.registerMcpKeyRoutes(api)
 }
 
 // health truthfully probes the databases:
@@ -234,7 +252,8 @@ func securityHeaders() gin.HandlerFunc {
 		c.Header("Cross-Origin-Resource-Policy", "same-origin")
 		c.Header("Cross-Origin-Opener-Policy", "same-origin")
 		c.Header("Referrer-Policy", "no-referrer")
-		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") ||
+			strings.HasPrefix(c.Request.URL.Path, "/internal/") {
 			c.Header("Cache-Control", "no-store")
 		}
 		c.Next()

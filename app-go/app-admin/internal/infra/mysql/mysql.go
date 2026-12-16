@@ -14,10 +14,11 @@
 // the service or router packages (dependency direction is
 // router -> service -> repo -> infra, never the reverse).
 //
-// Migration policy: create the four admin_* OWN tables if they do not exist;
-// then run an ADDITIVE AutoMigrate on the two extended models (admin_user,
-// admin_invite) so columns introduced after the initial release are added in
-// place. NEVER touch anything else: cloud_shares / cloud_files /
+// Migration policy: create the five admin-owned tables (admin_user /
+// admin_session / admin_audit / admin_invite / mcp_api_keys) if they do not
+// exist; then run an ADDITIVE AutoMigrate on the extended models (admin_user,
+// admin_invite, mcp_api_keys) so columns introduced after the initial release
+// are added in place. NEVER touch anything else: cloud_shares / cloud_files /
 // cloud_folders / users / rbac_* tables are owned by app-cloud / app-user (live
 // data), and the pay_* tables are owned by app-pay (Flyway) — this service must
 // NEVER AutoMigrate or ALTER either of them (the guard test pins schemaDDL).
@@ -148,7 +149,8 @@ func pingDB(d *gorm.DB) error {
 // Migrate creates ONLY the admin-owned tables (CREATE TABLE IF NOT EXISTS),
 // runs an ADDITIVE AutoMigrate on the admin-owned models so post-release
 // columns are added to pre-existing tables, and upgrades admin_session in
-// place. NEVER add a
+// place. The mcp_api_keys table backs the console-issued outbound MCP API keys
+// and belongs to app-admin like the admin_* tables. NEVER add a
 // shared / pay_* model here: GORM would silently ALTER a live schema that this
 // service does not own.
 func Migrate() error {
@@ -160,7 +162,7 @@ func Migrate() error {
 	// Additive only: GORM compares the live columns/indexes against these model
 	// tags and adds what is missing. Shared mind_base tables and the app_pay
 	// schema are deliberately absent.
-	if err := DB.AutoMigrate(&model.AdminUser{}, &model.AdminInvite{}); err != nil {
+	if err := DB.AutoMigrate(&model.AdminUser{}, &model.AdminInvite{}, &model.McpAPIKey{}); err != nil {
 		return fmt.Errorf("auto migrate admin tables: %w", err)
 	}
 	return ensureSessionColumns()
@@ -273,6 +275,33 @@ func schemaDDL() []string {
 			created_at    datetime     null,
 			constraint uq_admin_invite_token unique (token_hash),
 			index ix_admin_invite_user (admin_user_id)
+		)`,
+		// Outbound MCP API keys issued by the console: only the SHA-256 digest and
+		// the display prefix of the raw key are stored, never the raw key itself.
+		`create table if not exists mcp_api_keys (
+			id            bigint auto_increment primary key,
+			key_id        varchar(32)  not null,
+			name          varchar(64)  not null,
+			caller_type   varchar(16)  not null,
+			caller_name   varchar(64)  not null default '',
+			key_prefix    varchar(24)  not null,
+			key_hash      char(64)     not null,
+			allowed_tools text         not null,
+			bound_uid     bigint       null,
+			status        varchar(16)  not null default 'active',
+			expires_at    datetime     null,
+			rotated_from  varchar(32)  null,
+			last_used_at  datetime     null,
+			created_by    varchar(64)  not null default '',
+			created_at    datetime     null,
+			updated_at    datetime     null,
+			revoked_at    datetime     null,
+			revoke_reason varchar(255) not null default '',
+			constraint uq_mcp_api_keys_key_id unique (key_id),
+			constraint uq_mcp_api_keys_key_hash unique (key_hash),
+			index ix_mcp_api_keys_status (status),
+			index ix_mcp_api_keys_caller (caller_type, caller_name),
+			index ix_mcp_api_keys_created (created_at)
 		)`,
 	}
 }

@@ -1,0 +1,215 @@
+// MCP API key management endpoints for the admin console plus the internal
+// digest verification endpoint used by app-content-mcp.
+//
+// Console surface (/api/mcp-keys, behind the session gate):
+//
+//	GET    /api/mcp-keys                  viewer+  list + filter
+//	POST   /api/mcp-keys                  admin    create (secret returned once)
+//	PATCH  /api/mcp-keys/:keyId           admin    rename / retool / expiry
+//	POST   /api/mcp-keys/:keyId/disable   admin    active -> disabled
+//	POST   /api/mcp-keys/:keyId/enable    admin    disabled -> active
+//	POST   /api/mcp-keys/:keyId/revoke    admin    irreversible revoke
+//	POST   /api/mcp-keys/:keyId/rotate    admin    issue replacement + grace window
+//
+// Internal surface (OUTSIDE the /api session gate):
+//
+//	POST   /internal/mcp-keys/verify      X-Internal-Key, no admin session/CSRF
+//
+// Every failure speaks {"detail": ...}; validation is 400, unknown key 404,
+// illegal state transition 409. The raw key and its digest never appear in
+// list/update responses, errors or logs.
+package router
+
+import (
+	"crypto/subtle"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"app-admin/internal/dto"
+	"app-admin/internal/service"
+
+	"github.com/gin-gonic/gin"
+)
+
+// registerMcpKeyRoutes mounts the console key-management surface. Reads are
+// viewer+; every mutation is admin-only.
+func (r *Router) registerMcpKeyRoutes(api *gin.RouterGroup) {
+	api.GET("/mcp-keys", r.apiListMcpKeys) // viewer+
+	admin := api.Group("/mcp-keys", requireAdmin())
+	admin.POST("", r.apiCreateMcpKey)
+	admin.PATCH("/:keyId", r.apiUpdateMcpKey)
+	admin.POST("/:keyId/disable", r.apiDisableMcpKey)
+	admin.POST("/:keyId/enable", r.apiEnableMcpKey)
+	admin.POST("/:keyId/revoke", r.apiRevokeMcpKey)
+	admin.POST("/:keyId/rotate", r.apiRotateMcpKey)
+}
+
+// apiListMcpKeys GET /api/mcp-keys?callerType=&status=&tool=&q=.
+func (r *Router) apiListMcpKeys(c *gin.Context) {
+	result, err := r.mcpKeys.List(service.ListMcpKeysParams{
+		CallerType: c.Query("callerType"),
+		Status:     c.Query("status"),
+		Tool:       c.Query("tool"),
+		Q:          c.Query("q"),
+	})
+	if err != nil {
+		mcpKeyError(c, err, "list mcp keys")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// apiCreateMcpKey POST /api/mcp-keys. Answers 201 {"key": View, "secret": raw}.
+func (r *Router) apiCreateMcpKey(c *gin.Context) {
+	var req dto.McpKeyCreateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	result, err := r.mcpKeys.Create(operatorOf(c), req)
+	if err != nil {
+		mcpKeyError(c, err, "create mcp key")
+		return
+	}
+	c.JSON(http.StatusCreated, result)
+}
+
+// apiUpdateMcpKey PATCH /api/mcp-keys/:keyId. Answers 200 {"key": View}.
+func (r *Router) apiUpdateMcpKey(c *gin.Context) {
+	var req dto.McpKeyUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	result, err := r.mcpKeys.Update(operatorOf(c), c.Param("keyId"), req)
+	if err != nil {
+		mcpKeyError(c, err, "update mcp key")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"key": result})
+}
+
+// apiDisableMcpKey POST /api/mcp-keys/:keyId/disable.
+func (r *Router) apiDisableMcpKey(c *gin.Context) {
+	result, err := r.mcpKeys.Disable(operatorOf(c), c.Param("keyId"))
+	if err != nil {
+		mcpKeyError(c, err, "disable mcp key")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"key": result})
+}
+
+// apiEnableMcpKey POST /api/mcp-keys/:keyId/enable.
+func (r *Router) apiEnableMcpKey(c *gin.Context) {
+	result, err := r.mcpKeys.Enable(operatorOf(c), c.Param("keyId"))
+	if err != nil {
+		mcpKeyError(c, err, "enable mcp key")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"key": result})
+}
+
+// apiRevokeMcpKey POST /api/mcp-keys/:keyId/revoke. Optional body {"reason": "..."}.
+func (r *Router) apiRevokeMcpKey(c *gin.Context) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
+	result, err := r.mcpKeys.Revoke(operatorOf(c), c.Param("keyId"), req.Reason)
+	if err != nil {
+		mcpKeyError(c, err, "revoke mcp key")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"key": result})
+}
+
+// apiRotateMcpKey POST /api/mcp-keys/:keyId/rotate. Optional body
+// {"graceSeconds": 300}. Answers {"key": newView, "secret": newRaw, "oldKey": oldView}.
+func (r *Router) apiRotateMcpKey(c *gin.Context) {
+	var req dto.McpKeyRotateRequest
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
+	result, err := r.mcpKeys.Rotate(operatorOf(c), c.Param("keyId"), req)
+	if err != nil {
+		mcpKeyError(c, err, "rotate mcp key")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// apiVerifyMcpKey POST /internal/mcp-keys/verify. Mounted outside the /api
+// session gate: app-content-mcp authenticates with X-Internal-Key, compared in
+// constant time against mcp.verify_key. An unconfigured key fails closed (503);
+// a missing or wrong header is 401; a malformed digest is 400.
+func (r *Router) apiVerifyMcpKey(c *gin.Context) {
+	configured := strings.TrimSpace(r.cfg.MCP.VerifyKey)
+	if configured == "" {
+		detail(c, http.StatusServiceUnavailable, "MCP key verification not configured")
+		return
+	}
+	provided := c.GetHeader("X-Internal-Key")
+	if subtle.ConstantTimeCompare([]byte(provided), []byte(configured)) != 1 {
+		detail(c, http.StatusUnauthorized, "invalid internal key")
+		return
+	}
+	var req dto.McpKeyVerifyRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	valid, reason, err := r.mcpKeys.Verify(req.Digest)
+	if err != nil {
+		var invalid *service.ValidationError
+		if errors.As(err, &invalid) {
+			detail(c, http.StatusBadRequest, invalid.Msg)
+			return
+		}
+		serverError(c, err, "verify mcp key")
+		return
+	}
+	if valid != nil {
+		c.JSON(http.StatusOK, valid)
+		return
+	}
+	c.JSON(http.StatusOK, dto.McpKeyVerifyInvalid{Valid: false, Reason: reason})
+}
+
+// mcpKeyError maps key-service errors onto the HTTP contract.
+func mcpKeyError(c *gin.Context, err error, what string) {
+	var invalid *service.ValidationError
+	switch {
+	case errors.As(err, &invalid):
+		detail(c, http.StatusBadRequest, invalid.Msg)
+	case errors.Is(err, service.ErrMcpKeyNotFound):
+		detail(c, http.StatusNotFound, "MCP API key not found")
+	case errors.Is(err, service.ErrMcpKeyRevokedImmutable):
+		detail(c, http.StatusConflict, "revoked MCP API key cannot be modified")
+	case errors.Is(err, service.ErrMcpKeyAlreadyRevoked):
+		detail(c, http.StatusConflict, "MCP API key is already revoked")
+	case errors.Is(err, service.ErrMcpKeyNotActive):
+		detail(c, http.StatusConflict, "only active MCP API keys can be rotated")
+	case errors.Is(err, service.ErrMcpKeyConcurrentChange):
+		detail(c, http.StatusConflict, "MCP API key changed concurrently, retry")
+	default:
+		serverError(c, err, what)
+	}
+}
+
+// bindOptionalJSON decodes an optional JSON body. An absent or empty body is
+// accepted (the request defaults apply); malformed JSON answers 400 and returns
+// false so the handler stops.
+func bindOptionalJSON(c *gin.Context, dst any) bool {
+	if c.Request.Body == nil || c.Request.ContentLength == 0 {
+		return true
+	}
+	if err := c.ShouldBindJSON(dst); err != nil && !errors.Is(err, io.EOF) {
+		detail(c, http.StatusBadRequest, "invalid request body")
+		return false
+	}
+	return true
+}

@@ -64,46 +64,76 @@ func Wrap(toolName string, safeArgs func(mcp.CallToolRequest) []slog.Attr, cfg *
 			ctx = logger.IntoContext(ctx, uuid.NewString())
 		}
 
-		// Least privilege for external hosts: after the 3→1 merge a single
-		// bearer token fronts all 12 tools, so an allowlist can pin it to the
-		// subset it needs (empty allowlist = unrestricted, legacy behaviour).
-		// Service-mode callers (app-ts) are never restricted.
-		if identity.ModeFromContext(ctx) == identity.ModeBearer && !cfg.BearerToolAllowed(toolName) {
+		// Least privilege: admin-issued MCP keys carry an explicit tool allowlist
+		// (dynamic allowlist wins), and legacy bearer tokens can still be pinned
+		// to a subset via CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS. Legacy
+		// service-mode callers keep the full 12-tool surface.
+		if _, restricted := identity.ToolAllowlist(ctx); restricted {
+			if !identity.ToolAllowed(ctx, toolName) {
+				slog.WarnContext(ctx, "[CONTENTMCP] credential denied tool",
+					append([]any{"module", "tool", "tool", toolName,
+						"auth_mode", authMode(ctx), "uid", formatUID(actingUID(ctx, cfg))},
+						authLogArgs(ctx)...)...)
+				recordToolCall(cfg, toolName, time.Since(start), "denied")
+				return Error(fmt.Sprintf("当前凭据无权调用工具 %s", toolName)), nil
+			}
+		} else if identity.ModeFromContext(ctx) == identity.ModeBearer && !cfg.BearerToolAllowed(toolName) {
 			slog.WarnContext(ctx, "[CONTENTMCP] bearer token denied tool",
 				"module", "tool", "tool", toolName,
 				"auth_mode", "bearer", "uid", formatUID(actingUID(ctx, cfg)))
+			recordToolCall(cfg, toolName, time.Since(start), "denied")
 			return Error(fmt.Sprintf("当前 Bearer token 无权调用工具 %s", toolName)), nil
 		}
 
 		defer func() {
 			if rec := recover(); rec != nil {
-				slog.ErrorContext(ctx, "[CONTENTMCP] tool panicked",
-					"module", "tool", "tool", toolName, "panic", rec,
-					"stack", string(debug.Stack()))
+				elapsed := time.Since(start)
+				panicArgs := append([]any{
+					"module", "tool", "tool", toolName,
+					"auth_mode", authMode(ctx), "uid", formatUID(actingUID(ctx, cfg)),
+				}, authLogArgs(ctx)...)
+				panicArgs = append(panicArgs, "panic", rec, "stack", string(debug.Stack()))
+				slog.ErrorContext(ctx, "[CONTENTMCP] tool panicked", panicArgs...)
+				recordToolCall(cfg, toolName, elapsed, "failed")
 				res, err = nil, fmt.Errorf("internal panic in tool %s", toolName)
 			}
 		}()
 
 		res, err = h(ctx, req)
+		elapsed := time.Since(start)
 		attrs := append(safeArgs(req),
 			slog.String("module", "tool"),
 			slog.String("tool", toolName),
 			slog.String("auth_mode", authMode(ctx)),
 			slog.String("uid", formatUID(actingUID(ctx, cfg))),
-			slog.Duration("elapsed", time.Since(start)))
+			slog.Duration("elapsed", elapsed))
+		attrs = append(attrs, authAttrs(ctx)...)
 
 		switch {
 		case err != nil:
 			attrs = append(attrs, slog.String("err", err.Error()))
 			slog.LogAttrs(ctx, slog.LevelError, "[CONTENTMCP] tool handler failed", attrs...)
+			recordToolCall(cfg, toolName, elapsed, "failed")
 		case res != nil && res.IsError:
 			attrs = append(attrs, slog.String("err", TruncateRunes(FirstText(res), 300)))
 			slog.LogAttrs(ctx, slog.LevelWarn, "[CONTENTMCP] tool call failed", attrs...)
+			recordToolCall(cfg, toolName, elapsed, "tool_error")
 		default:
 			slog.LogAttrs(ctx, slog.LevelInfo, "[CONTENTMCP] tool call", attrs...)
+			recordToolCall(cfg, toolName, elapsed, "ok")
 		}
 		return res, err
 	}
+}
+
+// recordToolCall feeds the per-tool counters exposed on /metrics. Outcomes:
+// ok | tool_error (isError result) | failed (handler error/panic) | denied
+// (bearer allowlist). Metrics are aggregate only: no uid, args or content.
+func recordToolCall(cfg *config.Config, toolName string, elapsed time.Duration, outcome string) {
+	if cfg == nil || cfg.Metrics == nil {
+		return
+	}
+	cfg.Metrics.RecordToolCall(toolName, elapsed, outcome)
 }
 
 // actingUID resolves the uid for audit logs: service mode carries it in ctx,
@@ -113,6 +143,39 @@ func actingUID(ctx context.Context, cfg *config.Config) int64 {
 		return uid
 	}
 	return cfg.Upstream.UID
+}
+
+// authAttrs returns caller/key_id metadata for logs when the request was
+// authenticated by a dynamic admin-issued key. Key ids are public identifiers;
+// raw keys and digests never enter logs.
+func authAttrs(ctx context.Context) []slog.Attr {
+	auth, ok := identity.AuthFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	attrs := make([]slog.Attr, 0, 2)
+	if auth.CallerName != "" {
+		attrs = append(attrs, slog.String("caller", auth.CallerName))
+	}
+	if auth.KeyID != "" {
+		attrs = append(attrs, slog.String("key_id", auth.KeyID))
+	}
+	return attrs
+}
+
+func authLogArgs(ctx context.Context) []any {
+	auth, ok := identity.AuthFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	args := make([]any, 0, 4)
+	if auth.CallerName != "" {
+		args = append(args, "caller", auth.CallerName)
+	}
+	if auth.KeyID != "" {
+		args = append(args, "key_id", auth.KeyID)
+	}
+	return args
 }
 
 func formatUID(uid int64) string {

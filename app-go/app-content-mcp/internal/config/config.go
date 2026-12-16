@@ -20,7 +20,21 @@
 //	CONTENTMCP__SERVER__HTTP_ADDR    listen addr for http transport (default :8019)
 //	CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS  optional comma list restricting
 //	                                which tools an external bearer token may call
-//	                                (empty = all 12; service mode is never restricted)
+//	                                (empty = all 12; legacy static credentials only;
+//	                                admin-issued keys carry their own allowlist)
+//	CONTENTMCP__SERVER__READ_HEADER_TIMEOUT_SECONDS  header read bound (default 10)
+//	CONTENTMCP__SERVER__READ_TIMEOUT_SECONDS         full request/body read bound (default 30)
+//	CONTENTMCP__SERVER__IDLE_TIMEOUT_SECONDS         keep-alive idle bound (default 120)
+//	CONTENTMCP__SERVER__MAX_INFLIGHT                 global short-request cap (default 8)
+//	CONTENTMCP__SERVER__MAX_INFLIGHT_PER_UID         per-uid short-request cap (default 4)
+//	CONTENTMCP__SERVER__MAX_STREAM_INFLIGHT          global GET /mcp SSE cap (default 4)
+//	CONTENTMCP__SERVER__MAX_STREAM_INFLIGHT_PER_UID  per-uid GET /mcp SSE cap (default 2)
+//	CONTENTMCP__SERVER__MAX_TOOLS_PER_PAGE           tools/list page cap (default 50)
+//	CONTENTMCP__KEYSERVICE__URL                      app-admin internal verify URL (default https://app-admin-api:8016)
+//	CONTENTMCP__KEYSERVICE__API_KEY                  X-Internal-Key shared with app-admin; empty disables dynamic keys
+//	CONTENTMCP__KEYSERVICE__CACHE_TTL_SECONDS        positive key cache TTL (default 15; bounds revocation delay)
+//	CONTENTMCP__KEYSERVICE__NEGATIVE_CACHE_TTL_SECONDS  invalid-key cache TTL (default 5)
+//	CONTENTMCP__KEYSERVICE__TIMEOUT_MS               verify request timeout (default 2000)
 package config
 
 import (
@@ -31,8 +45,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"app-content-mcp/internal/logger"
+	"app-content-mcp/internal/metrics"
 
 	"github.com/joho/godotenv"
 )
@@ -42,10 +58,35 @@ const (
 	TransportHTTP  = "http"
 )
 
+// Defaults applied by Load and ServerConfig.Effective. Kept as named
+// constants so the HTTP wiring, tests and documentation share one source.
+const (
+	DefaultReadHeaderTimeout       = 10 * time.Second
+	DefaultReadTimeout             = 30 * time.Second
+	DefaultIdleTimeout             = 120 * time.Second
+	DefaultRateLimitRPS            = 10
+	DefaultRateLimitBurst          = 20
+	DefaultRateLimitPerUIDRPS      = 10
+	DefaultRateLimitPerUIDBurst    = 20
+	DefaultMaxBodyBytes            = int64(10 << 20)
+	DefaultMaxInflight             = 8
+	DefaultMaxInflightPerUID       = 4
+	DefaultMaxStreamInflight       = 4
+	DefaultMaxStreamInflightPerUID = 2
+	DefaultMaxToolsPerPage         = 50
+)
+
 type Config struct {
 	Upstream UpstreamConfig
 	Server   ServerConfig
 	Log      LogConfig
+	// KeyService configures dynamic MCP API key verification (app-admin).
+	// Disabled when URL or APIKey is empty; legacy static keys keep working.
+	KeyService KeyServiceConfig
+	// Metrics is the process-local registry exposed on /metrics and fed by
+	// the serve and kit wrappers. main creates it and installs it before
+	// bootstrap.NewServer; it is never read from env. nil disables recording.
+	Metrics *metrics.Registry
 }
 
 type UpstreamConfig struct {
@@ -91,15 +132,41 @@ type ServerConfig struct {
 	// keeps one tenant from starving the others. 0 = disabled.
 	RateLimitPerUIDRPS   float64
 	RateLimitPerUIDBurst int
+	// ReadHeaderTimeout bounds reading request headers; ReadTimeout bounds
+	// reading the whole request including the body; IdleTimeout bounds
+	// keep-alive idle connections. WriteTimeout is intentionally left unset
+	// on the http.Server: GET /mcp is a long-lived SSE stream, so a
+	// server-wide write deadline would abort it. The body read deadline is
+	// enforced explicitly by serve.BodyReadDeadline as well.
+	ReadHeaderTimeout time.Duration
+	ReadTimeout       time.Duration
+	IdleTimeout       time.Duration
 	// MaxBodyBytes caps the /mcp request body (default 10MB: board documents
 	// reach 8MB, note content 256KB, plus envelope headroom).
 	MaxBodyBytes int64
-	// MaxInflight caps concurrent /mcp requests (default 8; excess → 503).
+	// MaxInflight caps concurrent short (non-stream) /mcp requests globally
+	// (default 8; excess → 503). GET /mcp streams are capped separately by
+	// MaxStreamInflight so long-lived listeners cannot starve tool calls.
 	MaxInflight int
+	// MaxInflightPerUID caps concurrent short /mcp requests for one acting
+	// uid (default 4; clamped to MaxInflight). It applies AFTER auth so one
+	// tenant's slow calls cannot occupy the whole global tool budget.
+	MaxInflightPerUID int
+	// MaxStreamInflight caps concurrent long-lived stream requests (GET /mcp
+	// SSE listeners) globally (default 4; excess → 503).
+	MaxStreamInflight int
+	// MaxStreamInflightPerUID caps concurrent GET /mcp streams for one acting
+	// uid (default 2; clamped to MaxStreamInflight).
+	MaxStreamInflightPerUID int
+	// MaxToolsPerPage bounds discovery entries per page. mcp-go paginates
+	// tools/list with nextCursor when more entries exist; the 12 registered
+	// tools fit on one page with the default 50, preserving existing clients.
+	MaxToolsPerPage int
 	// BearerAllowedTools optionally restricts the tool surface for external
 	// bearer hosts (least privilege after the 3→1 MCP merge: one token now
-	// fronts all 12 tools). Empty = no restriction. Service-mode callers
-	// (app-ts) are never restricted.
+	// fronts all 12 tools). Empty = no restriction. This legacy knob applies
+	// to the static bearer token; admin-issued keys use their own allowlist and
+	// legacy static service-mode callers keep the full surface.
 	BearerAllowedTools []string
 	// TLS configures transport encryption for the http transport. Disabled by
 	// default (loopback http is the accepted local posture); enable it for
@@ -114,6 +181,60 @@ type TLSConfig struct {
 	CertDir  string
 	CertFile string
 	KeyFile  string
+}
+
+// Effective returns a copy of the server settings with zero/invalid values
+// replaced by the defaults Load applies. The only deliberate exception is the
+// per-uid rate limit pair, where 0 is a documented "disabled" value preserved
+// by Effective. Per-uid in-flight caps are always positive (fail-safe) and are
+// clamped to their global caps.
+func (s ServerConfig) Effective() ServerConfig {
+	if s.RateLimitRPS <= 0 {
+		s.RateLimitRPS = DefaultRateLimitRPS
+	}
+	if s.RateLimitBurst < 1 {
+		s.RateLimitBurst = DefaultRateLimitBurst
+	}
+	if s.RateLimitPerUIDRPS < 0 {
+		s.RateLimitPerUIDRPS = 0
+	}
+	if s.RateLimitPerUIDBurst < 0 {
+		s.RateLimitPerUIDBurst = 0
+	}
+	if s.ReadHeaderTimeout <= 0 {
+		s.ReadHeaderTimeout = DefaultReadHeaderTimeout
+	}
+	if s.ReadTimeout <= 0 {
+		s.ReadTimeout = DefaultReadTimeout
+	}
+	if s.IdleTimeout <= 0 {
+		s.IdleTimeout = DefaultIdleTimeout
+	}
+	if s.MaxBodyBytes <= 0 {
+		s.MaxBodyBytes = DefaultMaxBodyBytes
+	}
+	if s.MaxInflight < 1 {
+		s.MaxInflight = DefaultMaxInflight
+	}
+	if s.MaxInflightPerUID <= 0 {
+		s.MaxInflightPerUID = DefaultMaxInflightPerUID
+	}
+	if s.MaxInflightPerUID > s.MaxInflight {
+		s.MaxInflightPerUID = s.MaxInflight
+	}
+	if s.MaxStreamInflight < 1 {
+		s.MaxStreamInflight = DefaultMaxStreamInflight
+	}
+	if s.MaxStreamInflightPerUID <= 0 {
+		s.MaxStreamInflightPerUID = DefaultMaxStreamInflightPerUID
+	}
+	if s.MaxStreamInflightPerUID > s.MaxStreamInflight {
+		s.MaxStreamInflightPerUID = s.MaxStreamInflight
+	}
+	if s.MaxToolsPerPage < 1 {
+		s.MaxToolsPerPage = DefaultMaxToolsPerPage
+	}
+	return s
 }
 
 // TLSEnabled reports whether the http transport should serve TLS.
@@ -169,19 +290,33 @@ func Load() (*Config, error) {
 			BaseURL: envOr("CONTENTMCP__UPSTREAM__BASE_URL", "http://127.0.0.1:9080"),
 			APIKey:  strings.TrimSpace(os.Getenv("CONTENTMCP__UPSTREAM__API_KEY")),
 		},
+		KeyService: KeyServiceConfig{
+			URL:              envOr("CONTENTMCP__KEYSERVICE__URL", DefaultKeyServiceURL),
+			APIKey:           strings.TrimSpace(os.Getenv("CONTENTMCP__KEYSERVICE__API_KEY")),
+			CacheTTL:         envSecondsOr("CONTENTMCP__KEYSERVICE__CACHE_TTL_SECONDS", DefaultKeyServiceCacheTTL),
+			NegativeCacheTTL: envSecondsOr("CONTENTMCP__KEYSERVICE__NEGATIVE_CACHE_TTL_SECONDS", DefaultKeyServiceNegativeTTL),
+			Timeout:          envMillisOr("CONTENTMCP__KEYSERVICE__TIMEOUT_MS", DefaultKeyServiceTimeout),
+		},
 		Server: ServerConfig{
-			Transport:            strings.ToLower(envOr("CONTENTMCP__SERVER__TRANSPORT", TransportStdio)),
-			HTTPAddr:             envOr("CONTENTMCP__SERVER__HTTP_ADDR", ":8019"),
-			AuthToken:            strings.TrimSpace(os.Getenv("CONTENTMCP__SERVER__AUTH_TOKEN")),
-			ServiceAPIKey:        strings.TrimSpace(os.Getenv("CONTENTMCP__SERVER__SERVICE_API_KEY")),
-			AllowedOrigins:       envListOr("CONTENTMCP__SERVER__ALLOWED_ORIGINS"),
-			RateLimitRPS:         envFloatOr("CONTENTMCP__SERVER__RATE_LIMIT_RPS", 10),
-			RateLimitBurst:       envIntOr("CONTENTMCP__SERVER__RATE_LIMIT_BURST", 20),
-			RateLimitPerUIDRPS:   envFloatZeroOr("CONTENTMCP__SERVER__RATE_LIMIT_PER_UID_RPS", 10),
-			RateLimitPerUIDBurst: envIntZeroOr("CONTENTMCP__SERVER__RATE_LIMIT_PER_UID_BURST", 20),
-			MaxBodyBytes:         int64(envIntOr("CONTENTMCP__SERVER__MAX_BODY_BYTES", 10<<20)),
-			MaxInflight:          envIntOr("CONTENTMCP__SERVER__MAX_INFLIGHT", 8),
-			BearerAllowedTools:   envListOr("CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS"),
+			Transport:               strings.ToLower(envOr("CONTENTMCP__SERVER__TRANSPORT", TransportStdio)),
+			HTTPAddr:                envOr("CONTENTMCP__SERVER__HTTP_ADDR", ":8019"),
+			AuthToken:               strings.TrimSpace(os.Getenv("CONTENTMCP__SERVER__AUTH_TOKEN")),
+			ServiceAPIKey:           strings.TrimSpace(os.Getenv("CONTENTMCP__SERVER__SERVICE_API_KEY")),
+			AllowedOrigins:          envListOr("CONTENTMCP__SERVER__ALLOWED_ORIGINS"),
+			RateLimitRPS:            envFloatOr("CONTENTMCP__SERVER__RATE_LIMIT_RPS", DefaultRateLimitRPS),
+			RateLimitBurst:          envIntOr("CONTENTMCP__SERVER__RATE_LIMIT_BURST", DefaultRateLimitBurst),
+			RateLimitPerUIDRPS:      envFloatZeroOr("CONTENTMCP__SERVER__RATE_LIMIT_PER_UID_RPS", DefaultRateLimitPerUIDRPS),
+			RateLimitPerUIDBurst:    envIntZeroOr("CONTENTMCP__SERVER__RATE_LIMIT_PER_UID_BURST", DefaultRateLimitPerUIDBurst),
+			MaxBodyBytes:            int64(envIntOr("CONTENTMCP__SERVER__MAX_BODY_BYTES", int(DefaultMaxBodyBytes))),
+			MaxInflight:             envIntOr("CONTENTMCP__SERVER__MAX_INFLIGHT", DefaultMaxInflight),
+			ReadHeaderTimeout:       envSecondsOr("CONTENTMCP__SERVER__READ_HEADER_TIMEOUT_SECONDS", DefaultReadHeaderTimeout),
+			ReadTimeout:             envSecondsOr("CONTENTMCP__SERVER__READ_TIMEOUT_SECONDS", DefaultReadTimeout),
+			IdleTimeout:             envSecondsOr("CONTENTMCP__SERVER__IDLE_TIMEOUT_SECONDS", DefaultIdleTimeout),
+			MaxInflightPerUID:       envIntOr("CONTENTMCP__SERVER__MAX_INFLIGHT_PER_UID", DefaultMaxInflightPerUID),
+			MaxStreamInflight:       envIntOr("CONTENTMCP__SERVER__MAX_STREAM_INFLIGHT", DefaultMaxStreamInflight),
+			MaxStreamInflightPerUID: envIntOr("CONTENTMCP__SERVER__MAX_STREAM_INFLIGHT_PER_UID", DefaultMaxStreamInflightPerUID),
+			MaxToolsPerPage:         envIntOr("CONTENTMCP__SERVER__MAX_TOOLS_PER_PAGE", DefaultMaxToolsPerPage),
+			BearerAllowedTools:      envListOr("CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS"),
 			TLS: TLSConfig{
 				Enabled:  envOr("CONTENTMCP__SERVER__TLS__ENABLED", "") == "true",
 				CertDir:  envOr("CONTENTMCP__SERVER__TLS__CERT_DIR", "/app/certs"),
@@ -225,27 +360,10 @@ func Load() (*Config, error) {
 	// up without at least one credential — a bearer token for fixed-uid MCP
 	// hosts or the service key for the app-ts backend. stdio needs neither
 	// (process-level trust).
-	if cfg.Server.Transport == TransportHTTP && !cfg.AuthTokenSet() && !cfg.ServiceKeySet() {
-		return nil, errors.New("http transport requires CONTENTMCP__SERVER__AUTH_TOKEN (bearer hosts) or CONTENTMCP__SERVER__SERVICE_API_KEY (app-ts service mode); stdio needs neither")
+	if cfg.Server.Transport == TransportHTTP && !cfg.AuthTokenSet() && !cfg.ServiceKeySet() && !cfg.KeyService.Enabled() {
+		return nil, errors.New("http transport requires CONTENTMCP__SERVER__AUTH_TOKEN (bearer hosts), CONTENTMCP__SERVER__SERVICE_API_KEY (app-ts service mode), or CONTENTMCP__KEYSERVICE__API_KEY with CONTENTMCP__KEYSERVICE__URL (admin-issued MCP keys); stdio needs neither")
 	}
-	if cfg.Server.RateLimitRPS <= 0 {
-		cfg.Server.RateLimitRPS = 10
-	}
-	if cfg.Server.RateLimitBurst < 1 {
-		cfg.Server.RateLimitBurst = 1
-	}
-	if cfg.Server.RateLimitPerUIDRPS < 0 {
-		cfg.Server.RateLimitPerUIDRPS = 0
-	}
-	if cfg.Server.RateLimitPerUIDBurst < 0 {
-		cfg.Server.RateLimitPerUIDBurst = 0
-	}
-	if cfg.Server.MaxBodyBytes <= 0 {
-		cfg.Server.MaxBodyBytes = 10 << 20
-	}
-	if cfg.Server.MaxInflight < 1 {
-		cfg.Server.MaxInflight = 1
-	}
+	cfg.Server = cfg.Server.Effective()
 	return cfg, nil
 }
 
@@ -274,17 +392,36 @@ func (c *Config) ServiceKeySet() bool { return strings.TrimSpace(c.Server.Servic
 // after logging is set up. The configured uid is only needed for bearer
 // clients (fixed identity); service-mode callers bring their own per request.
 func (c *Config) WarnMissing(log *slog.Logger) {
+	if log == nil {
+		log = slog.Default()
+	}
 	if !c.APIKeySet() {
 		log.Warn("upstream apikey not configured; tool calls will fail",
 			"env", "CONTENTMCP__UPSTREAM__API_KEY")
 	}
-	if !c.UIDSet() && !c.ServiceKeySet() {
+	if !c.UIDSet() && !c.ServiceKeySet() && !c.KeyService.Enabled() {
 		log.Warn("acting uid not configured; tool calls will fail",
 			"env", "CONTENTMCP__UPSTREAM__UID (via CONTENT_MCP_UID in .env)")
 	}
-	if !c.AuthTokenSet() && c.ServiceKeySet() {
+	if !c.AuthTokenSet() && c.ServiceKeySet() && !c.KeyService.Enabled() {
 		log.Info("no bearer token configured; external MCP hosts cannot connect, service mode only",
 			"env", "CONTENTMCP__SERVER__AUTH_TOKEN")
+	}
+	if c.KeyService.Enabled() {
+		log.Info("dynamic MCP API key verification enabled",
+			"verify_url", c.KeyService.URL, "cache_ttl", c.KeyService.CacheTTL.String())
+	} else {
+		log.Info("dynamic MCP API key verification disabled; only legacy static service/bearer keys are accepted",
+			"env", "CONTENTMCP__KEYSERVICE__API_KEY")
+	}
+	// The inbound service key and the upstream gateway key are different
+	// trust boundaries: a leaked inbound key should not be usable against the
+	// key-auth internal routes. Legacy single-key deployments still boot (the
+	// compose fallback picks the shared consumer key); warn without logging
+	// either value.
+	if c.ServiceKeySet() && c.APIKeySet() && strings.TrimSpace(c.Server.ServiceAPIKey) == strings.TrimSpace(c.Upstream.APIKey) {
+		log.Warn("inbound service key equals the upstream key; configure a dedicated CONTENTMCP__SERVER__SERVICE_API_KEY separate from CONTENTMCP__UPSTREAM__API_KEY",
+			"env", "CONTENTMCP__SERVER__SERVICE_API_KEY")
 	}
 }
 
@@ -324,6 +461,18 @@ func envIntOr(key string, fallback int) int {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			return n
+		}
+	}
+	return fallback
+}
+
+// envSecondsOr parses a positive whole-second duration; unset, invalid or
+// non-positive values fall back to the documented default (timeouts are never
+// silently disabled).
+func envSecondsOr(key string, fallback time.Duration) time.Duration {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Second
 		}
 	}
 	return fallback

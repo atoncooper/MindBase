@@ -9,11 +9,15 @@ services:
     container_name: mind-base-app-content-mcp
     environment:
       - CONTENTMCP__UPSTREAM__BASE_URL=http://apisix:9080     # server1（overlay）
-      # MCP 专用 consumer key（internal_mcp）；旧 .env 未设置 APISIX_MCP_KEY 时回落到共享 key。
+      # 上游出站 key（internal_mcp consumer）；旧 .env 未设置 APISIX_MCP_KEY 时回落到共享 key。
       - CONTENTMCP__UPSTREAM__API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
       - CONTENTMCP__UPSTREAM__UID=${CONTENT_MCP_UID:-}
       - CONTENTMCP__SERVER__AUTH_TOKEN=${CONTENT_MCP_AUTH_TOKEN:-}
-      - CONTENTMCP__SERVER__SERVICE_API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
+      # 入站服务 key 与出站 APISIX_MCP_KEY 分离；旧 .env 缺 CONTENT_MCP_SERVICE_KEY 时回落兼容。
+      - CONTENTMCP__SERVER__SERVICE_API_KEY=${CONTENT_MCP_SERVICE_KEY:-${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}}
+      # 动态 MCP API Key 校验（app-admin 内部接口）；空 = 仅兼容旧静态 key
+      - CONTENTMCP__KEYSERVICE__API_KEY=${MCP_KEY_VERIFY_KEY:-}
+      - CONTENTMCP__KEYSERVICE__URL=${CONTENTMCP__KEYSERVICE__URL:-http://app-admin-api:8016}
       - CONTENTMCP__SERVER__TLS__ENABLED=${CONTENT_MCP_TLS_ENABLED:-false}
       # 外部 Bearer 宿主的工具白名单（逗号分隔；空=全部 12 个工具；服务模式不受限）
       - CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS=${CONTENT_MCP_BEARER_ALLOWED_TOOLS:-}

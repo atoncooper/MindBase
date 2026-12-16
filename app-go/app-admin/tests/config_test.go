@@ -57,6 +57,39 @@ func TestApplyEnvOverrides(t *testing.T) {
 	}
 }
 
+// MCP verify key: APPADMIN__MCP__VERIFY_KEY maps onto mcp.verify_key and an
+// empty value must NOT fail Validate (the verify endpoint answers 503 instead).
+func TestApplyMCPVerifyKeyEnvOverride(t *testing.T) {
+	t.Setenv("APPADMIN__RDBMS__URL", "mysql+aiomysql://u:p@mysql:3306/mind_base")
+	t.Setenv("APPADMIN__SEED__USERNAME", "admin")
+	t.Setenv("APPADMIN__SEED__PASSWORD", "Strong-Seed-Pass-123")
+	t.Setenv("APPADMIN__MCP__VERIFY_KEY", "mcp-verify-secret")
+
+	cfg, err := config.Load(nil, "")
+	if err != nil {
+		t.Fatalf("config.Load with mcp env override: %v", err)
+	}
+	if cfg.MCP.VerifyKey != "mcp-verify-secret" {
+		t.Fatalf("mcp.verify_key override lost: %q", cfg.MCP.VerifyKey)
+	}
+	if err := config.Validate(cfg); err != nil {
+		t.Fatalf("valid config with mcp verify key rejected: %v", err)
+	}
+
+	// Empty verify key leaves verification disabled but must not block startup.
+	t.Setenv("APPADMIN__MCP__VERIFY_KEY", "")
+	cfg, err = config.Load(nil, "")
+	if err != nil {
+		t.Fatalf("config.Load without mcp verify key: %v", err)
+	}
+	if cfg.MCP.VerifyKey != "" {
+		t.Fatalf("empty mcp.verify_key override leaked: %q", cfg.MCP.VerifyKey)
+	}
+	if err := config.Validate(cfg); err != nil {
+		t.Fatalf("empty mcp verify key must not fail Validate: %v", err)
+	}
+}
+
 func TestValidate(t *testing.T) {
 	if err := config.Validate(&config.Config{RDBMS: config.RDBMSConfig{URL: "x"}, Seed: config.SeedConfig{Username: "a", Password: "b"}}); err != nil {
 		t.Fatalf("valid config rejected: %v", err)

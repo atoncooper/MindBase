@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -106,54 +105,12 @@ func pkceChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func isPrivateIP(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
-}
-
 // assertOAuthURL validates every discovered endpoint before we send the client
-// secret, authorization code or refresh token to it (SSRF guard).
+// secret, authorization code or refresh token to it (static SSRF guard). DNS
+// resolution and IP pinning happen in oauthDo/resolveOAuthPinnedIP so a
+// rebinding answer cannot redirect the connection after validation.
 func (s *MCPService) assertOAuthURL(raw string) (*url.URL, error) {
-	raw = strings.TrimSpace(raw)
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return nil, mcpInvalid("OAuth 端点地址不合法")
-	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && s.oauthCfg.AllowPrivateHosts) {
-		return nil, mcpInvalid("OAuth 端点必须是 https")
-	}
-	if s.oauthCfg.AllowPrivateHosts {
-		return u, nil
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || host == "host.docker.internal" ||
-		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return nil, mcpInvalid("OAuth 端点不能指向私网地址")
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if isPrivateIP(ip) {
-			return nil, mcpInvalid("OAuth 端点不能指向私网地址")
-		}
-		return u, nil
-	}
-	ips, err := net.LookupIP(host)
-	if err != nil || len(ips) == 0 {
-		return nil, mcpInvalid("OAuth 端点域名无法解析")
-	}
-	for _, ip := range ips {
-		if isPrivateIP(ip) {
-			return nil, mcpInvalid("OAuth 端点解析到私网地址，已拒绝")
-		}
-	}
-	return u, nil
-}
-
-func (s *MCPService) oauthClient() *http.Client {
-	timeout := time.Duration(s.oauthCfg.TimeoutMs) * time.Millisecond
-	if timeout <= 0 {
-		timeout = oauthDefaultTTL
-	}
-	return &http.Client{Timeout: timeout}
+	return ValidateOAuthURL(raw, s.oauthCfg.AllowPrivateHosts)
 }
 
 func (s *MCPService) oauthGetJSON(ctx context.Context, raw string, out any) error {
@@ -166,7 +123,7 @@ func (s *MCPService) oauthGetJSON(ctx context.Context, raw string, out any) erro
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := s.oauthClient().Do(req)
+	resp, err := s.oauthDo(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -194,7 +151,7 @@ func (s *MCPService) probeResourceMetadata(ctx context.Context, raw string) (str
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := s.oauthClient().Do(req)
+	resp, err := s.oauthDo(ctx, req)
 	if err != nil {
 		return "", err
 	}
@@ -311,7 +268,7 @@ func (s *MCPService) registerOAuthClient(ctx context.Context, as *authorizationS
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := s.oauthClient().Do(req)
+	resp, err := s.oauthDo(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +314,7 @@ func (s *MCPService) postOAuthToken(ctx context.Context, endpoint string, form u
 	if method == "client_secret_basic" && secret != "" {
 		req.SetBasicAuth(clientID, secret)
 	}
-	resp, err := s.oauthClient().Do(req)
+	resp, err := s.oauthDo(ctx, req)
 	if err != nil {
 		return nil, err
 	}

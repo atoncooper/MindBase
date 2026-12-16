@@ -257,7 +257,10 @@ func normalizeOrigin(value string) (string, bool) {
 // request-body token instead of the session cookie — the CSRF Origin
 // requirement is unnecessary there.
 func isTokenCredentialPath(path string) bool {
-	return path == "/api/activate"
+	// /api/activate carries a one-time activation token in the body; the
+	// internal MCP key verification endpoint is server-to-server and
+	// authenticates with X-Internal-Key, never with a browser cookie.
+	return path == "/api/activate" || path == "/internal/mcp-keys/verify"
 }
 
 func isUnsafeMethod(method string) bool {

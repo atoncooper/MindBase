@@ -1,8 +1,8 @@
 // app-admin entrypoint: load config, init the shared mind_base MySQL, run the
 // owned-table Migrate (admin_user / admin_session / admin_audit / admin_invite
-// ONLY — the guard test in internal/infra/mysql pins this), seed the default
-// console admin account, optionally open the SECOND app_pay connection
-// (payment console),
+// / mcp_api_keys ONLY — the guard test in internal/infra/mysql pins this), seed
+// the default console admin account, optionally open the SECOND app_pay
+// connection (payment console),
 // serve /health + /api/* on 8016, graceful shutdown.
 //
 // Unified admin console: share moderation + payment operations
@@ -113,9 +113,9 @@ func main() {
 
 	// MySQL (GORM): the shared mind_base database. cloud_shares / users / rbac_*
 	// rows are read or the four moderation columns are UPDATEd — mysql.Migrate
-	// must only ever create the FOUR admin_* own tables (admin_user /
-	// admin_session / admin_audit / admin_invite), then additive-AutoMigrate
-	// them.
+	// must only ever create the FIVE admin-owned tables (admin_user /
+	// admin_session / admin_audit / admin_invite / mcp_api_keys), then
+	// additive-AutoMigrate them.
 	if err := mysql.Init(cfg.RDBMS.URL, cfg.RDBMS.MaxOpenConns, cfg.RDBMS.MaxIdleConns, cfg.RDBMS.ConnMaxLifetime, cfg.App.Debug); err != nil {
 		slog.Error("init mysql failed", "err", err)
 		os.Exit(1)
@@ -213,6 +213,14 @@ func main() {
 	// Console account management (admin_user) is independent of the payment
 	// database and therefore always wired.
 	consoleUsers := service.NewConsoleUserService()
+	// MCP API key management (mcp_api_keys) rides on the shared mind_base
+	// database and is therefore always wired. The internal verify endpoint
+	// fails closed (503) until APPADMIN__MCP__VERIFY_KEY is set.
+	mcpKeys := service.NewMcpKeyService()
+	if strings.TrimSpace(cfg.MCP.VerifyKey) == "" {
+		slog.Warn("[MCP] verify key empty — /internal/mcp-keys/verify answers 503 " +
+			"(set APPADMIN__MCP__VERIFY_KEY to enable dynamic MCP key verification)")
+	}
 
 	handler := router.New(cfg, router.Deps{
 		Auth:        auth,
@@ -226,6 +234,7 @@ func main() {
 		Console:     consoleUsers,
 		Ops:         payOps,
 		PayAudit:    payAudit,
+		McpKeys:     mcpKeys,
 	})
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	srv := &http.Server{Addr: addr, Handler: handler}

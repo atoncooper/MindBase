@@ -1,7 +1,7 @@
 // Guard test (migrated from the former inline internal/db package, now
 // internal/infra/mysql): Migrate must
-// ONLY create the four admin-owned tables (admin_user / admin_session /
-// admin_audit / admin_invite). The shared mind_base
+// ONLY create the five admin-owned tables (admin_user / admin_session /
+// admin_audit / admin_invite / mcp_api_keys). The shared mind_base
 // tables (cloud_*, users, rbac_*) belong to app-cloud / app-user — if this test
 // ever fails, a shared-table DDL leaked into the admin plane and a live schema
 // is at risk of drift (red line).
@@ -19,14 +19,15 @@ import (
 
 func TestSchemaDDLOnlyContainsOwnTables(t *testing.T) {
 	ddl := mysql.SchemaDDL()
-	if len(ddl) != 4 {
-		t.Fatalf("Migrate must create exactly the 4 admin tables, got %d statements", len(ddl))
+	if len(ddl) != 5 {
+		t.Fatalf("Migrate must create exactly the 5 admin-owned tables, got %d statements", len(ddl))
 	}
 	allowed := map[string]bool{
 		"admin_user":    false,
 		"admin_session": false,
 		"admin_audit":   false,
 		"admin_invite":  false,
+		"mcp_api_keys":  false,
 	}
 	for _, s := range ddl {
 		low := strings.ToLower(s)
@@ -90,6 +91,31 @@ func TestSchemaDDLOnlyContainsOwnTables(t *testing.T) {
 	for _, column := range []string{"token_hash", "char(64)", "expires_at", "used_at", "admin_user_id"} {
 		if !strings.Contains(inviteDDL, column) {
 			t.Fatalf("admin_invite DDL must declare %s: %s", column, inviteDDL)
+		}
+	}
+	// mcp_api_keys must declare every field of the key contract, including the
+	// digest-only storage (char(64) key_hash) and the lifecycle columns.
+	mcpDDL := ""
+	for _, s := range ddl {
+		if strings.Contains(strings.ToLower(s), "exists mcp_api_keys") {
+			mcpDDL = strings.ToLower(s)
+		}
+	}
+	for _, column := range []string{
+		"key_id", "varchar(32)", "name", "caller_type", "caller_name", "key_prefix",
+		"key_hash", "char(64)", "allowed_tools", "bound_uid", "status", "expires_at",
+		"rotated_from", "last_used_at", "created_by", "created_at", "updated_at",
+		"revoked_at", "revoke_reason",
+	} {
+		if !strings.Contains(mcpDDL, column) {
+			t.Fatalf("mcp_api_keys DDL must declare %s: %s", column, mcpDDL)
+		}
+	}
+	// The raw key must never be stored: there is no raw-key column and the
+	// digest column is the only credential material persisted.
+	for _, forbidden := range []string{"raw_key", "secret", "plain", "key_value"} {
+		if strings.Contains(mcpDDL, forbidden) {
+			t.Fatalf("mcp_api_keys DDL must not store raw key material (%s): %s", forbidden, mcpDDL)
 		}
 	}
 	for _, forbidden := range []string{

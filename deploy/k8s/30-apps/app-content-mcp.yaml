@@ -58,9 +58,10 @@ spec:
           env:
             # 密钥键直接 valueFrom 到目标环境变量：optional secretKeyRef 缺失时变量会被整体
             # 省略，下游 $(VAR) 将保留为字面量（历史问题：BOARDMCP__UPSTREAM__UID="$(BOARD_MCP_UID)"）。
-            # 分域 key：本服务不使用共享 APISIX_CONSUMER_KEY；上游 /internal/{board,note,quiz}/*
-            # 与服务模式 X-Api-Key 均使用 internal_mcp consumer 的 APISIX_MCP_KEY。该键为必需项，
-            # Secret 缺键时 Pod 报 CreateContainerConfigError，避免回落共享 key 导致重复 key 覆盖。
+            # 出站 key：本服务不使用共享 APISIX_CONSUMER_KEY；上游 /internal/{board,note,quiz}/*
+            # 使用 internal_mcp consumer 的 APISIX_MCP_KEY（必需项，Secret 缺键报 CreateContainerConfigError）。
+            # 入站服务 key：CONTENTMCP__SERVER__SERVICE_API_KEY 来自独立的 CONTENT_MCP_SERVICE_KEY，
+            # 与出站 APISIX_MCP_KEY 分离，入站凭据泄露不会直接获得 APISIX 内部路由权限。
             - name: CONTENTMCP__UPSTREAM__BASE_URL
               value: "http://apisix:9080"
             - name: CONTENTMCP__UPSTREAM__API_KEY
@@ -74,7 +75,13 @@ spec:
                 secretKeyRef: { name: mindbase-env, key: CONTENT_MCP_AUTH_TOKEN, optional: true }
             - name: CONTENTMCP__SERVER__SERVICE_API_KEY
               valueFrom:
-                secretKeyRef: { name: mindbase-env, key: APISIX_MCP_KEY }
+                secretKeyRef: { name: mindbase-env, key: CONTENT_MCP_SERVICE_KEY }
+            # 动态 MCP API Key 校验（app-admin 内部 HTTP 接口）；空 = 仅兼容旧静态 key
+            - name: CONTENTMCP__KEYSERVICE__URL
+              value: http://app-admin:8016
+            - name: CONTENTMCP__KEYSERVICE__API_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_KEY_VERIFY_KEY, optional: true }
             # 证书卷来自 app-content-mcp-certs Secret（optional；缺失时 Pod 正常启动，
             # TLS 默认关闭）。使用显式文件路径，避免 distroless 环境下 auto 模式重建开发 CA。
             - name: CONTENTMCP__SERVER__TLS__ENABLED

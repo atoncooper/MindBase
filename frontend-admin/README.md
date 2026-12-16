@@ -20,7 +20,7 @@ docker compose up -d --build app-admin
 
 ## 页面
 
-`/login` 登录与强制改密；`/shares` 分享审核与受控预览；`/users` 用户只读；`/sandbox` 沙箱面板；`/pay/orders`、`/pay/memberships`、`/pay/events`、`/pay/products`、`/pay/grants`、`/pay/refunds` 支付运营；`/accounts` 控制台账户；`/audit` 审计日志。
+`/login` 登录与强制改密；`/shares` 分享审核与受控预览；`/users` 用户只读；`/sandbox` 沙箱面板；`/pay/orders`、`/pay/memberships`、`/pay/events`、`/pay/products`、`/pay/grants`、`/pay/refunds` 支付运营；`/accounts` 控制台账户；`/mcp-keys` MCP API Key 管理（viewer 只读，admin 签发/改策略/启停/轮换/吊销，明文仅展示一次）；`/audit` 审计日志。
 
 简要约束：组件禁止直接 `fetch`（统一走 `src/api/client.ts`）；不提供文件下载/导出；受控预览仅 admin 且每次落审计；登录态使用 HttpOnly cookie。
 

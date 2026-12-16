@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Dropdown, Layout, Menu, Tag } from "antd";
 import type { MenuProps } from "antd";
 import {
+  ApiOutlined,
   AuditOutlined,
   CloudServerOutlined,
   DownOutlined,
@@ -42,6 +43,7 @@ function selectedKeyFor(pathname: string): string {
     "/pay/grants",
     "/pay/refunds",
     "/accounts",
+    "/mcp-keys",
     "/audit",
   ];
   if (keys.includes(pathname)) return pathname;
@@ -113,6 +115,7 @@ export default function AdminLayout() {
       children: payChildren,
     },
     ...(isAdmin ? [{ key: "/accounts", icon: <UserSwitchOutlined />, label: "账户" }] : []),
+    { key: "/mcp-keys", icon: <ApiOutlined />, label: "MCP Key" },
     { key: "/audit", icon: <AuditOutlined />, label: "审计日志" },
   ];
 

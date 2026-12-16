@@ -63,7 +63,7 @@ kubectl -n mind-base logs deploy/apisix --tail=100 | grep -i "WARNING: APISIX_.*
 4. 观察 logs 中渲染/启动成功，并用 APISIX 访问验证。
 
 - 模板占位符（`__APISIX_CONSUMER_KEY__`、`__APISIX_MCP_KEY__`、`__APISIX_SANDBOX_KEY__`、`__PAY_*__` 等）由 `render-config.sh` 用 Secret env 替换；若渲染失败/占位符残留，entrypoint 退出 → Pod CrashLoop，看 logs。
-- 三个 consumer key 必须两两不同：`APISIX_CONSUMER_KEY`（`internal`）、`APISIX_MCP_KEY`（`internal_mcp`）、`APISIX_SANDBOX_KEY`（`internal_sandbox`）。若 `APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY` 留空或与共享 key 相同，`render-config.sh` 会向 stderr 打印重复 key `WARNING`（不退出，兼容旧 `.env`），但 APISIX 后定义 consumer 会覆盖前者，可能导致 MCP/笔记/quiz/board 或会员查询 403；修复见 [05-troubleshooting.md](../05-troubleshooting.md)。改 key 后需重建 `mindbase-env` 并同时滚动重启 `apisix` 与 `app-content-mcp`/`app-ts`/`app-sandbox`。
+- 三个 consumer key 必须两两不同：`APISIX_CONSUMER_KEY`（`internal`）、`APISIX_MCP_KEY`（`internal_mcp`）、`APISIX_SANDBOX_KEY`（`internal_sandbox`）。`CONTENT_MCP_SERVICE_KEY` 仅用于 app-ts → app-content-mcp 入站，不经 APISIX 渲染，但须与 `APISIX_MCP_KEY` 分离。若 `APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY` 留空或与共享 key 相同，`render-config.sh` 会向 stderr 打印重复 key `WARNING`（不退出，兼容旧 `.env`），但 APISIX 后定义 consumer 会覆盖前者，可能导致 MCP/笔记/quiz/board 或会员查询 403；修复见 [05-troubleshooting.md](../05-troubleshooting.md)。改 key 后需重建 `mindbase-env` 并同时滚动重启 `apisix` 与 `app-content-mcp`/`app-ts`/`app-sandbox`。
 - 新增接口必须显式加 APISIX 路由 + OpenResty edge 前缀（无 catch_all）；参考 [docs/reference/api.md](../../reference/api.md) 与 [apisix/README.md](../../../apisix/README.md)。
 - `apisix-tls`/`app-board-certs` 更新后需重启 APISIX 重新渲染/加载证书。
 

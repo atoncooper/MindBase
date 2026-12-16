@@ -234,6 +234,10 @@ export interface AppConfig {
     timeoutMs: number;
     /** per-tool LLM context budget for bridged MCP tool output (truncation ceiling) */
     maxContentChars: number;
+    /** hard cap on bytes read from an MCP response body (enforced while streaming; default 10MB) */
+    maxResponseBytes: number;
+    /** bounded tools/list pagination for boot-time dynamic bridging */
+    discovery: { maxPages: number; maxTools: number; timeoutMs: number };
     /** optional model override for /chat/board/complete; empty = llm.model */
     completionModel: string;
   };
@@ -244,14 +248,38 @@ export interface AppConfig {
     maxContentChars: number;
     /** TTL for the per-uid app-user connection cache (edits appear within it). */
     cacheTtlMs: number;
-    /** Allow localhost/private/LAN MCP endpoints (SSRF risk; default false). */
+    /** Allow localhost/private/LAN MCP endpoints (dev/test escape hatch; default false; does not imply insecure HTTP). */
     allowPrivateHosts: boolean;
+    /** Allow plain http:// MCP endpoints (default false: HTTPS required). */
+    allowInsecureHttp: boolean;
+    /** Follow 3xx redirects; default false (redirect responses are rejected). Each hop is re-validated and re-pinned. */
+    allowRedirects: boolean;
+    /** Max redirect hops when allowRedirects is enabled (hard cap 3). */
+    maxRedirects: number;
+    /** Hard cap on bytes read from an MCP response body (enforced while streaming; default 10MB). */
+    maxResponseBytes: number;
+    /** Bounded tools/list pagination for user-connection discovery. */
+    discovery: { maxPages: number; maxTools: number; timeoutMs: number };
+    /** Prompt-catalog caps and field length caps for third-party tool metadata. */
+    catalog: {
+      maxServers: number;
+      maxToolsPerServer: number;
+      maxNameChars: number;
+      maxDescriptionChars: number;
+      maxUrlChars: number;
+    };
+    /** Optional tool allowlist ("tool", "server/tool", "server/*", "*"); empty = allow all. */
+    allowedTools: string[];
+    /** Tool denylist; deny wins over the allowlist. */
+    blockedTools: string[];
   };
   externalMcp: {
     /** Enable third-party MCP servers declared below. */
     enabled: boolean;
     /** Optional global cap for bridged tool output sent to the model. */
     maxContentChars: number;
+    /** Hard cap on bytes read from an MCP response body (enforced while streaming; default 10MB). */
+    maxResponseBytes: number;
     servers: Array<{
       name: string;
       enabled: boolean;

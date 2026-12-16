@@ -137,7 +137,7 @@ docker compose config -q && echo 'compose 配置正常'
 
 `init-env.sh` 会做三件事：
 
-1. 复制 `.env.example` 为 `.env`，生成随机的网关（含独立的 `APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY`）/数据库/沙箱/管理台密钥和连接串；
+1. 复制 `.env.example` 为 `.env`，生成随机的网关（含独立的 `APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY`/`CONTENT_MCP_SERVICE_KEY`）/数据库/沙箱/管理台密钥和连接串；
 2. 创建 `secrets/api_key_encryption_key` 主密钥（已存在则保留，不会覆盖）；
 3. 在终端打印 **管理台初始密码** 和 **AI 网关消费者 key**，请记下来，下一步和首次登录会用到。
 

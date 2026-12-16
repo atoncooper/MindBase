@@ -19,8 +19,9 @@ server:
     key: /app/certs/server.key
 timezone: Asia/Shanghai
 # Shared mind_base database (same MySQL as app-user/app-cloud); the URL is
-# injected by docker-compose from RDBMS__URL. Connection only + the three
-# admin_* own tables; cloud_*/users/rbac tables are read-only for moderation.
+# injected by docker-compose from RDBMS__URL. Connection only + the
+# admin-owned tables (admin_user/admin_session/admin_audit/admin_invite/
+# mcp_api_keys); cloud_*/users/rbac tables are read-only for moderation.
 rdbms:
   url: ""
   max_open_conns: 10
@@ -90,6 +91,13 @@ cloud_review:
 sandbox_admin:
   base_url: "https://app-sandbox:8443" # env: APPADMIN__SANDBOX_ADMIN__BASE_URL (sandbox TLS front)
   token: ""    # env: APPADMIN__SANDBOX_ADMIN__TOKEN
+# MCP API key verification for app-content-mcp (/internal/mcp-keys/verify).
+# app-content-mcp sends the SAME secret in X-Internal-Key
+# (MCP_KEY_VERIFY_KEY / CONTENTMCP__KEYSERVICE__API_KEY). Empty = the verify
+# endpoint answers 503 (fail closed) while the rest of the console keeps
+# serving; startup still succeeds with a warning.
+mcp:
+  verify_key: "" # env: APPADMIN__MCP__VERIFY_KEY
 # 支付运营（app-pay 联动）
 pay:
   # 补偿开通日额度（对齐 app-pay GrantQuotaService）：app-admin 直写

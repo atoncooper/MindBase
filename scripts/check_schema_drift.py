@@ -52,6 +52,8 @@ SERVICE_OWNED_TABLES = {
     "admin_invite",
     "admin_session",
     "admin_user",
+    # app-admin (MCP API keys; owned by the admin console, digest-only storage)
+    "mcp_api_keys",
     # app-content (board metadata; note/quiz tables are in db/system.sql)
     "board",
     "quiz_questions",

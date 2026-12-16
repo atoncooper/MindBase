@@ -4,8 +4,11 @@
 //	RequestID  — X-Request-Id trace (honors inbound, echoes, into ctx)
 //	AccessLog  — one structured line per request, leveled by status
 //	BodyCap    — request body size cap (413)
+//	BodyReadDeadline — request body read deadline (slow uploads → error)
 //	RateLimit  — token bucket (429 + Retry-After)
 //	Inflight   — concurrent request cap (503 + Retry-After)
+//	Concurrency — separate global/per-uid caps for streams vs tool calls
+//	Metrics    — request counters/gauges for the /metrics endpoint
 //	Auth       — bearer token + Origin validation (401/403)
 //
 // Threat model: the endpoint is loopback-bound but still a local attack
@@ -70,11 +73,23 @@ func RequestID() func(http.Handler) http.Handler {
 	}
 }
 
-// statusRecorder captures status code and body size for the access log.
+// statusRecorder captures status code and body size for the access log and
+// metrics middleware. It deliberately preserves the optional interfaces of the
+// wrapped writer:
+//
+//   - Flush keeps streaming-capable writers usable. mcp-go detects SSE support
+//     with a direct w.(http.Flusher) assertion, so a wrapper without Flush
+//     would silently disable GET /mcp streams and POST SSE upgrades.
+//   - Unwrap lets http.NewResponseController reach the underlying response
+//     writer (read deadline control in BodyReadDeadline).
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
 	bytes  int
+}
+
+func newStatusRecorder(w http.ResponseWriter) *statusRecorder {
+	return &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
@@ -88,13 +103,23 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// Flush forwards to the underlying writer when it supports streaming.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap exposes the wrapped writer to http.ResponseController.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 // AccessLog writes one structured line per HTTP request (module=http),
 // leveled by status: >=500 error, >=400 warn, else info.
 func AccessLog() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
-			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			rec := newStatusRecorder(w)
 			next.ServeHTTP(rec, r)
 
 			attrs := []slog.Attr{

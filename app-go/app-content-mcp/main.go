@@ -26,11 +26,12 @@ import (
 	"app-content-mcp/internal/bootstrap"
 	"app-content-mcp/internal/certs"
 	"app-content-mcp/internal/config"
+	"app-content-mcp/internal/keyauth"
 	"app-content-mcp/internal/logger"
+	"app-content-mcp/internal/metrics"
 	"app-content-mcp/internal/serve"
 
 	"github.com/mark3labs/mcp-go/server"
-	"golang.org/x/time/rate"
 )
 
 func main() {
@@ -73,6 +74,9 @@ func run() error {
 		"transport", cfg.Server.Transport, "upstream", cfg.Upstream.BaseURL,
 		"domains", "board,note,quiz")
 
+	// One process-local registry backs both /metrics HTTP counters and the
+	// per-tool call counters recorded by kit.Wrap (via cfg.Metrics).
+	cfg.Metrics = metrics.New()
 	mcpServer := bootstrap.NewServer(cfg)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -90,30 +94,35 @@ func run() error {
 	}
 }
 
-// serveHTTP mounts the streamable-http MCP endpoint and a plain /health probe
-// behind one mux, then blocks until the context is canceled. /mcp goes through
-// the hardening chain (rate limit → auth → in-flight cap → body cap); /health
-// stays an unauthenticated probe. Every request passes request-id injection
-// and the access log.
+// serveHTTP builds the streamable-http handler through serve.NewHandler and
+// serves it until ctx is canceled.
+//
+// Transport deadlines:
+//   - ReadHeaderTimeout bounds slow request headers (default 10s).
+//   - ReadTimeout bounds reading the whole request including the body
+//     (default 30s); serve.BodyReadDeadline enforces the same body budget
+//     explicitly in the handler chain. Once the body hits EOF net/http clears
+//     the read deadline for its background read, so long-lived SSE responses
+//     are not aborted by ReadTimeout.
+//   - IdleTimeout bounds idle keep-alive connections (default 120s).
+//   - WriteTimeout stays 0 on purpose: GET /mcp is a long-lived SSE stream, so
+//     any server-wide write deadline would cut active streams. Shutdown is
+//     bounded separately by http.Server.Shutdown below.
 func serveHTTP(ctx context.Context, cfg *config.Config, mcpServer *server.MCPServer) error {
-	limiter := rate.NewLimiter(rate.Limit(cfg.Server.RateLimitRPS), cfg.Server.RateLimitBurst)
-	mcpChain := serve.Chain(
-		// Global bucket protects the process before auth; the per-uid bucket
-		// after auth keeps one tenant from starving the others.
-		serve.RateLimit(limiter),
-		serve.Auth(cfg.Server.AuthToken, cfg.Server.ServiceAPIKey, cfg.Server.AllowedOrigins),
-		serve.RateLimitByUID(cfg.Server.RateLimitPerUIDRPS, cfg.Server.RateLimitPerUIDBurst, cfg.Upstream.UID),
-		serve.Inflight(cfg.Server.MaxInflight),
-		serve.BodyCap(cfg.Server.MaxBodyBytes),
-	)
-
-	mux := http.NewServeMux()
-	mux.Handle("/mcp", mcpChain(server.NewStreamableHTTPServer(mcpServer)))
-	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"healthy","service":"app-content-mcp","domains":"board,note,quiz"}`))
+	verifier := keyauth.NewHTTPVerifier(keyauth.Config{
+		BaseURL:          cfg.KeyService.URL,
+		InternalKey:      cfg.KeyService.APIKey,
+		Timeout:          cfg.KeyService.Timeout,
+		CacheTTL:         cfg.KeyService.CacheTTL,
+		NegativeCacheTTL: cfg.KeyService.NegativeCacheTTL,
 	})
+	srv := &http.Server{
+		Addr:              cfg.Server.HTTPAddr,
+		Handler:           serve.NewHandlerWithVerifier(cfg, mcpServer, verifier),
+		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
+		ReadTimeout:       cfg.Server.ReadTimeout,
+		IdleTimeout:       cfg.Server.IdleTimeout,
+	}
 
 	// TLS: resolved before binding so a broken certificate fails fast at
 	// startup rather than on the first handshake. Auto mode generates a dev
@@ -127,29 +136,13 @@ func serveHTTP(ctx context.Context, cfg *config.Config, mcpServer *server.MCPSer
 		rotStart := make(chan struct{})
 		rot.Start(rotStart)
 		defer close(rotStart)
-		srv := &http.Server{
-			Addr: cfg.Server.HTTPAddr,
-			// No ReadTimeout/WriteTimeout: streamable-http holds long-lived SSE
-			// responses for MCP sessions; only header reads are bounded.
-			Handler:           serve.Chain(serve.RequestID(), serve.AccessLog())(mux),
-			ReadHeaderTimeout: 10 * time.Second,
-			IdleTimeout:       120 * time.Second,
-			TLSConfig: &tls.Config{
-				MinVersion:     tls.VersionTLS12,
-				GetCertificate: rot.GetCertificate,
-			},
+		srv.TLSConfig = &tls.Config{
+			MinVersion:     tls.VersionTLS12,
+			GetCertificate: rot.GetCertificate,
 		}
 		return runHTTPServer(ctx, cfg, srv, true)
 	}
 
-	srv := &http.Server{
-		Addr: cfg.Server.HTTPAddr,
-		// No ReadTimeout/WriteTimeout: streamable-http holds long-lived SSE
-		// responses for MCP sessions; only header reads are bounded.
-		Handler:           serve.Chain(serve.RequestID(), serve.AccessLog())(mux),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
 	return runHTTPServer(ctx, cfg, srv, false)
 }
 
@@ -164,13 +157,24 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, srv *http.Server, wi
 			slog.Info("[CONTENTMCP] serving MCP over streamable-https",
 				"addr", cfg.Server.HTTPAddr, "endpoint", "/mcp", "upstream", cfg.Upstream.BaseURL,
 				"domains", "board,note,quiz", "rate_limit_rps", cfg.Server.RateLimitRPS,
-				"max_inflight", cfg.Server.MaxInflight)
+				"max_inflight", cfg.Server.MaxInflight,
+				"max_inflight_per_uid", cfg.Server.MaxInflightPerUID,
+				"max_stream_inflight", cfg.Server.MaxStreamInflight,
+				"max_stream_inflight_per_uid", cfg.Server.MaxStreamInflightPerUID,
+				"read_header_timeout", cfg.Server.ReadHeaderTimeout.String(),
+				"read_timeout", cfg.Server.ReadTimeout.String())
 			err = srv.ListenAndServeTLS("", "")
 		} else {
 			slog.Info("[CONTENTMCP] serving MCP over streamable-http",
 				"addr", cfg.Server.HTTPAddr, "endpoint", "/mcp", "upstream", cfg.Upstream.BaseURL,
 				"domains", "board,note,quiz", "rate_limit_rps", cfg.Server.RateLimitRPS,
-				"max_inflight", cfg.Server.MaxInflight, "tls", "disabled (loopback posture)")
+				"max_inflight", cfg.Server.MaxInflight,
+				"max_inflight_per_uid", cfg.Server.MaxInflightPerUID,
+				"max_stream_inflight", cfg.Server.MaxStreamInflight,
+				"max_stream_inflight_per_uid", cfg.Server.MaxStreamInflightPerUID,
+				"read_header_timeout", cfg.Server.ReadHeaderTimeout.String(),
+				"read_timeout", cfg.Server.ReadTimeout.String(),
+				"tls", "disabled (loopback posture)")
 			err = srv.ListenAndServe()
 		}
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {

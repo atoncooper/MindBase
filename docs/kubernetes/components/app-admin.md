@@ -17,6 +17,7 @@
   - `APPADMIN__SANDBOX_ADMIN__BASE_URL=http://app-sandbox:8017` + `APPADMIN__SANDBOX_ADMIN__TOKEN`（Secret `SANDBOX_ADMIN_TOKEN`，optional）；
   - `APPADMIN__PAY__OPS__BASE_URL=http://apisix:9080` + `APPADMIN__PAY__OPS__KEY`（Secret `PAY_OPS_KEY`，optional）；
   - `APPADMIN__CLOUD_REVIEW__BASE_URL=http://app-cloud:8007` + `APPADMIN__CLOUD_REVIEW__TOKEN`（Secret `APP_CLOUD_ADMIN_REVIEW_TOKEN`，optional）；
+  - `APPADMIN__MCP__VERIFY_KEY`（Secret `MCP_KEY_VERIFY_KEY`，optional）：app-content-mcp 查询 MCP API Key 摘要/授权；空则 `/internal/mcp-keys/verify` 返回 503（动态 Key 校验禁用，旧静态 key 仍可用）；
   - `APPADMIN__LOG__OUTPUT=both`。
 - 权限加固：Pod 级 `securityContext` 为 `runAsNonRoot: true`、`runAsUser/runAsGroup: 65532`、`fsGroup: 65532`、`fsGroupChangePolicy: OnRootMismatch`，并设 `automountServiceAccountToken: false`；容器级 `allowPrivilegeEscalation: false` + `capabilities.drop: ["ALL"]`。镜像为 distroless `nonroot`（Dockerfile `USER nonroot:nonroot`，UID/GID 65532），无需 root。
 - 挂载：`logs` emptyDir→`/app/logs`，是清单中唯一的可写挂载。K8s emptyDir 不会继承镜像内目录属主，`fsGroup: 65532` 才能让 65532 写入 `app-admin.log` 与资金审计 `/app/logs/pay-audit.jsonl`（SHA-256 哈希链，365 天）；缺 fsGroup 时这两类落盘会失败。emptyDir 随 Pod 重建/删除丢失，生产需采集或改持久卷。
@@ -29,7 +30,8 @@
 ```bash
 # 前置：mindbase-env 必须含 MYSQL_PASSWORD、PAY_MYSQL_PASSWORD 与必填的
 # APPADMIN__SEED__PASSWORD（随机强口令；不能为空或 app-admin），以及可选的
-# PAY_OPS_KEY、SANDBOX_ADMIN_TOKEN、APP_CLOUD_ADMIN_REVIEW_TOKEN；app-cloud、app-sandbox 已部署
+# PAY_OPS_KEY、SANDBOX_ADMIN_TOKEN、APP_CLOUD_ADMIN_REVIEW_TOKEN；启用管理台动态 MCP Key 时
+# 还需 MCP_KEY_VERIFY_KEY（与 app-content-mcp 的 CONTENTMCP__KEYSERVICE__API_KEY 一致）；app-cloud、app-sandbox 已部署
 kubectl apply -k deploy/k8s
 kubectl -n mind-base rollout status deploy/app-admin --timeout=180s
 ```
@@ -76,4 +78,5 @@ curl -fsS http://127.0.0.1:8016/health
 - **退款复核不显示/503**：`PAY_OPS_KEY` 为空（页面组隐藏）或 APISIX pay-ops 路由/key 不一致；app-pay 不可达。
 - **支付页 503**：`APPADMIN__PAY_RDBMS__URL` 派生失败（`PAY_MYSQL_PASSWORD` 缺/错）或 `app-pay-mysql` 未就绪；app-admin 其余功能仍可用。
 - **升级/回滚**：固定镜像 tag；备份主库/app_pay；资金审计 JSONL 在 emptyDir，升级/重启前先采集；账户/审计 schema 变更需兼容。
+- **动态 MCP Key 校验 503/401**：`MCP_KEY_VERIFY_KEY` 为空（503）或与 app-content-mcp 的 `CONTENTMCP__KEYSERVICE__API_KEY` 不一致（401）；`security.ip_allowlist` 非空时需包含 app-content-mcp 的 Pod/节点网段，否则校验请求被 403。详见 [MCP API Key 管理](../../mcp-api-keys.md)。
 - **扩缩容**：低频管理面单副本即可；多副本需注意后台 seed 幂等与本地审计文件（emptyDir 各副本独立）；如需审计完整性，改持久卷或外部日志。

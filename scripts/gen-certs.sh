@@ -476,6 +476,7 @@ build_san_list() {
 		# Internal service/datastore aliases: every leaf is verifiable by any
 		# compose DNS name (one dev CA, SAN-based identity, no per-service CA).
 		for _alias in app-user app-ts app-cloud app-admin app-content \
+			app-admin-api \
 			app-content-mcp app-pay app-pay-test apisix openresty frontend \
 			higress sandbox app-sandbox minio mysql mongo redis postgres; do
 			printf 'DNS.X=%s\n' "$_alias"

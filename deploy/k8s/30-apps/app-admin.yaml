@@ -112,6 +112,10 @@ spec:
             # Fund audit JSONL hash chain (grants / refund confirmations, 365d).
             - name: APPADMIN__LOG__OUTPUT
               value: "both"
+            # app-content-mcp 动态 MCP Key 校验（内部接口 X-Internal-Key）
+            - name: APPADMIN__MCP__VERIFY_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_KEY_VERIFY_KEY, optional: true }
           # 容器加固：禁止权限提升并移除全部 Linux capabilities。结合上方 Pod 级非 root
           # UID 与 fsGroup，/app/logs（emptyDir，见下方挂载）对 UID 65532 保持可写。
           securityContext:
