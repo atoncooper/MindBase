@@ -27,7 +27,8 @@ services:
       # AI 网关：.env 配置了则以 .env 为准
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - LLM__QUIZ_MODEL=z-ai/glm-5.3-flash
-      - CONTENT_MCP__API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
+      # 入站 MCP 服务 key（与 app-content-mcp 的 SERVICE_API_KEY 同源；独立于上游 APISIX_MCP_KEY）
+      - CONTENT_MCP__API_KEY=${CONTENT_MCP_SERVICE_KEY:-${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}}
       # 文件日志会因 /app/logs 权限不足（EACCES）导致进程异常，当前仅输出至 stdout。
       - LOG__FILE_ENABLED=false
     ports:

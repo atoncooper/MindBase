@@ -67,6 +67,21 @@ describe("loadConfigFiles", () => {
     const { value } = loadConfigFiles(dir);
     expect((value.server as Record<string, unknown>).port).toBe("abc");
   });
+
+  it("nested MCP egress/discovery keys honor SECTION__KEY env overrides with type coercion", () => {
+    setup({
+      "default.yaml":
+        "userMcp:\n  allowInsecureHttp: false\n  maxRedirects: 3\n  discovery:\n    maxPages: 10\n",
+    });
+    vi.stubEnv("USER_MCP__ALLOW_INSECURE_HTTP", "true");
+    vi.stubEnv("USER_MCP__MAX_REDIRECTS", "1");
+    vi.stubEnv("USER_MCP__DISCOVERY__MAX_PAGES", "4");
+    const { value } = loadConfigFiles(dir);
+    const userMcp = value.userMcp as Record<string, any>;
+    expect(userMcp.allowInsecureHttp).toBe(true);
+    expect(userMcp.maxRedirects).toBe(1);
+    expect(userMcp.discovery.maxPages).toBe(4);
+  });
 });
 
 // ensure the real repo default.yaml is complete enough to type-check against AppConfig
@@ -80,5 +95,28 @@ describe("real config/default.yaml", () => {
     ]) {
       expect(value[section], `missing section: ${section}`).toBeTruthy();
     }
+  });
+
+  it("carries user MCP egress/trust/discovery defaults and content/external MCP response caps", () => {
+    const { value } = loadConfigFiles();
+    const cfg = value as Record<string, any>;
+    expect(cfg.userMcp.allowPrivateHosts).toBe(false);
+    expect(cfg.userMcp.allowInsecureHttp).toBe(false);
+    expect(cfg.userMcp.allowRedirects).toBe(false);
+    expect(cfg.userMcp.maxRedirects).toBe(3);
+    expect(cfg.userMcp.maxResponseBytes).toBeGreaterThan(0);
+    expect(cfg.userMcp.discovery).toEqual({ maxPages: 10, maxTools: 200, timeoutMs: 10000 });
+    expect(cfg.userMcp.catalog).toMatchObject({
+      maxServers: 20,
+      maxToolsPerServer: 50,
+      maxNameChars: 64,
+      maxDescriptionChars: 200,
+      maxUrlChars: 200,
+    });
+    expect(cfg.userMcp.allowedTools).toEqual([]);
+    expect(cfg.userMcp.blockedTools).toEqual([]);
+    expect(cfg.contentMcp.maxResponseBytes).toBeGreaterThan(0);
+    expect(cfg.contentMcp.discovery).toEqual({ maxPages: 10, maxTools: 200, timeoutMs: 10000 });
+    expect(cfg.externalMcp.maxResponseBytes).toBeGreaterThan(0);
   });
 });

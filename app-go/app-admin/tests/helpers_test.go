@@ -40,7 +40,7 @@ func setupTestDBs(t *testing.T) {
 	t.Helper()
 	prevMain, prevPay := mysql.DB, mysql.PayDB
 	mysql.DB = openTestSQLite(t, &model.AdminUser{}, &model.AdminSession{}, &model.AdminAudit{},
-		&model.AdminInvite{})
+		&model.AdminInvite{}, &model.McpAPIKey{})
 	mysql.PayDB = openTestSQLite(t,
 		&model.PayOrder{}, &model.PayMembership{}, &model.PayMembershipEvent{},
 		&model.PayCallbackLog{}, &model.PayProduct{}, &model.PayRefundApproval{},

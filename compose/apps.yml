@@ -108,7 +108,9 @@ services:
       # 网关地址默认在 app-ts/config/default.yaml；外部网关改 YAML 或 compose override
       - SANDBOX__ENABLED=true
       - SANDBOX__API_KEY=${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}}
-      - CONTENT_MCP__API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:-}}
+      # 入站到 app-content-mcp 的服务 key：独立于 APISIX_MCP_KEY（上游出站 key）；
+      # 旧 .env 未配置时回落到旧行为，新环境由 init-env.sh 生成独立值。
+      - CONTENT_MCP__API_KEY=${CONTENT_MCP_SERVICE_KEY:-${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:-}}}
       - SERVER__TLS__ENABLED=true
       - SERVER__TLS__CERT=/app/certs/server.crt
       - SERVER__TLS__KEY=/app/certs/server.key
@@ -355,7 +357,9 @@ services:
       - CONTENTMCP__UPSTREAM__BASE_URL=https://apisix:9443
       - CONTENTMCP__UPSTREAM__API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
       - CONTENTMCP__SERVER__AUTH_TOKEN=${CONTENT_MCP_AUTH_TOKEN:-}
-      - CONTENTMCP__SERVER__SERVICE_API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
+      - CONTENTMCP__SERVER__SERVICE_API_KEY=${CONTENT_MCP_SERVICE_KEY:-${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}}
+      # 动态 MCP API Key 校验（app-admin 内部接口）；空 = 仅兼容旧静态 key
+      - CONTENTMCP__KEYSERVICE__API_KEY=${MCP_KEY_VERIFY_KEY:-}
       - CONTENTMCP__SERVER__TLS__ENABLED=true
       - CONTENTMCP__SERVER__TLS__CERT_FILE=/app/certs/server.crt
       - CONTENTMCP__SERVER__TLS__KEY_FILE=/app/certs/server.key
@@ -421,6 +425,8 @@ services:
       - APPADMIN__SANDBOX_ADMIN__TOKEN=${SANDBOX_ADMIN_TOKEN:-}
       - APPADMIN__PAY_RDBMS__URL=${PAY_ADMIN_RDBMS_URL:-mysql+aiomysql://app_pay:${PAY_MYSQL_PASSWORD:?set_PAY_MYSQL_PASSWORD_in_.env}@app-pay-mysql:3306/app_pay}
       - APPADMIN__PAY__OPS__KEY=${PAY_OPS_KEY:-}
+      # app-content-mcp 查询 MCP API Key 摘要/授权（内部接口 X-Internal-Key）；空 = 动态 Key 校验禁用
+      - APPADMIN__MCP__VERIFY_KEY=${MCP_KEY_VERIFY_KEY:-}
       - APPADMIN__SERVER__TLS__ENABLED=true
       - APPADMIN__SERVER__TLS__CERT=/app/certs/server.crt
       - APPADMIN__SERVER__TLS__KEY=/app/certs/server.key

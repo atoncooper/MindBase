@@ -67,7 +67,7 @@ test -s secrets/api_key_encryption_key && docker compose config -q
 | `TAVILY_API_KEY` / `SEARXNG_URL` | `web_search` 的优质搜索源（不配只剩爬虫兜底） |
 | `DEEPSEEK_API_KEY` | 可选：DeepSeek 官方网页搜索/抓取（**不是模型 key**，模型统一走 AI_GATEWAY__API_KEY） |
 | `LANGSMITH_API_KEY` 等 | LLM 链路追踪（SDK 直接读 env，全组设置才生效） |
-| `CONTENT_MCP_UID` / `CONTENT_MCP_AUTH_TOKEN` | 外部 MCP 宿主连接 app-content-mcp（8019）用（app-ts 服务模式不需要） |
+| `CONTENT_MCP_UID` / `CONTENT_MCP_AUTH_TOKEN` | 外部 MCP 宿主连接 app-content-mcp（8019）用（app-ts 服务模式使用 `CONTENT_MCP_SERVICE_KEY`，不需要此项） |
 | `EMAIL__FROM_EMAIL` / `EMAIL__FRONTEND_URL` | 邮件发件人与密码重置链接基址（生产设已验证发件人 + `https://<域名>`；compose 已映射，留空回落 `app-go/app-user/default.yaml` 默认值） |
 | `GOOGLE__ENABLED` / `GOOGLE__REDIRECT_URI` | Google 登录开关与回调地址（compose 已映射，留空回落 `app-go/app-user/default.yaml`；凭证另填 `GOOGLE__CLIENT_ID`/`GOOGLE__CLIENT_SECRET`） |
 

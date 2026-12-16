@@ -56,7 +56,7 @@ func TestHealthFailsClosedWithoutDB(t *testing.T) {
 // (no DB round-trip happens before this check).
 func TestAPI401WithoutCookie(t *testing.T) {
 	e := newTestRouter()
-	for _, path := range []string{"/api/me", "/api/users", "/api/shares", "/api/audit"} {
+	for _, path := range []string{"/api/me", "/api/users", "/api/shares", "/api/audit", "/api/mcp-keys"} {
 		code, body := hit(e, path)
 		if code != http.StatusUnauthorized {
 			t.Fatalf("%s without session must be 401, got %d", path, code)

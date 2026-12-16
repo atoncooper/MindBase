@@ -1,19 +1,32 @@
 import { defineTool, type ToolDefinition } from "../tools/base.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import { createLogger } from "../logger.js";
-import type { McpCallResult, McpClient, McpToolInfo, McpToolListCallResult } from "./client.js";
+import type { McpCallResult, McpToolInfo, McpToolListCallResult } from "./client.js";
+import { listAllMcpTools, type McpDiscoveryLimits } from "./discovery.js";
+import {
+  frameUntrustedToolResult,
+  sanitizeUntrustedText,
+  UNTRUSTED_MCP_DESCRIPTION_NOTICE,
+  untrustedOutputOverhead,
+} from "./untrusted.js";
 
 /**
  * Dynamic MCP tool bridge: the **server owns its tools** — name, description
- * and input schema come from `tools/list` and are bridged verbatim into the
- * agent tool layer as ToolDefinitions. The client never re-declares a server
- * tool; when the server adds one, it appears here after a restart (no live
+ * and input schema come from `tools/list` and are bridged into the agent tool
+ * layer as ToolDefinitions. The client never re-declares a server tool; when the
+ * server adds one, it appears here after a restart (no live
  * `tools/list_changed` refresh in v1).
  *
  * What the bridge adds on top of a verbatim passthrough (all client-side
  * policy, none of it tool knowledge):
  *   - identity/cancellation: uid from ToolRunContext → X-Uid header; the
  *     runtime's budget signal aborts the in-flight request;
+ *   - bounded pagination: tools/list pages are followed with caps on pages,
+ *     total tools and elapsed time (repeated cursors stop the loop);
+ *   - untrusted third-party metadata/results: when `untrusted` is set (external
+ *     MCP servers), descriptions are sanitized, marked as untrusted metadata and
+ *     results are wrapped in an explicit untrusted-output boundary; tool names
+ *     and descriptions are length-capped in all modes;
  *   - LLM-view size guard: oversized text results are excerpted with an
  *     explicit no-full-rewrite hint (mirrors the Python _llm_view red line);
  *   - error routing: transport failures throw (runtime breaker + metrics see
@@ -23,16 +36,32 @@ import type { McpCallResult, McpClient, McpToolInfo, McpToolListCallResult } fro
 const log = createLogger("MCP");
 
 const DEFAULT_MAX_CONTENT_CHARS = 8000;
+const DEFAULT_MAX_NAME_CHARS = 64;
+const DEFAULT_MAX_DESCRIPTION_CHARS = 500;
 
 /** The narrow client surface the bridge consumes (structurally: McpClient). */
 export interface McpToolsClient {
   readonly name: string;
-  listTools(opts?: { uid?: string; cursor?: string }): Promise<McpToolListCallResult>;
+  listTools(opts?: { uid?: string; cursor?: string; signal?: AbortSignal }): Promise<McpToolListCallResult>;
   callTool(name: string, args: Record<string, unknown>, opts?: { uid?: string; signal?: AbortSignal }): Promise<McpCallResult>;
 }
 
 export interface McpToolsOptions {
   maxContentChars?: number;
+  /** Max registered tool-name length (default 64, including toolPrefix). */
+  maxNameChars?: number;
+  /** Max tool-description length before the server marker (default 500). */
+  maxDescriptionChars?: number;
+  /**
+   * true = the MCP server is a third-party/untrusted source: descriptions are
+   * sanitized, marked and prefixed with the untrusted-metadata notice, and tool
+   * results (including server-side errors) are wrapped in an untrusted-output
+   * boundary. false (default) preserves the first-party content-MCP behaviour
+   * (only length caps/sanitization are applied).
+   */
+  untrusted?: boolean;
+  /** Bounded tools/list pagination limits; defaults to 10 pages / 200 tools / 10s. */
+  discovery?: Partial<McpDiscoveryLimits>;
   /**
    * Optional allowlist of server tool names to bridge (discovered via
    * tools/list, then filtered). Merged MCP servers expose several domains on
@@ -54,11 +83,20 @@ export interface McpToolsOptions {
 
 /** tools/list → ToolDefinition[] (empty when discovery fails — degrade, don't crash boot). */
 export async function createMcpTools(client: McpToolsClient, opts: McpToolsOptions = {}): Promise<ToolDefinition<Record<string, unknown>>[]> {
-  const max = opts.maxContentChars ?? DEFAULT_MAX_CONTENT_CHARS;
-  const listing = await client.listTools(opts.discoveryUid !== undefined ? { uid: opts.discoveryUid } : undefined);
+  const maxContentChars = opts.maxContentChars ?? DEFAULT_MAX_CONTENT_CHARS;
+  const maxNameChars = positiveInt(opts.maxNameChars, DEFAULT_MAX_NAME_CHARS);
+  const maxDescriptionChars = positiveInt(opts.maxDescriptionChars, DEFAULT_MAX_DESCRIPTION_CHARS);
+  const listing = await listAllMcpTools(client, {
+    ...(opts.discoveryUid !== undefined ? { uid: opts.discoveryUid } : {}),
+    ...(opts.discovery ? { limits: opts.discovery } : {}),
+    onWarning: (message) => log.warn(`[MCP] ${client.name} ${message}`),
+  });
   if (!listing.ok) {
     log.warn(`[MCP] ${client.name} tools/list failed: ${listing.error ?? "unknown"} — no MCP tools registered`);
     return [];
+  }
+  if (listing.truncated) {
+    log.warn(`[MCP] ${client.name} tools/list truncated: pages=${listing.pages} tools=${listing.tools.length} error=${listing.error ?? "-"}`);
   }
   const allow = opts.includeToolNames ? new Set(opts.includeToolNames) : null;
   if (allow) {
@@ -73,7 +111,15 @@ export async function createMcpTools(client: McpToolsClient, opts: McpToolsOptio
   const prefix = opts.toolPrefix ?? "";
   return listing.tools
     .filter((t) => allow === null || allow.has(t.name))
-    .map((t) => bridgeMcpTool(client, t, max, prefix));
+    .map((t) =>
+      bridgeMcpTool(client, t, {
+        maxContentChars,
+        maxNameChars,
+        maxDescriptionChars,
+        prefix,
+        untrusted: opts.untrusted === true,
+      }),
+    );
 }
 
 /** createMcpTools + registration (duplicates are skipped with a warning, not fatal). */
@@ -91,33 +137,85 @@ export async function registerMcpTools(registry: ToolRegistry, client: McpToolsC
   return registered;
 }
 
+interface BridgeToolPolicy {
+  maxContentChars: number;
+  maxNameChars: number;
+  maxDescriptionChars: number;
+  prefix: string;
+  untrusted: boolean;
+}
+
 function bridgeMcpTool(
   client: McpToolsClient,
   tool: McpToolInfo,
-  maxContentChars: number,
-  toolPrefix: string,
+  policy: BridgeToolPolicy,
 ): ToolDefinition<Record<string, unknown>> {
+  const serverLabel = sanitizeUntrustedText(client.name, 64) || "mcp";
+  const rawDescription = tool.description ?? tool.title ?? `MCP tool ${tool.name}`;
+  let description: string;
+  if (policy.untrusted) {
+    const safeDescription = sanitizeUntrustedText(rawDescription, policy.maxDescriptionChars);
+    description = `${UNTRUSTED_MCP_DESCRIPTION_NOTICE}\n${safeDescription}\n\n[MCP server: ${serverLabel}]`;
+  } else {
+    const capped =
+      rawDescription.length <= policy.maxDescriptionChars
+        ? rawDescription
+        : rawDescription.slice(0, Math.max(0, policy.maxDescriptionChars - 1)).trimEnd() + "…";
+    description = `${capped}\n\n[MCP server: ${serverLabel}]`;
+  }
   return defineTool<Record<string, unknown>>({
-    name: toolPrefix + tool.name,
-    description: (tool.description ?? tool.title ?? `MCP tool ${tool.name}`) + `\n\n[MCP server: ${client.name}]`,
+    name: safeToolName(policy.prefix + tool.name, policy.maxNameChars),
+    description,
     // server-owned JSON Schema, bridged verbatim (validated server-side; the
     // runtime injects the shared timeoutMs budget field at build time)
     inputSchema: (tool.inputSchema ?? { type: "object", properties: {} }) as Record<string, unknown>,
     async execute(args, ctx, signal) {
       const res = await client.callTool(tool.name, args ?? {}, { uid: ctx.uid, signal });
       if (res.ok) {
-        return truncateForLlm(res.content, maxContentChars);
+        const text = res.content || "(无返回内容)";
+        return policy.untrusted ? untrustedResult(text, policy.maxContentChars) : truncateForLlm(res.content, policy.maxContentChars);
       }
       if (res.errorKind === "tool") {
         // server-side business error (e.g. unknown uuid) — text the model can
         // reason about; deliberately NOT thrown, so it never trips the breaker
-        return res.content || `MCP 工具返回错误：${res.error ?? "未知错误"}`;
+        const text = res.content || `MCP 工具返回错误：${res.error ?? "未知错误"}`;
+        return policy.untrusted ? untrustedResult(text, policy.maxContentChars) : text;
       }
       // transport failure / timeout / cancel — throw so the runtime's breaker
       // and error metrics observe repeated infra failures
       throw new Error(res.error ?? "MCP 调用失败");
     },
   });
+}
+
+function positiveInt(value: unknown, fallback: number): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+}
+
+/**
+ * Registered tool names must be LLM-safe identifiers: replace control
+ * characters/whitespace, cap the length and fall back to a stable name. The
+ * original server tool name is still used on the wire in execute().
+ */
+function safeToolName(raw: string, maxChars: number): string {
+  const cleaned = String(raw ?? "")
+    .replace(/[\u0000-\u001f\u007f\s]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  if (!cleaned) return "mcp_tool";
+  return cleaned.length <= maxChars ? cleaned : cleaned.slice(0, maxChars);
+}
+
+/** Truncate an untrusted result so the framed output (notice + markers + body) stays within maxChars. */
+function untrustedResult(content: string, maxChars: number): string {
+  const raw = content || "(无返回内容)";
+  const overhead = untrustedOutputOverhead();
+  if (maxChars <= overhead + 32) return frameUntrustedToolResult(raw, maxChars);
+  const budget = maxChars - overhead;
+  if (raw.length <= budget) return frameUntrustedToolResult(raw, maxChars);
+  const suffix = `\n…[内容过长已截断：共 ${raw.length} 字符，仅展示前 ${Math.max(0, budget - 64)} 字。禁止据此做全量重写；如需其余部分请缩小范围或分段处理]`;
+  const body = raw.slice(0, Math.max(0, budget - suffix.length)) + suffix;
+  return frameUntrustedToolResult(body, maxChars);
 }
 
 function truncateForLlm(content: string, max: number): string {

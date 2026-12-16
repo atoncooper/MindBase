@@ -37,6 +37,8 @@ services:
       # 未配置 key 时退款复核整组 404 隐藏；其余支付查询不受影响。
       - APPADMIN__PAY__OPS__BASE_URL=${APPADMIN__PAY__OPS__BASE_URL:-http://apisix:9080}
       - APPADMIN__PAY__OPS__KEY=${PAY_OPS_KEY:-}
+      # app-content-mcp 动态 MCP Key 校验（内部接口 X-Internal-Key）；空 = 动态校验禁用
+      - APPADMIN__MCP__VERIFY_KEY=${MCP_KEY_VERIFY_KEY:-}
       # 资金审计 JSONL（补偿开通与退款确认哈希链，保留 365 天），写入 app_admin_logs 卷。
       - APPADMIN__PAY__AUDIT_FILE=/app/logs/pay-audit.jsonl
     ports:

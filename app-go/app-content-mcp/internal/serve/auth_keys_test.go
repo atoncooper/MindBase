@@ -1,0 +1,148 @@
+package serve
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"app-content-mcp/internal/identity"
+	"app-content-mcp/internal/keyauth"
+)
+
+type fakeKeyVerifier struct {
+	enabled bool
+	info    keyauth.KeyInfo
+	err     error
+	calls   int
+	lastRaw string
+}
+
+func (f *fakeKeyVerifier) Enabled() bool { return f.enabled }
+
+func (f *fakeKeyVerifier) Verify(_ context.Context, rawKey string) (keyauth.KeyInfo, error) {
+	f.calls++
+	f.lastRaw = rawKey
+	return f.info, f.err
+}
+
+func probeAuth(t *testing.T, h http.Handler, headers map[string]string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}"))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.String()
+}
+
+func TestAuthWithKeysDynamicServiceAndExternal(t *testing.T) {
+	allowed := []string{"list_notes", "get_note"}
+	serviceKey := "mcm_dynamic_service"
+	externalKey := "mcm_dynamic_external"
+	v := &fakeKeyVerifier{enabled: true}
+	var (
+		auth identity.Auth
+		got  bool
+	)
+	h := AuthWithKeys("", "", nil, v)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth, got = identity.AuthFromContext(r.Context())
+		if !got {
+			t.Error("missing auth context")
+		}
+		if !identity.ToolAllowed(r.Context(), "list_notes") || identity.ToolAllowed(r.Context(), "delete_board") {
+			t.Errorf("tool allowlist not enforced for %+v", auth)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Dynamic service key: caller picks X-Uid; allowlist comes from the key.
+	v.info = keyauth.KeyInfo{Valid: true, KeyID: "mcpk_svc", CallerType: keyauth.CallerService, CallerName: "app-ts", AllowedTools: allowed}
+	code, body := probeAuth(t, h, map[string]string{"apikey": serviceKey, "X-Uid": "42"})
+	if code != http.StatusOK || !got {
+		t.Fatalf("service key: code=%d body=%s", code, body)
+	}
+	if v.lastRaw != serviceKey {
+		t.Fatalf("verifier saw %q", v.lastRaw)
+	}
+	if auth.Mode != identity.ModeService || auth.UID != 42 || !auth.Restricted || auth.KeyID != "mcpk_svc" || auth.CallerType != "service" {
+		t.Fatalf("unexpected service auth: %+v", auth)
+	}
+	if strings.Contains(body, serviceKey) {
+		t.Fatal("response leaked raw key")
+	}
+
+	// Dynamic external key: bound UID wins over a caller-supplied X-Uid.
+	v.info = keyauth.KeyInfo{Valid: true, KeyID: "mcpk_ext", CallerType: keyauth.CallerExternal, CallerName: "cli", AllowedTools: allowed, BoundUID: ptrInt64(77)}
+	code, body = probeAuth(t, h, map[string]string{"Authorization": "Bearer " + externalKey, "X-Uid": "999"})
+	if code != http.StatusOK || !got {
+		t.Fatalf("external key: code=%d body=%s", code, body)
+	}
+	if v.lastRaw != externalKey || auth.Mode != identity.ModeBearer || auth.UID != 77 || !auth.Restricted {
+		t.Fatalf("unexpected external auth: %+v lastRaw=%q", auth, v.lastRaw)
+	}
+
+	// Cross-type presentation is rejected: external keys cannot use service mode.
+	v.info = keyauth.KeyInfo{Valid: true, KeyID: "mcpk_ext", CallerType: keyauth.CallerExternal, BoundUID: ptrInt64(77)}
+	code, body = probeAuth(t, h, map[string]string{"apikey": externalKey, "X-Uid": "42"})
+	if code != http.StatusUnauthorized || strings.Contains(body, externalKey) {
+		t.Fatalf("external key via apikey: code=%d body=%s", code, body)
+	}
+	v.info = keyauth.KeyInfo{Valid: true, KeyID: "mcpk_svc", CallerType: keyauth.CallerService, AllowedTools: allowed}
+	code, _ = probeAuth(t, h, map[string]string{"Authorization": "Bearer " + serviceKey})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("service key via bearer: code=%d", code)
+	}
+	// External keys must carry a bound uid.
+	v.info = keyauth.KeyInfo{Valid: true, KeyID: "mcpk_ext", CallerType: keyauth.CallerExternal, AllowedTools: allowed}
+	code, _ = probeAuth(t, h, map[string]string{"Authorization": "Bearer " + externalKey})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("external key without bound uid: code=%d", code)
+	}
+}
+
+func TestAuthWithKeysFailClosedAndLegacyFallback(t *testing.T) {
+	v := &fakeKeyVerifier{enabled: true}
+	h := AuthWithKeys("legacy-bearer", "legacy-service", nil, v)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Verifier outage: dynamic keys fail closed with 503.
+	v.err = errors.New("app-admin unreachable")
+	code, body := probeAuth(t, h, map[string]string{"apikey": "mcm_key", "X-Uid": "42"})
+	if code != http.StatusServiceUnavailable || strings.Contains(body, "mcm_key") {
+		t.Fatalf("outage service key: code=%d body=%s", code, body)
+	}
+	code, _ = probeAuth(t, h, map[string]string{"Authorization": "Bearer mcm_key"})
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("outage bearer key: code=%d", code)
+	}
+	// Legacy static credentials keep working during the same outage.
+	code, _ = probeAuth(t, h, map[string]string{"apikey": "legacy-service", "X-Uid": "42"})
+	if code != http.StatusOK {
+		t.Fatalf("legacy service key during outage: code=%d", code)
+	}
+	code, _ = probeAuth(t, h, map[string]string{"Authorization": "Bearer legacy-bearer"})
+	if code != http.StatusOK {
+		t.Fatalf("legacy bearer during outage: code=%d", code)
+	}
+
+	// Invalid dynamic keys are 401 with no raw-key echo.
+	v.err = nil
+	v.info = keyauth.KeyInfo{Valid: false, Reason: "revoked"}
+	code, body = probeAuth(t, h, map[string]string{"Authorization": "Bearer mcm_revoked"})
+	if code != http.StatusUnauthorized || strings.Contains(body, "mcm_revoked") {
+		t.Fatalf("revoked key: code=%d body=%s", code, body)
+	}
+	// Browser Origin checks still apply to dynamic credentials.
+	v.info = keyauth.KeyInfo{Valid: true, KeyID: "mcpk_ext", CallerType: keyauth.CallerExternal, BoundUID: ptrInt64(7), AllowedTools: []string{"list_notes"}}
+	code, _ = probeAuth(t, h, map[string]string{"Authorization": "Bearer mcm_ext", "Origin": "https://evil.example"})
+	if code != http.StatusForbidden {
+		t.Fatalf("evil origin with dynamic key: code=%d", code)
+	}
+}
+
+func ptrInt64(v int64) *int64 { return &v }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"app-content-mcp/internal/config"
+	"app-content-mcp/internal/identity"
 	"app-content-mcp/internal/mcp/kit"
 	boardup "app-content-mcp/internal/upstream/board"
 
@@ -61,6 +62,9 @@ func (t *Board) readBoardResource(ctx context.Context, req mcp.ReadResourceReque
 	if msg := kit.NotConfigured(ctx, t.cfg); msg != "" {
 		return nil, fmt.Errorf("%s", msg)
 	}
+	if !identity.ToolAllowed(ctx, "get_board") {
+		return nil, fmt.Errorf("当前凭据无权读取白板资源（需要 get_board 工具权限）")
+	}
 	boardUUID := strings.TrimPrefix(req.Params.URI, resourceURIPrefix)
 	if boardUUID == "" || strings.Contains(boardUUID, "/") {
 		return nil, fmt.Errorf("无效的资源 URI %q：应为 board://<uuid>", req.Params.URI)
@@ -101,6 +105,9 @@ func (t *Board) readBoardResource(ctx context.Context, req mcp.ReadResourceReque
 // to the result. Runs after the server's (empty) static list.
 func (t *Board) injectListResults(ctx context.Context, _ any, _ *mcp.ListResourcesRequest, result *mcp.ListResourcesResult) {
 	if kit.NotConfigured(ctx, t.cfg) != "" {
+		return
+	}
+	if !identity.ToolAllowed(ctx, "list_boards") && !identity.ToolAllowed(ctx, "get_board") {
 		return
 	}
 

@@ -91,6 +91,9 @@ type MCPService struct {
 	oauthCfg   config.MCPOAuthConfig
 	enabled    bool
 	maxServers int
+	// oauthLookup is the DNS resolver for OAuth endpoints (nil = system resolver).
+	// Tests inject it to simulate rebinding and mixed public/private answers.
+	oauthLookup OAuthLookupFunc
 }
 
 // NewMCPService builds the service. cipher is the shared settings-domain

@@ -229,6 +229,13 @@ contentMcp:
   timeoutMs: 30000
   # 桥接工具输出送入 LLM 上下文的截断上限（board 文档体量大）
   maxContentChars: 8000
+  # 单个 MCP 响应体字节上限：传输流式读取时即强制，超过即中止并报错（默认 10MB）
+  maxResponseBytes: 10485760
+  # tools/list 分页发现上限：页数 / 总工具数 / 总耗时（毫秒）
+  discovery:
+    maxPages: 10
+    maxTools: 200
+    timeoutMs: 10000
   # /chat/board/complete 的模型覆盖（留空 = llm.model）
   completionModel: ${CONTENT_MCP__COMPLETION_MODEL:}
 
@@ -241,8 +248,32 @@ userMcp:
   maxContentChars: 8000
   # 读取 app-user 连接的缓存 TTL：编辑/新增最迟这么久对 Agent 生效
   cacheTtlMs: 30000
-  # 允许 localhost/私网 MCP endpoint（会带来 SSRF 风险，默认关闭）
+  # 允许 localhost/私网 MCP endpoint（仅本地开发/测试逃生口；默认关闭，不隐含允许明文 HTTP）
   allowPrivateHosts: false
+  # 明文 HTTP 默认禁止：仅显式开启本开关时才允许 http:// 端点（本地开发）
+  allowInsecureHttp: false
+  # 重定向默认禁止（3xx 直接报错）；开启后每一跳都会重新校验协议/主机/地址并重新固定 IP，跨主机不转发凭证
+  allowRedirects: false
+  # 开启重定向时最多跟随跳数（硬上限 3）
+  maxRedirects: 3
+  # 单个 MCP 响应体字节上限：流式读取时即强制，超过即中止并报错（默认 10MB）
+  maxResponseBytes: 10485760
+  # tools/list 分页发现上限：页数 / 总工具数 / 总耗时（毫秒）
+  discovery:
+    maxPages: 10
+    maxTools: 200
+    timeoutMs: 10000
+  # 注入提示词的第三方工具目录上限；名称/描述先清理控制字符与换行再写入
+  catalog:
+    maxServers: 20
+    maxToolsPerServer: 50
+    maxNameChars: 64
+    maxDescriptionChars: 200
+    maxUrlChars: 200
+  # 第三方工具策略：allowedTools 非空时仅允许匹配项；blockedTools 命中即拒绝（拒绝优先）。
+  # 匹配格式："tool"（任意 server）、"server/tool"、"server/*"、"*"；默认均为空 = 保持既有行为。
+  allowedTools: []
+  blockedTools: []
 
 externalMcp:
   # 第三方 MCP server（Streamable HTTP）。默认关闭；在 config/local.yaml
@@ -250,6 +281,8 @@ externalMcp:
   # 每个 server 的工具会以 mcp_<name>__<tool> 注册，避免多个 server 重名。
   enabled: false
   maxContentChars: 8000
+  # 单个 MCP 响应体字节上限（流式读取时强制；默认 10MB）
+  maxResponseBytes: 10485760
   servers: []
   # 公共只读示例（DeepWiki，无需 token；确认可信后再启用）：
   # - name: deepwiki

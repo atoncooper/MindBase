@@ -1,6 +1,6 @@
 // Package model maps app-admin's OWN tables (admin_user / admin_session /
-// admin_audit / admin_invite - the only tables this service migrates, see
-// internal/infra/mysql) plus read-only row mappings of
+// admin_audit / admin_invite / mcp_api_keys - the only tables this service
+// migrates, see internal/infra/mysql) plus read-only row mappings of
 // the shared mind_base tables it moderates.
 //
 // RED LINES (the guard test pins the Migrate side):

@@ -59,7 +59,7 @@ test -s secrets/api_key_encryption_key && docker compose config -q
 | 分组 | 关键项 |
 |---|---|
 | 主密钥 | `secrets/api_key_encryption_key`（不可更换；离线备份） |
-| 网关 | `APISIX_CONSUMER_KEY`；`APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY`（`init-env.sh` 自动生成；K8s 必填、Compose 可选独立，见下）；`AI_GATEWAY__API_KEY`（= Higress 消费者 key；供应商 key 只在网关） |
+| 网关 | `APISIX_CONSUMER_KEY`；`APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY`/`CONTENT_MCP_SERVICE_KEY`（`init-env.sh` 自动生成；K8s 必填、Compose 可选独立，见下）；`AI_GATEWAY__API_KEY`（= Higress 消费者 key；供应商 key 只在网关） |
 | 数据库 | `MYSQL_*`、`PAY_MYSQL_*`、`MONGO_PASSWORD`、`REDIS_PASSWORD`、`POSTGRES__PASSWORD`；`RDBMS__URL`/`MONGO__URI`/`REDIS__URL` |
 | MinIO | `MINIO_ACCESS_KEY`/`MINIO_SECRET_KEY` |
 | 管理台/登录 | `APPADMIN__SEED__PASSWORD`（必须显式随机设置，缺失/为空则启动自检失败，无默认弱口令）；`EMAIL__API_KEY`、`EMAIL__FROM_EMAIL`、`EMAIL__FRONTEND_URL`（密码重置链接基址，生产设 `https://<域名>`）；`GOOGLE__ENABLED`/`GOOGLE__REDIRECT_URI`、`GOOGLE__CLIENT_ID`/`GOOGLE__CLIENT_SECRET` |
@@ -71,7 +71,7 @@ test -s secrets/api_key_encryption_key && docker compose config -q
 - MySQL/Mongo/Postgres 密码只在**首次初始化数据卷**时写入库内；之后改 `.env` 不改库内口令（需库内改密并同步）。
 - 主密钥丢失/更换 = 已加密用户凭证/分享提取码不可恢复。
 - 邮件默认发件人 `onboarding@resend.dev` 仅用于测试；生产改 `app-go/app-user/default.yaml` 的 `auth.email.from_email`（或设 `EMAIL__FROM_EMAIL`）并重建 `app-user`。`EMAIL__FRONTEND_URL` 是密码重置邮件中链接的前端基址（`{EMAIL__FRONTEND_URL}/reset-password?token=...`），生产必须设为 `https://<域名>`；compose 已映射 `EMAIL__FROM_EMAIL`/`EMAIL__FRONTEND_URL`/`GOOGLE__ENABLED`/`GOOGLE__REDIRECT_URI`，留空则回落 `app-go/app-user/default.yaml`（默认前端地址 `http://localhost:3000`）。
-- `APISIX_MCP_KEY` / `APISIX_SANDBOX_KEY`：`bash scripts/init-env.sh` 自动生成，**无需手工填写**（旧 `.env` 可能缺失）。**K8s 必填**：APISIX / app-ts / app-content-mcp / app-sandbox 清单使用必需 `secretKeyRef`，缺失会 `CreateContainerConfigError`。**Compose 可选独立**：留空时回落到 `APISIX_CONSUMER_KEY`（旧 `.env` 兼容），但三个 consumer 共用同一 key 可能相互覆盖并导致 MCP/沙箱/会员查询 403，生产建议保持独立随机值。
+- `APISIX_MCP_KEY` / `APISIX_SANDBOX_KEY` / `CONTENT_MCP_SERVICE_KEY`：`bash scripts/init-env.sh` 自动生成，**无需手工填写**（旧 `.env` 可能缺失）；`MCP_KEY_VERIFY_KEY`（管理台动态 MCP Key 校验，Compose 可选、启用动态 Key 时必填）同样由脚本生成。**K8s 必填**：APISIX / app-ts / app-content-mcp / app-sandbox 清单使用必需 `secretKeyRef`，缺失会 `CreateContainerConfigError`。**Compose 可选独立**：`APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY` 留空时回落 `APISIX_CONSUMER_KEY`，`CONTENT_MCP_SERVICE_KEY` 留空时回落 `APISIX_MCP_KEY`（旧 `.env` 兼容）；三者共用同一 key 可能相互覆盖并导致 MCP/沙箱/会员查询 403，且入站 MCP key 会同时具备 APISIX 内部路由权限，生产建议保持独立随机值。
 - 容器重建才读取新 env：改 `.env` 后 `docker compose up -d <服务>`。
 
 ## 4. Profiles 与启动

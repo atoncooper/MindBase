@@ -59,6 +59,11 @@ func TestDefaultYAMLParsesAndCarriesPayDefaults(t *testing.T) {
 	if cfg.SandboxAdmin.BaseURL != "https://app-sandbox:8443" || cfg.SandboxAdmin.Token != "" {
 		t.Fatalf("sandbox_admin defaults: %+v", cfg.SandboxAdmin)
 	}
+	// MCP key verification ships empty (fail closed: /internal/mcp-keys/verify
+	// answers 503 until APPADMIN__MCP__VERIFY_KEY is injected).
+	if cfg.MCP.VerifyKey != "" {
+		t.Fatalf("mcp.verify_key must default to empty: %q", cfg.MCP.VerifyKey)
+	}
 	// Server TLS stays off by default but ships the mounted-cert paths.
 	if cfg.Server.TLS.Enabled || cfg.Server.TLS.Cert != "/app/certs/server.crt" ||
 		cfg.Server.TLS.Key != "/app/certs/server.key" {

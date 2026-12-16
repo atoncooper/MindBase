@@ -34,6 +34,13 @@ const ACTION_META: Record<string, { label: string; color: string }> = {
   account_create: { label: "新建账户", color: "cyan" },
   account_password_reset: { label: "重置账户密码", color: "gold" },
   account_delete: { label: "删除账户", color: "red" },
+  // MCP API Key 生命周期（app-admin 直管 mcp_api_keys）
+  mcp_key_create: { label: "创建 MCP 密钥", color: "cyan" },
+  mcp_key_update: { label: "修改 MCP 密钥", color: "blue" },
+  mcp_key_disable: { label: "禁用 MCP 密钥", color: "orange" },
+  mcp_key_enable: { label: "启用 MCP 密钥", color: "green" },
+  mcp_key_revoke: { label: "吊销 MCP 密钥", color: "red" },
+  mcp_key_rotate: { label: "轮换 MCP 密钥", color: "purple" },
   // 沙箱控制层写操作（app-admin 代理 + 双审计）
   "sandbox.execution.cancel": { label: "取消执行", color: "orange" },
   "sandbox.lease.release": { label: "回收租约", color: "orange" },
@@ -69,6 +76,12 @@ const ACTION_OPTIONS = [
   { value: "account_create", label: "新建账户" },
   { value: "account_password_reset", label: "重置账户密码" },
   { value: "account_delete", label: "删除账户" },
+  { value: "mcp_key_create", label: "创建 MCP 密钥" },
+  { value: "mcp_key_update", label: "修改 MCP 密钥" },
+  { value: "mcp_key_disable", label: "禁用 MCP 密钥" },
+  { value: "mcp_key_enable", label: "启用 MCP 密钥" },
+  { value: "mcp_key_revoke", label: "吊销 MCP 密钥" },
+  { value: "mcp_key_rotate", label: "轮换 MCP 密钥" },
   { value: "sandbox.execution.cancel", label: "取消执行" },
   { value: "sandbox.lease.release", label: "回收租约" },
   { value: "sandbox.console.exec", label: "运维终端执行命令" },
@@ -86,6 +99,7 @@ const TARGET_TYPE_LABEL: Record<string, string> = {
   admin_user: "账户",
   pay_refund: "退款单",
   pay_product: "商品",
+  mcp_key: "MCP 密钥",
   session: "会话",
   sandbox_execution: "沙箱执行",
   sandbox_lease: "沙箱租约",
@@ -219,6 +233,80 @@ function productAuditDetail(action: string, raw: string): string {
   return raw;
 }
 
+/** MCP 密钥审计 detail 的字段解析与可读化（detail 为 key=value 串，name / callerName / reason 可能含空格）。 */
+function mcpCallerTypeLabel(value: string): string {
+  if (value === "service") return "服务";
+  if (value === "external") return "外部";
+  return value || "-";
+}
+
+const MCP_UPDATE_FIELD_LABEL: Record<string, string> = {
+  name: "名称",
+  allowedTools: "允许工具",
+  expiresAt: "过期时间",
+};
+
+function mcpKeyAuditDetail(action: string, raw: string): string {
+  if (!raw) return "-";
+  if (action === "mcp_key_create") {
+    // detail = "name=... callerType=... callerName=... boundUid=<uid|none> keyPrefix=... allowedTools=<csv>"
+    const m = raw.match(
+      /^name=(.*?)\s+callerType=(\S+)\s+callerName=(.*?)\s+boundUid=(\S+)\s+keyPrefix=(\S+)\s+allowedTools=(.*)$/,
+    );
+    if (!m) return raw;
+    const [, name, callerType, callerName, boundUid, keyPrefix, allowedTools] = m;
+    return [
+      `密钥 ${keyPrefix}（${name}）`,
+      `调用方 ${mcpCallerTypeLabel(callerType)}/${callerName || "-"}`,
+      boundUid && boundUid !== "none" ? `绑定 UID ${boundUid}` : "",
+      `允许工具 ${allowedTools || "-"}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (action === "mcp_key_update") {
+    // detail = "fields=<changed csv>[ name=...][ allowedTools=...][ expiresAt=...]"；仅包含发生变化的字段。
+    const fields = raw.match(/^fields=(\S*)/)?.[1] ?? "";
+    const rest = raw.replace(/^fields=\S*\s*/, "");
+    const name = rest.match(/(?:^|\s)name=(.*?)(?=\s+(?:allowedTools|expiresAt)=|$)/)?.[1]?.trim();
+    const allowedTools = rest.match(/(?:^|\s)allowedTools=(.*?)(?=\s+(?:name|expiresAt)=|$)/)?.[1]?.trim();
+    const expiresAt = rest.match(/(?:^|\s)expiresAt=(\S+)/)?.[1];
+    const changed = fields
+      .split(",")
+      .filter(Boolean)
+      .map((field) => MCP_UPDATE_FIELD_LABEL[field] ?? field)
+      .join("、");
+    const parts = [changed ? `修改策略（${changed}）` : "修改策略"];
+    if (name) parts.push(`名称 ${name}`);
+    if (allowedTools) parts.push(`允许工具 ${allowedTools}`);
+    if (expiresAt) parts.push(`过期时间 ${expiresAt === "null" ? "永不过期" : formatTime(expiresAt)}`);
+    return parts.length > 1 ? parts.join(" · ") : raw;
+  }
+  if (action === "mcp_key_disable" || action === "mcp_key_enable") {
+    const m = raw.match(/^name=(.*?)\s+callerType=(\S+)\s+callerName=(.*?)\s+keyPrefix=(\S+)$/);
+    if (!m) return raw;
+    const [, name, callerType, callerName, keyPrefix] = m;
+    const label = action === "mcp_key_disable" ? "禁用密钥" : "启用密钥";
+    return `${label} ${keyPrefix}（${name}）· 调用方 ${mcpCallerTypeLabel(callerType)}/${callerName || "-"}`;
+  }
+  if (action === "mcp_key_revoke") {
+    const m = raw.match(/^name=(.*?)\s+reason=(.*?)\s+keyPrefix=(\S+)$/);
+    if (!m) return raw;
+    const [, name, reason, keyPrefix] = m;
+    const note = reason && reason !== "none" ? ` · 原因：${reason}` : "";
+    return `吊销密钥 ${keyPrefix}（${name}）${note}`;
+  }
+  if (action === "mcp_key_rotate") {
+    const m = raw.match(
+      /^old=(\S+)\s+new=(\S+)\s+graceSeconds=(\d+)\s+name=(.*?)\s+keyPrefix=(\S+)$/,
+    );
+    if (!m) return raw;
+    const [, oldId, newId, graceSeconds, name, keyPrefix] = m;
+    return `轮换密钥 ${keyPrefix}（${name}）· 旧 ${oldId} → 新 ${newId} · 宽限期 ${graceSeconds} 秒`;
+  }
+  return raw;
+}
+
 /** 把后端 audit.detail 的原始串按 action 解释成审核员一眼能读懂的信息。 */
 function prettyDetail(item: AuditItem): string {
   const raw = (item.detail ?? "").trim();
@@ -303,6 +391,13 @@ function prettyDetail(item: AuditItem): string {
     case "pay_product_disable":
     case "pay_product_delete":
       return productAuditDetail(item.action, raw);
+    case "mcp_key_create":
+    case "mcp_key_update":
+    case "mcp_key_disable":
+    case "mcp_key_enable":
+    case "mcp_key_revoke":
+    case "mcp_key_rotate":
+      return mcpKeyAuditDetail(item.action, raw);
     case "sandbox.console.exec": {
       // detail = "lease_id=.. timeout=.. cmd=.."
       const cmd = raw.match(/cmd=([\s\S]*)$/)?.[1]?.trim();
@@ -428,6 +523,13 @@ export default function Audit() {
             </Tooltip>
           );
         }
+        if (r.targetType === "mcp_key" && r.targetId) {
+          return (
+            <Tooltip title={r.targetId} placement="topLeft">
+              <span style={{ wordBreak: "break-all" }}>MCP 密钥 {r.targetId}</span>
+            </Tooltip>
+          );
+        }
         if (r.targetType || r.targetId) {
           const typeLabel = TARGET_TYPE_LABEL[r.targetType ?? ""] ?? r.targetType ?? "-";
           return typeLabel + "#" + (r.targetId ?? "-");
@@ -457,7 +559,7 @@ export default function Audit() {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="审核操作、内容预览、支付运营（补偿开通/退款复核）、账户管理、登录与改密都会记入本日志；点击「分享 #ID」「会员 #UID」可直接打开对应详情。"
+        message="审核操作、内容预览、支付运营（补偿开通/退款复核）、账户管理、MCP 密钥管理、登录与改密都会记入本日志；点击「分享 #ID」「会员 #UID」可直接打开对应详情。"
       />
       <Space wrap style={{ marginBottom: 16 }}>
         <Select

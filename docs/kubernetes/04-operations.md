@@ -140,7 +140,8 @@ kubectl -n mind-base get configmap mysql-init-sql mysql-conf mongo-conf redis-co
 | 数据库密码 | 先在库内 `ALTER USER`/改密 → 更新 Secret → 重启服务 | PostgreSQL 仅首次 initdb 读 `POSTGRES_PASSWORD`；MySQL/Mongo 同理 |
 | MinIO 根凭证 | 需在 MinIO 侧变更/重建数据（或通过 MinIO 管理方式）并同步 `mindbase-env` → 重启 app-ts/app-cloud/app-sandbox | 根账号变更涉及 MinIO 数据目录认证；最稳妥是维护窗口重建/迁移 |
 | `AI_GATEWAY__API_KEY` | 与 Higress consumer key 同步更新 Secret → 重启 app-ts/app-cloud/app-user | 外部网关需同样更新 |
-| `APP_CLOUD_ATTEST_SECRET` / `APP_CLOUD_ADMIN_REVIEW_TOKEN` / `SANDBOX_ADMIN_TOKEN` / `MINIO_EVENT_TOKEN` / `CONTENT_MCP_AUTH_TOKEN` | 更新 Secret → 重启相关双边服务（app-cloud/app-admin/app-sandbox 等） | 必须成对一致，否则 401/403 或能力禁用 |
+| `APP_CLOUD_ATTEST_SECRET` / `APP_CLOUD_ADMIN_REVIEW_TOKEN` / `SANDBOX_ADMIN_TOKEN` / `MINIO_EVENT_TOKEN` / `CONTENT_MCP_SERVICE_KEY` / `CONTENT_MCP_AUTH_TOKEN` | 更新 Secret → 重启相关双边服务（app-cloud/app-admin/app-sandbox 等） | 必须成对一致，否则 401/403 或能力禁用 |
+| `MCP_KEY_VERIFY_KEY` | 更新 Secret → 重启 app-admin 与 app-content-mcp | 两端必须一致；留空/不一致时动态 MCP Key 校验失败（旧静态 key 不受影响） |
 | `OPENSANDBOX_API_KEY` | 更新 `opensandbox-system` 与 `mind-base` 两个 Secret，重启 server 与 app-sandbox | 见 [components/opensandbox.md](components/opensandbox.md) |
 | 主密钥 `api-key-encryption-key` | **不能只换 Secret**；需先用旧密钥解密、用新密钥重加密存量数据（明文提取码/敏感设置等），再切换 | 轮换前备份；丢失主密钥将无法解密已有数据 |
 | `APPADMIN__SEED__PASSWORD` | 必须为强口令（不能等于 `app-admin`）；缺失、为空或等于 `app-admin` 时 app-admin 启动失败（fail-closed）；仅首次种子账户生效，之后在管理台改密 | 修改 Secret 不会重置已存在账户；改后需重启 Deployment |

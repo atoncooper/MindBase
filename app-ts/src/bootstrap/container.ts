@@ -613,6 +613,7 @@ export async function bootstrap() {
         name: "content",
         url: config.contentMcp.url,
         timeoutMs: config.contentMcp.timeoutMs,
+        maxResponseBytes: config.contentMcp.maxResponseBytes,
         defaultHeaders: contentMcpHeaders,
       })
     : null;
@@ -1291,6 +1292,7 @@ export async function bootstrap() {
     // uid 走 X-Uid
     const registered = await registerMcpTools(registry, contentMcp, {
       maxContentChars: config.contentMcp.maxContentChars,
+      discovery: config.contentMcp.discovery,
       discoveryUid: "1",
       includeToolNames: CONTENT_MCP_BOARD_TOOL_NAMES,
     });
@@ -1319,10 +1321,12 @@ export async function bootstrap() {
           name: server.name,
           url: server.url,
           timeoutMs: server.timeoutMs,
+          maxResponseBytes: config.externalMcp.maxResponseBytes,
           defaultHeaders: server.headers ?? {},
         });
         const tools = await createMcpTools(client, {
           maxContentChars: config.externalMcp.maxContentChars,
+          untrusted: true,
           toolPrefix: prefix,
           ...(server.includeTools.length > 0 ? { includeToolNames: server.includeTools } : {}),
           ...(server.discoveryUid ? { discoveryUid: server.discoveryUid } : {}),

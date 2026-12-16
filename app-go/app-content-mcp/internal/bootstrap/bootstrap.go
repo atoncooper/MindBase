@@ -38,7 +38,20 @@ const (
 // NewServer builds the single MCP server with all content-domain tools,
 // resources and prompts registered. Registration only wires handlers; no
 // upstream call is made until a tool is invoked.
+//
+// Discovery bounds: the registered set is static at startup (12 tools, 3
+// prompts, 1 resource template), and mcp-go is configured with a per-page
+// pagination limit (cfg.Server.MaxToolsPerPage, default 50) so tools/list
+// (and the other list methods) return bounded pages with nextCursor when the
+// set ever grows. With the default 50 the existing 12 tools/3 prompts still
+// come back in one page unchanged. resources/list is populated by the
+// request-time hook and remains independently capped at 1000 entries.
 func NewServer(cfg *config.Config) *server.MCPServer {
+	maxToolsPerPage := cfg.Server.MaxToolsPerPage
+	if maxToolsPerPage < 1 {
+		maxToolsPerPage = config.DefaultMaxToolsPerPage
+	}
+
 	// One upstream client per domain: same gateway base + consumer key, and
 	// each call still carries the acting uid (service mode per request,
 	// bearer mode from config).
@@ -50,10 +63,27 @@ func NewServer(cfg *config.Config) *server.MCPServer {
 	// fan-out); the registration set itself never changes at runtime.
 	hooks := &server.Hooks{}
 
-	// Least privilege for external hosts: when a bearer token is pinned to a
-	// tool subset, hide the rest from tools/list too (calling one is rejected
-	// by kit.Wrap). Service mode keeps the full surface.
+	// Least privilege: a restricted credential (admin-issued key with an
+	// allowlist) or a legacy bearer token pinned to a tool subset has the rest
+	// of the tools hidden from tools/list (calling one is rejected by kit.Wrap).
+	// Legacy service mode keeps the full surface.
 	hooks.AddAfterListTools(func(ctx context.Context, _ any, _ *mcp.ListToolsRequest, result *mcp.ListToolsResult) {
+		// Defense in depth for the per-page bound: mcp-go already paginates
+		// in handleListTools before this hook; capping again guarantees the
+		// response never exceeds the configured page size.
+		if len(result.Tools) > maxToolsPerPage {
+			result.Tools = result.Tools[:maxToolsPerPage]
+		}
+		if _, restricted := identity.ToolAllowlist(ctx); restricted {
+			kept := result.Tools[:0]
+			for _, tool := range result.Tools {
+				if identity.ToolAllowed(ctx, tool.Name) {
+					kept = append(kept, tool)
+				}
+			}
+			result.Tools = kept
+			return
+		}
 		if identity.ModeFromContext(ctx) != identity.ModeBearer || len(cfg.Server.BearerAllowedTools) == 0 {
 			return
 		}
@@ -76,6 +106,9 @@ func NewServer(cfg *config.Config) *server.MCPServer {
 		// subscribe off (no change feed from app-content); listChanged off
 		// (static registration set, the list is refreshed per-request via hooks).
 		server.WithResourceCapabilities(false, false),
+		// Cursor pagination for list methods, bounded per page. 12 tools fit
+		// in the default 50-entry page, so existing clients are unaffected.
+		server.WithPaginationLimit(maxToolsPerPage),
 		server.WithHooks(hooks),
 	)
 

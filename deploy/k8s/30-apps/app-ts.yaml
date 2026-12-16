@@ -99,13 +99,13 @@ spec:
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: APISIX_CONSUMER_KEY }
             # MCP 桥（board/note/quiz 三域已合并为 app-content-mcp 单服务，单端口 8019）：
-            # 凭证使用服务模式 X-Api-Key，对应 internal_mcp consumer 的 APISIX_MCP_KEY，
-            # 与 app-content-mcp 的 CONTENTMCP__SERVER__SERVICE_API_KEY 保持一致。
+            # 入站服务凭据来自 Secret 的 CONTENT_MCP_SERVICE_KEY，与 app-content-mcp 的
+            # CONTENTMCP__SERVER__SERVICE_API_KEY 一致；它不再复用上游出站 key APISIX_MCP_KEY。
             - name: CONTENT_MCP__URL
               value: "http://app-content-mcp:8019/mcp"
             - name: CONTENT_MCP__API_KEY
               valueFrom:
-                secretKeyRef: { name: mindbase-env, key: APISIX_MCP_KEY }
+                secretKeyRef: { name: mindbase-env, key: CONTENT_MCP_SERVICE_KEY }
             # .env 使用 MINIO_ACCESS_KEY/MINIO_SECRET_KEY；服务读取 MINIO__* 变量。
             - name: MINIO__ACCESS_KEY
               valueFrom:

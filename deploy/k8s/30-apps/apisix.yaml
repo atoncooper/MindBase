@@ -61,8 +61,9 @@ spec:
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: APISIX_CONSUMER_KEY }
             # 分域 M2M consumer key（internal_mcp / internal_sandbox），必须与以下组件保持一致：
-            # app-content-mcp（CONTENTMCP__UPSTREAM__API_KEY / SERVICE_API_KEY）、
-            # app-ts（CONTENT_MCP__API_KEY / SANDBOX__API_KEY）、
+            # app-content-mcp（仅 CONTENTMCP__UPSTREAM__API_KEY 使用 APISIX_MCP_KEY；
+            # 其入站 SERVICE_API_KEY 来自独立的 CONTENT_MCP_SERVICE_KEY）、
+            # app-ts（SANDBOX__API_KEY；其 CONTENT_MCP__API_KEY 使用独立的 CONTENT_MCP_SERVICE_KEY）、
             # app-sandbox（SANDBOX__AUTH__API_KEY）。使用必需 secretKeyRef：Secret 缺键时
             # Pod 报 CreateContainerConfigError，避免静默回落共享 key 导致重复 key 覆盖。
             # 三个 key 必须互不相同（render-config.sh 会输出告警）。

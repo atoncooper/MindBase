@@ -16,6 +16,8 @@ APISIX 启动时从环境变量渲染消费者配置。排查 401 或 403 时先
 
 以下章节记录动态签发、审计和吊销方案，完整目标尚未实施。当前已落地的消费者和白名单变更见第 16 节。
 
+> MCP 入站动态 Key（管理台「MCP Key」、app-admin 自有 `mcp_api_keys` 表、app-content-mcp 短缓存校验）是独立的 MCP 专用实现，不复用本文 §8/§9 规划的 app-user 服务 Key 体系；详见 [MCP API Key 管理](../mcp-api-keys.md)。
+
 > 2026-11-08 更新：原 `app-board-mcp` / `app-note-mcp` / `app-quiz-mcp` 三个 MCP server 已合并为
 > **`app-content-mcp`**（8019，12 工具），本文涉及 MCP 的示例统一改为该单一服务（可声明三条 internal 路由的 scope）。
 
@@ -225,7 +227,7 @@ consumers:
    （⚠️ 由 app-user（auth 域）签发，勿手工造值；`APISIX_CONSUMER_KEY` 标记 deprecated 保留一个周期）。
 3. 各服务 compose env 替换：
    - backend：`APISIX_CONSUMER_KEY` → `APISIX_KEY_BACKEND`（消费点：app-content-mcp
-   - app-content-mcp：`CONTENTMCP__UPSTREAM__API_KEY` / `CONTENTMCP__SERVER__SERVICE_API_KEY`
+   - app-content-mcp：`CONTENTMCP__UPSTREAM__API_KEY`（来自 `APISIX_MCP_KEY`）与 `CONTENTMCP__SERVER__SERVICE_API_KEY`（来自 `CONTENT_MCP_SERVICE_KEY`）
      ← `APISIX_KEY_CONTENT_MCP`（一个 key 覆盖 board/note/quiz 三条 internal 路由 scope）；
 4. 上线顺序：签发 → 渲染 APISIX 并 reload（此时新旧 key 并存：旧 consumer
    `internal` 保留）→ 逐服务滚动替换 env 并重启 → 全部完成后删 `internal`
@@ -327,8 +329,9 @@ consumers:
 |---|---|---|
 | app-ts | `APP_TASK__API_KEY` | `${APISIX_TS_KEY:-${APISIX_CONSUMER_KEY}}` |
 | app-ts | `SANDBOX__API_KEY` | `${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY}}` |
-| app-ts | `CONTENT_MCP__API_KEY` | `${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY}}` |
-| app-content-mcp | `CONTENTMCP__UPSTREAM__API_KEY` / `CONTENTMCP__SERVER__SERVICE_API_KEY` | `${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY}}` |
+| app-ts | `CONTENT_MCP__API_KEY` | `${CONTENT_MCP_SERVICE_KEY:-${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY}}}` |
+| app-content-mcp | `CONTENTMCP__UPSTREAM__API_KEY` | `${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY}}` |
+| app-content-mcp | `CONTENTMCP__SERVER__SERVICE_API_KEY` | `${CONTENT_MCP_SERVICE_KEY:-${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY}}}` |
 | app-sandbox | `SANDBOX__AUTH__API_KEY` | `${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY}}` |
 
 app-ts 的其余 M2M 调用（app-user/app-cloud 直连、app-pay/quiz 经网关）继续使用

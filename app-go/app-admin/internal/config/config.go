@@ -38,8 +38,10 @@ type Config struct {
 	CloudReview CloudReviewConfig `yaml:"cloud_review"`
 	// SandboxAdmin — app-sandbox internal admin plane (see SandboxAdminConfig).
 	SandboxAdmin SandboxAdminConfig `yaml:"sandbox_admin"`
-	Seed         SeedConfig         `yaml:"seed"`
-	Log          LogConfig          `yaml:"log"`
+	// MCP — outbound MCP API key verification (see MCPConfig).
+	MCP  MCPConfig  `yaml:"mcp"`
+	Seed SeedConfig `yaml:"seed"`
+	Log  LogConfig  `yaml:"log"`
 }
 
 type AppConfig struct {
@@ -161,6 +163,14 @@ type CloudReviewConfig struct {
 type SandboxAdminConfig struct {
 	BaseURL string `yaml:"base_url"`
 	Token   string `yaml:"token"`
+}
+
+// MCPConfig wires the internal MCP API key verification endpoint
+// (/internal/mcp-keys/verify) used by app-content-mcp. VerifyKey is the shared
+// secret app-content-mcp sends in X-Internal-Key; empty disables verification
+// (the endpoint answers 503, fail closed) without blocking startup.
+type MCPConfig struct {
+	VerifyKey string `yaml:"verify_key"` // APPADMIN__MCP__VERIFY_KEY
 }
 
 // PayConfig configures the payment-operations console.
@@ -358,6 +368,9 @@ func applyEnvOverrides(cfg *Config) {
 	if v := get("APPADMIN__SANDBOX_ADMIN__TOKEN"); v != "" {
 		cfg.SandboxAdmin.Token = v
 	}
+	if v := get("APPADMIN__MCP__VERIFY_KEY"); v != "" {
+		cfg.MCP.VerifyKey = v
+	}
 	// Payment operations: second database + grant quota + refund-review upstream.
 	if v := get("APPADMIN__PAY_RDBMS__URL"); v != "" {
 		cfg.PayRDBMS.URL = v
@@ -450,6 +463,9 @@ func Validate(cfg *Config) error {
 	// one, but blocking the whole console over an optional feature is worse —
 	// NormalizeCloudReview / NormalizeSandboxAdmin (called by main) clear the
 	// mismatch and disable that plane with a warning instead.
+	// The MCP verify key is likewise optional here: an empty value leaves the
+	// internal verification endpoint answering 503 while the rest of the console
+	// keeps serving (main logs a warning at startup).
 	return nil
 }
 

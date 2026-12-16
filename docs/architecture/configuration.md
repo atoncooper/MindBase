@@ -70,13 +70,13 @@ APISIX consumer key、支付/支付宝密钥、沙箱与 MCP 令牌等，见
 
 | 服务 | 配置入口 | env 前缀 | 敏感值占位符 |
 |------|---------|---------|------|
-| app-ts | `app-ts/src/config/`（`default.yaml` + loader；`postgres:` 连接 + `vector:` 表/索引段） | 无前缀（如 `POSTGRES__*`、`VECTOR__INDEX_MODE`、`REDIS__URL`、`MONGO__URI`） | `AI_GATEWAY__*`（**唯一模型凭证**；OCR/embedding/rerank 复用）；`POSTGRES__PASSWORD` |
+| app-ts | `app-ts/src/config/`（`default.yaml` + loader；`postgres:` 连接 + `vector:` 表/索引段） | 无前缀（如 `POSTGRES__*`、`VECTOR__INDEX_MODE`、`REDIS__URL`、`MONGO__URI`） | `AI_GATEWAY__*`（**唯一模型凭证**；OCR/embedding/rerank 复用）；`POSTGRES__PASSWORD`；`CONTENT_MCP__API_KEY`（入站 MCP 服务 key，可由管理台动态 Key 或 `CONTENT_MCP_SERVICE_KEY` 提供） |
 | app-user | `app-go/app-user/default.yaml`（服务根目录，embed 进二进制；单文件含 auth/settings 两段） | `APPAUTH__`（auth）/ `APPSETTINGS__`（settings） | auth：`EMAIL__*`/`REDIS__URL`；settings：`RDBMS__URL`/`MINIO__*`/`AI_GATEWAY__*`；主密钥走 `_FILE` |
 | app-cloud | `app-go/app-cloud/internal/config/default.yaml` | `APPCLOUD__` | `MINIO__*`/`AI_GATEWAY__*`/`MONGO__URI`/`REDIS__URL`；AI 核心调用 app-ts（`APPCLOUD__APP_TS__*`）；提取码加密密钥走 `_FILE`（同 app-user 主密钥） |
 | app-content | `app-go/app-content/default.yaml`（服务根目录，embed；进程级 + 唯一 database 段 + quiz 参数） | `CONTENT__`（数据源 `CONTENT__DATABASE__*`；旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 兼容但须一致） | `RDBMS__URL`/`MONGO__URI`/`REDIS__URL` 仍可作为共享来源；TLS 走 `CONTENT__SERVER__TLS__*` |
-| app-content-mcp（内容域 MCP：board/note/quiz 12 工具） | 代码内默认值（少量 env，无 embed YAML） | `CONTENTMCP__`（三域共用一份） | `APISIX_MCP_KEY`（经 compose 注入 `CONTENTMCP__UPSTREAM__API_KEY` / `...__SERVICE_API_KEY`） |
+| app-content-mcp（内容域 MCP：board/note/quiz 12 工具） | 代码内默认值（少量 env，无 embed YAML） | `CONTENTMCP__`（三域共用一份） | `APISIX_MCP_KEY`（compose 注入上游 `CONTENTMCP__UPSTREAM__API_KEY`）；`CONTENT_MCP_SERVICE_KEY`（旧静态入站 `SERVICE_API_KEY`）；`MCP_KEY_VERIFY_KEY`（动态 Key 校验 `CONTENTMCP__KEYSERVICE__API_KEY`，详见 [MCP API Key 管理](../mcp-api-keys.md)） |
 | app-pay | `application.yaml` + docker/test profile 变体（Flyway 管 schema） | 经 `${VAR:默认}` 占位符 | `PAY_MYSQL_*`/`ALIPAY_*`/`PAY_TLS_*` |
-| app-admin | `app-go/app-admin/default.yaml`（embed）+ `-config` 覆盖层 | `APPADMIN__` | `APPADMIN__RDBMS__URL`；`APPADMIN__SEED__USERNAME`/`APPADMIN__SEED__PASSWORD`（种子账户）；`APPADMIN__SESSION__TTL_MINUTES`；支付运营 `APPADMIN__PAY_RDBMS__URL`/`APPADMIN__PAY__OPS__KEY`/`APPADMIN__PAY__AUDIT_FILE` |
+| app-admin | `app-go/app-admin/default.yaml`（embed）+ `-config` 覆盖层 | `APPADMIN__` | `APPADMIN__RDBMS__URL`；`APPADMIN__SEED__USERNAME`/`APPADMIN__SEED__PASSWORD`（种子账户）；`APPADMIN__SESSION__TTL_MINUTES`；`APPADMIN__MCP__VERIFY_KEY`（内部 MCP Key 校验）；支付运营 `APPADMIN__PAY_RDBMS__URL`/`APPADMIN__PAY__OPS__KEY`/`APPADMIN__PAY__AUDIT_FILE` |
 | frontend | 构建期 `NEXT_PUBLIC_API_URL`/`NEXT_PUBLIC_APISIX_HOST`（compose 插值）；运行时 `SHARE_DOMAIN`/`SHARE_PUBLIC_IP`（分享域名链，见 [根 README](../../README.md)） | — | — |
 
 app-user 单进程监听 8006，认证与设置共用该端口。

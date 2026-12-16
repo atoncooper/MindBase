@@ -8,6 +8,7 @@ import Accounts from "./pages/Accounts";
 import Activation from "./pages/Activation";
 import Audit from "./pages/Audit";
 import Login from "./pages/Login";
+import McpKeys from "./pages/McpKeys";
 import Sandbox from "./pages/Sandbox";
 import Shares from "./pages/Shares";
 import Users from "./pages/Users";
@@ -62,6 +63,7 @@ export default function App() {
           <Route path="pay/refunds" element={<Refunds />} />
           {/* 统一控制台账户管理 */}
           <Route path="accounts" element={<Accounts />} />
+          <Route path="mcp-keys" element={<McpKeys />} />
           <Route path="audit" element={<Audit />} />
           <Route path="*" element={<Navigate to="/shares" replace />} />
         </Route>
