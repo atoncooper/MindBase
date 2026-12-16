@@ -1,4 +1,4 @@
--- V7: 加固（2026-11）
+-- V7: P0-P2 加固（2026-11）
 -- 1) 未支付订单上限原子化：open_slot 唯一槽位（uid + slot 唯一，slot 仅在 CREATED 期间占用，
 --    进入 PAID/CLOSED 时置 NULL）。并发建单不再依赖“先 count 再 insert”的非原子检查。
 -- 2) 兜底任务公平调度：last_checked_at（最近一次被任务处理的时间）+ delivery_attempts（交付补偿次数），

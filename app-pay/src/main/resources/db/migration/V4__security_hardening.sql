@@ -1,4 +1,4 @@
--- V4: 安全加固（2026-10）
+-- V4: 安全加固（P1/P2，2026-10）
 -- 1) 退款双人复核（maker-checker）：/internal/pay/orders/{orderNo}/refund 第一次调用只登记
 --    PENDING 请求（maker），由第二操作人（checker，!= maker）confirm 后才进入既有
 --    REFUNDING -> REFUNDED 流程；PENDING/APPROVED/REJECTED 全程留痕，幂等可重放。
