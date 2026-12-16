@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 写作交付检查面板（plan/1.0.25 P1）：合规检查 / 模拟审稿 / 语言检查 / 引用渲染预览 / PDF 导出。
+ * 写作交付检查面板：合规检查 / 模拟审稿 / 语言检查 / 引用渲染预览 / PDF 导出。
  *
  * 后端（app-ts academic-writing routes）：
  * - POST /academic/documents/:id/compliance（POST 别名；GET 为主）
@@ -122,7 +122,7 @@ export function DocumentChecks({
     const [renderOpen, setRenderOpen] = useState(false);
     const [renderPlain, setRenderPlain] = useState(false);
     const [copyHint, setCopyHint] = useState<string | null>(null);
-    // AI 科研助手（plan/1.0.27）：审阅 / 引用推荐均为只读建议，弹窗内自行请求
+    // AI 科研助手：审阅 / 引用推荐均为只读建议，弹窗内自行请求
     const [aiReviewOpen, setAiReviewOpen] = useState(false);
     const [aiCitationOpen, setAiCitationOpen] = useState(false);
 
@@ -269,7 +269,7 @@ export function DocumentChecks({
                 })}
             </div>
 
-            {/* AI 科研助手（plan/1.0.27）：只读建议；插入引用复用父组件光标逻辑 */}
+            {/* AI 科研助手：只读建议；插入引用复用父组件光标逻辑 */}
             <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border-subtle pt-3">
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-tertiary">
                     <Sparkles className="h-3.5 w-3.5" />

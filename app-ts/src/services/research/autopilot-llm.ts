@@ -1,5 +1,5 @@
 /**
- * LLM Autopilot suggestion mode (research P2 item 13).
+ * LLM Autopilot suggestion mode.
  *
  * Sits on top of the deterministic ResearchAutopilotService: instead of
  * executing anything, a tick reads the project state (stage/gates/recent

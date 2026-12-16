@@ -232,7 +232,7 @@ function newLiteratureEntry(
     ...(input.qualityScore !== undefined ? { qualityScore: input.qualityScore } : {}),
     ...(input.extraction !== undefined ? { extraction: { ...input.extraction } } : {}),
     ...(input.fullTextUrl !== undefined ? { fullTextUrl: input.fullTextUrl } : {}),
-    // plan/1.0.29: persisted full text is always clamped, whatever the caller sent.
+    // Persisted full text is always clamped, whatever the caller sent.
     ...(input.fullText !== undefined
       ? { fullText: clampAcademicLiteratureFullText(input.fullText) }
       : {}),
@@ -906,7 +906,7 @@ export class MemoryAcademicStore
   /**
    * Library listing: newest import first; citeKey tie-breaks equal importedAt
    * stamps. Rows are projected through toLiteratureListEntry, so the fullText body
-   * is NEVER part of a list response (plan/1.0.29) — only hasFullText/fullTextChars.
+   * is NEVER part of a list response — only hasFullText/fullTextChars.
    */
   private listLiterature(uid: string, projectId: string): AcademicLiteratureListEntry[] {
     return this.literatureFor(uid, projectId)

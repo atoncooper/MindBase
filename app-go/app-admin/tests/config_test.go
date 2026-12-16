@@ -205,7 +205,7 @@ func TestApplyPayEnvOverrides(t *testing.T) {
 	}
 }
 
-// Phase 2 HTTPS listener: APPADMIN__SERVER__TLS__* maps onto server.tls, and
+// HTTPS listener: APPADMIN__SERVER__TLS__* maps onto server.tls, and
 // enabling TLS without both PEM paths fails validation (fail loud at startup).
 func TestApplyServerTLSEnvOverrides(t *testing.T) {
 	t.Setenv("APPADMIN__SERVER__TLS__ENABLED", "true")

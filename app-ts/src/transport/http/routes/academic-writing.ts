@@ -1,5 +1,5 @@
 /**
- * /academic/* writing-delivery REST surface (1.0.25 P1).
+ * /academic/* writing-delivery REST surface.
  *
  * Registered by the composition root only; the route layer stays thin:
  * uid comes from the gateway request context (X-Uid), domain work lives in

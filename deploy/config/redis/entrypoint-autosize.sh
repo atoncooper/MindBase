@@ -2,8 +2,8 @@
 # =============================================================================
 # Redis 7 — container entrypoint: maxmemory from cgroup maxMem
 # =============================================================================
-# 生产标准：maxmemory = 容器内存上限 × 70%（至少 64MB），策略 noeviction——
-# Redis 里存的是登录会话/配额预占/事件，宁可写失败（OOM 报错）也不能静默驱逐。
+# 生产标准：maxmemory = 容器内存上限 × 70%（至少 64MB），策略为 noeviction。
+# Redis 存储登录会话、配额预占与事件；写满时应返回 OOM 错误，不得静默驱逐。
 # 静态配置在 REDIS_CONF（TLS 或明文），本脚本只补容量参数；口令仍来自 .env。
 #
 # 覆盖：REDIS_MAXMEMORY_MB=768 REDIS_MAXMEMORY_POLICY=allkeys-lru

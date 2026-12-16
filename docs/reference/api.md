@@ -62,7 +62,7 @@ APISIX :9080（forward-auth / key-auth / 路由 / 限流）
 | `/cloud/*`、`/workspaces/*` | app-cloud | 分片上传 / 文件夹 / 配额 / 回收站 / 分享 / 处理状态 / AI 摘要 / 语义检索 / 相似文件（经 APISIX） |
 | `/skills/*` | app-ts | 技能安装 / 卸载 / 商店 |
 | `/pay/*` | app-pay | SKU / 订单 / 会员（HTTPS） |
-| `/preferences/*`、`/avatar/*` | app-user（8015 settings 路由） | 偏好 KV 与头像 |
+| `/preferences/*`、`/avatar/*` | app-user（8006，与 auth 同端口的 settings 路由） | 偏好 KV 与头像 |
 | `/academic/*` | app-ts | 科研项目 / 文献 / 文档章节 / BibTeX 与 Markdown/LaTeX 导出 / 项目事件 |
 | `/internal/*` | 各服务 | 服务间端点（key-auth）；不暴露到 OpenResty |
 | `/internal/sandbox/*` | app-sandbox | 沙箱执行面（app-ts 调）；管理面仅 app-admin 可调 |

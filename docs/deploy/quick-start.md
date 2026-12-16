@@ -1,105 +1,91 @@
-# 快速部署（单机 Docker Compose）
+# 在单机上部署 MindBase
 
-> 部署文档包 · 快速分册。目标：一台机器跑起主栈 + AI 网关，完成登录与最小验收。约 30–60 分钟。
-> 生产（TLS/备份/升级/验收）用 [standard.md](standard.md)；K8s 用 [K8s 手册](../kubernetes/README.md)；多包交付用 [packages.md](packages.md)。
+[部署选型](README.md) · [生产部署](standard.md) · [Kubernetes](../kubernetes/README.md)
 
-## 1. 前置
+本教程适用于在可信主机上从源码首次安装。完成后，你可以登录用户端、保存笔记、上传文档并验证带来源的回答。已有实例请转到[升级与回滚](standard.md)，保留原有凭据。
 
-- Docker 24+（含 Compose v2，建议 ≥2.20）；Linux/macOS/Windows Docker Desktop。
-- 最低 4C/8G/40GB；推荐 8C/16G/100GB+；80/443 空闲；能访问镜像源/GitHub。
+## 1. 准备环境
 
-```bash
-docker --version && docker compose version
-git clone https://github.com/atoncooper/MindBase.git && cd MindBase
-```
+准备 Git、Bash、Python 3、curl、Docker 和支持 `include` 的 Compose 插件。Windows 可使用启用了 Docker 集成的 WSL2。试用建议从 8 核、16 GB 内存和 100 GB 可用磁盘开始，实际需求取决于构建缓存、文件规模和并发量。
 
-## 2. 生成密钥与 `.env`
+默认入口会绑定宿主机 80、443，沙箱运行时会挂载 Docker socket。首次试用请限制外部访问。提前准备 Resend 或 Google OAuth 凭据。要验证 AI 功能，还需要能调用对话和向量模型的网关。
 
 ```bash
-bash scripts/init-env.sh          # 一键生成 .env + secrets/api_key_encryption_key
-docker compose config -q && echo 'compose config ok'
+docker version
+docker compose version
+python3 --version
+git clone https://github.com/atoncooper/MindBase.git
+cd MindBase
 ```
 
-脚本会复制 `.env.example`、生成随机网关/数据库/沙箱密钥与 DSN、创建主密钥并打印 **admin 初始密码**与 **AI 网关 key**；已有 `.env` 会拒绝覆盖（`--force` 可重建，但主密钥会保留）。需要 Python 3 / Git Bash（Windows 可用 WSL 或 Git Bash）。
+已有源码可跳过克隆。确认 `docker version` 能显示服务端信息，再继续。
 
-主密钥**部署后不可更换**（更换=已加密用户凭证/提取码无法恢复），请离线备份。`.env` 只放密钥/含密码连接串。
+## 2. 生成凭据并配置登录
 
-必填项（缺失会导致 compose 解析失败或功能不可用）：
-
-- 网关：`APISIX_CONSUMER_KEY`、`AI_GATEWAY__API_KEY`；
-- 数据库：`MYSQL_ROOT_PASSWORD`/`MYSQL_PASSWORD`、`PAY_MYSQL_ROOT_PASSWORD`/`PAY_MYSQL_PASSWORD`、`MONGO_PASSWORD`、`REDIS_PASSWORD`、`POSTGRES__PASSWORD`；
-- 连接串：`RDBMS__URL`（`mysql+aiomysql://mind_base:<PASS>@mysql:3306/mind_base`）、`REDIS__URL`（`rediss://:<PASS>@redis:6379/0`）、`MONGO__URI`（`mongodb://admin:<PASS>@mongo:27017/?authSource=admin&tls=true`）；
-- MinIO：`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY`；
-- 管理台/沙箱/登录：`APPADMIN__SEED__PASSWORD`、`OPENSANDBOX_API_KEY`、`SANDBOX_ADMIN_TOKEN`、`EMAIL__API_KEY`（Google 需在 `app-user` 配置启用，并填 `GOOGLE__CLIENT_ID`/`GOOGLE__CLIENT_SECRET`）；
-- 建议：`APP_CLOUD_ATTEST_SECRET`、`APP_CLOUD_ADMIN_REVIEW_TOKEN`、`MINIO_EVENT_TOKEN`。
-
-没有 Python/不想用脚本：手工 `cp .env.example .env`，按上表填必填项，并生成主密钥：`mkdir -p secrets && openssl rand -base64 32 > secrets/api_key_encryption_key && chmod 600 secrets/api_key_encryption_key`。DSN 中的主机名是 compose 服务名。
-
-## 3. 启动
+在私人终端执行以下命令。[初始化脚本](../../scripts/init-env.sh)会显示管理台初始密码和 AI 网关消费者密钥，请勿将输出贴到工单或构建日志。
 
 ```bash
-docker compose up -d                 # 默认主栈（含支付、沙箱、管理台；不含 AI 网关）
-docker compose ps
-docker compose --profile ai up -d    # 追加 Higress（AI 必需）
+umask 077
+bash scripts/init-env.sh
+test -s .env && test -f secrets/api_key_encryption_key && test -s secrets/api_key_encryption_key
 ```
 
-- 首次会构建第一方镜像并拉取第三方镜像，约 10–20 分钟；`cert-gen` 自动生成开发证书。
-- `--profile` 是选择启动范围：先起主栈，再追加 `ai`；单独 `--profile ai` 只起 Higress 及其依赖。
-- 其他：`--profile tools`（调试工具）、`--profile pay-test`（支付测试）；`--profile full` 含 tools/pay-test，生产禁用。
+脚本生成数据库口令、连接串、服务密钥和加密主密钥。已有 `.env` 时脚本会退出。请核实文件来源，切勿通过 `--force` 修复已有实例。将 `.env` 和 `secrets/api_key_encryption_key` 加密备份，主密钥丢失会使已加密的用户凭据无法解密。
 
-## 4. 配置 AI 网关（Higress）
+用户端没有预置账号。编辑根目录 `.env`，至少完成以下一种配置。
 
-> 默认情况下，`app-ts`/`app-cloud` 的配置把 AI 请求发到本机 `http://higress:8080/v1`。若使用外部/独立 AI 网关，可跳过本机 Higress：改 `app-ts/config/default.yaml` 的 `aiGateway.baseUrl` 与 `app-go/app-cloud/default.yaml` 的 `embedding.base_url`（或 compose override 加 `AI_GATEWAY__BASE_URL`），再重建 `app-ts`、`app-cloud`。
+| 方式 | 要填写的值 | 检查方法 |
+| --- | --- | --- |
+| 邮箱注册 | `EMAIL__API_KEY`、已验证的 `EMAIL__FROM_EMAIL`、`EMAIL__FRONTEND_URL=https://localhost` | 使用可接收验证码的邮箱注册，核对重置链接域名 |
+| Google 登录 | `GOOGLE__ENABLED=true`、`GOOGLE__CLIENT_ID`、`GOOGLE__CLIENT_SECRET`、`GOOGLE__REDIRECT_URI` | 将回调设为站点地址加 `/oauth/google/callback`，与[OAuth 配置](../architecture/auth-google-oauth.md)完全一致 |
 
-1. 打开 `http://127.0.0.1:18081`（仅回环；远程用 SSH 隧道），初始化控制台管理员。
-2. 配置供应商：对话模型 `z-ai/glm-5.3-flash`（如 OpenRouter）；DashScope 提供 `text-embedding-v4`、`gte-rerank-v2` 与 ASR。
-3. 配置路由 `/v1`（聊天/embedding）和 `/api/v1`（原生透传：rerank 等），模型名原样透传；**不要随意更换 embedding 模型**（需重建向量表）。
-4. 创建 Key-Auth 消费者 `mindbase-backend`，key 填 `.env` 的 `AI_GATEWAY__API_KEY`。
-5. 配置持久化在 `./data/higress`；key 不一致时改 `.env` 后 `docker compose up -d app-ts app-cloud app-user`。
+远程部署请将 `https://localhost` 换为实际访问地址。支付渠道凭据只在接入对应渠道时配置，见[支付服务](../../app-pay/README.md)。
 
-## 5. 首次登录
-
-- **管理台**：`http://127.0.0.1:3001`，`admin` / `.env` 的 `APPADMIN__SEED__PASSWORD`，首登强制改密。
-- **用户端**：`https://localhost`（自签证书先信任）或 `http://localhost`。没有内置账号：邮箱方式在 `.env` 填 `EMAIL__API_KEY`（Resend；发件人默认 `onboarding@resend.dev` 仅测试，生产改 `app-go/app-user/default.yaml` 的 `auth.email.from_email` 或 compose override 设 `EMAIL__FROM_EMAIL`）；Google 方式在 `app-go/app-user/default.yaml` 启用 `auth.google.enabled` 并填 `redirect_uri`，`.env` 填 `GOOGLE__CLIENT_ID`/`GOOGLE__CLIENT_SECRET`。改配置或 `.env` 后重建 `app-user`。
-- **支付**（可选）：默认启 app-pay；真实支付宝按 [app-pay/README.md](../../app-pay/README.md) 配置；测试用 `--profile pay-test`。
-- **沙箱**：默认已含；先 `bash deploy/sandbox/build.sh`；`OPENSANDBOX_API_KEY` 非空。docker socket ≈ root，仅可信单机；多租户用 K8s。
-
-## 6. 验证
-
-- 浏览器：用户端能打开登录页；管理台能登录。
-- 健康（默认应用端口为 HTTPS，带 `-sk`）：
+## 3. 启动主栈
 
 ```bash
-curl -sk https://127.0.0.1:8000/health   # vector.available=true
-curl -sk https://127.0.0.1:8006/health
-curl -sk https://127.0.0.1:8007/health
-curl -sk https://127.0.0.1:8004/health
-curl -sk https://127.0.0.1:8002/health
-curl -sk https://127.0.0.1:8016/health
-curl -fsS http://127.0.0.1:8017/health
+docker compose config -q
+docker compose config --services
 ```
 
-- 端到端：注册/登录 → 上传文档等待向量化 done → 对话带引用 → 笔记/题目 → 沙箱（若启用）→ 管理台。
-
-## 7. 日常与 FAQ
+第一条命令应成功退出，第二条应列出 `openresty`、`app-user`、`app-ts` 等业务服务。如果提示缺少变量，对照[环境模板](../../.env.example)补齐后再试。避免打印包含凭据的完整渲染结果。
 
 ```bash
-docker compose down                     # 停（保留数据卷）
-docker compose up -d --build            # 更新后重建
-docker compose build app-ts && docker compose up -d --no-build app-ts
-# docker compose down -v               # ⚠️ 删除全部数据卷，生产严禁
+docker compose up -d --build
+docker compose ps -a
 ```
 
-- **compose 报 `set_..._in_.env`**：`.env` 对应必填项为空，补齐后重试。
-- **AI 失败**：`--profile ai` 是否启动；供应商/路由/消费者 key；改 `.env` 后是否重建；embedding 模型是否换过。
-- **收不到验证码**：`EMAIL__API_KEY`、发件人配置、Google 凭证/启用配置；改完重建 `app-user`。
-- **管理台 502**：`curl -sk https://127.0.0.1:8016/health`，看 `logs app-admin-api`。
-- **沙箱不可用**：三件套 healthy；`OPENSANDBOX_API_KEY`；硬化镜像；`SANDBOX__ENABLED` 由 compose 注入。
-- **证书警告**：默认自签，测试可继续；生产按 [standard.md](standard.md) §5 替换。
-- 更多： [deploy/README.md](README.md) 健康检查、[standard.md](standard.md) 排障、[faq.md](../reference/faq.md)。
+首次构建需要拉取镜像和依赖。`cert-gen` 和 `cert-truststore` 是一次性任务，成功后退出码为 0。若有服务反复重启，先按[健康检查](verification.md)定位原因。
 
-## 8. 下一步
+## 4. 登录并保存第一篇笔记
 
-- 生产：[standard.md](standard.md)；K8s：[K8s 手册](../kubernetes/README.md)；多包分发：[packages.md](packages.md)。
-- 架构/配置：[architecture.md](../architecture/architecture.md)、[configuration.md](../architecture/configuration.md)、[TLS](../architecture/tls.md)。
-- 本地开发：[getting-started.md](../development/getting-started.md)。
+打开 [用户端](https://localhost)，使用上一步配置的方式登录。初始证书由本地开发 CA 签发，证书信任与正式域名配置见 [TLS 指南](../architecture/tls.md)。创建笔记、输入一行文字，刷新后确认内容仍在。
+
+打开 [管理台](http://127.0.0.1:3001)，用 `admin` 和初始化时的 `APPADMIN__SEED__PASSWORD` 登录，按提示修改密码。该账号只用于管理台。修改邮件或 OAuth 环境变量后，执行 `docker compose up -d app-user` 让容器读取新值。
+
+## 5. 启用文档问答
+
+先启动主栈，再执行以下命令。只需验证账号和笔记时可跳过此节。
+
+```bash
+docker compose --profile ai up -d
+docker compose --profile ai ps -a
+```
+
+1. 在部署主机打开 [Higress 控制台](http://127.0.0.1:18081)，初始化控制台管理员。远程访问可在本地运行 `ssh -N -L 18081:127.0.0.1:18081 -L 3001:127.0.0.1:3001 user@host`，将 `user@host` 换为实际 SSH 账号和主机。
+2. 在控制台配置供应商和模型路由。按 [app-ts 默认配置](../../app-ts/config/default.yaml)核对对话 `z-ai/glm-5.3-flash`、向量 `text-embedding-v4` 和重排 `gte-rerank-v2`。将对话与向量请求路由到 `/v1`，按供应商要求配置 `/api/v1` 原生重排请求。
+3. 创建 Key-Auth 消费者 `mindbase-backend`，使用 `.env` 中的 `AI_GATEWAY__API_KEY`，授权访问所需路由。供应商密钥保存在网关内。备份网关目录 `data/higress/`。
+4. 按[功能验收](verification.md)上传测试文档，核对答案和引用。已有向量数据时，更换向量模型前需规划重新索引。
+
+若使用外部网关，可跳过本机 Higress。通过 Compose 覆盖文件向 `app-ts`、`app-cloud` 显式注入 `AI_GATEWAY__BASE_URL`，使用容器可达的地址并重建相应容器。根 `.env` 中新增变量不会自动传入所有服务。
+
+## 6. 暂停与恢复
+
+仅使用上述默认主栈和本机 AI 网关时，可按以下顺序暂停服务，保留容器和数据卷。
+
+```bash
+docker compose --profile ai stop higress-tls higress
+docker compose stop
+```
+
+恢复时先运行 `docker compose up -d`，再运行 `docker compose --profile ai up -d`。需要 Office 渲染或代码执行时，见[可选能力](README.md)。

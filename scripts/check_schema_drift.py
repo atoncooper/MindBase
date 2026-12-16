@@ -70,7 +70,7 @@ SERVICE_OWNED_TABLES = {
     "user_preferences",
 }
 
-# Tables deleted together with the Bilibili domain (plan/1.0.23, 2026-12-05).
+# Tables deleted together with the Bilibili domain (2026-12-05).
 # They must never reappear on either side: the drop migration
 # (db/migrations/20261205_drop_bilibili.sql) owns their removal from existing
 # databases and new deployments no longer create them.

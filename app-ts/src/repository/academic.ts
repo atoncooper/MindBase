@@ -289,8 +289,8 @@ export const ACADEMIC_READING_STATUSES = ["unread", "reading", "read"] as const;
 export type AcademicReadingStatus = (typeof ACADEMIC_READING_STATUSES)[number];
 
 /**
- * Systematic-review screening outcome denormalized onto a library entry
- * (plan/1.0.25). Absent = never screened (legacy rows and fresh imports read the
+ * Systematic-review screening outcome denormalized onto a library entry.
+ * Absent = never screened (legacy rows and fresh imports read the
  * same way); "unreviewed" is written only when a decision deliberately resets
  * the entry. The per-reviewer decisions themselves live in ScreeningDecision.
  */
@@ -299,7 +299,7 @@ export const ACADEMIC_SCREENING_STATUSES = ["unreviewed", "included", "excluded"
 export type AcademicScreeningStatus = (typeof ACADEMIC_SCREENING_STATUSES)[number];
 
 /**
- * Persisted full-text cap for a library entry (plan/1.0.29). The cap keeps a
+ * Persisted full-text cap for a library entry. The cap keeps a
  * Mongo document bounded and keeps literature listings from returning megabytes
  * of text; sources may return more, so every adapter clamps on write.
  */
@@ -356,7 +356,7 @@ export interface AcademicLiteratureEntry {
   /** Resolvable full-text URL (publisher/PDF/repository) when available. */
   fullTextUrl?: string;
   /**
-   * Open-access full text (plan/1.0.29): plain text extracted from an OA PDF/XML
+   * Open-access full text: plain text extracted from an OA PDF/XML
    * and capped at MAX_ACADEMIC_LITERATURE_FULL_TEXT_CHARS. Absent = never fetched;
    * the Research Copilot prefers it over the abstract when present.
    */
@@ -368,7 +368,7 @@ export interface AcademicLiteratureEntry {
   /** Citation count reported by the import source (OpenAlex/Semantic Scholar...). */
   citationCount?: number;
   /**
-   * AI-generated summary card (plan/1.0.28), stored as plain text with labelled
+   * AI-generated summary card, stored as plain text with labelled
    * sections; absent = the entry was never summarized. Written by the Research
    * Copilot only (persist path), bounded by the service.
    */
@@ -383,7 +383,7 @@ export interface AcademicLiteratureEntry {
 }
 
 /**
- * Lightweight library row returned by list endpoints (plan/1.0.29).
+ * Lightweight library row returned by list endpoints.
  *
  * A project bibliography can hold hundreds of entries and a persisted full text is
  * up to MAX_ACADEMIC_LITERATURE_FULL_TEXT_CHARS, so list payloads must never
@@ -436,7 +436,7 @@ export interface AcademicLiteratureInput {
   extraction?: Record<string, string>;
   /** resolvable full-text URL, when the import source exposes one */
   fullTextUrl?: string;
-  /** pre-fetched open-access full text (clamped by the adapters; plan/1.0.29) */
+  /** pre-fetched open-access full text (clamped by the adapters) */
   fullText?: string;
   /** fetch timestamp of fullText (ms epoch) */
   fullTextAt?: number;
@@ -467,7 +467,7 @@ export interface AcademicLiteraturePatch {
   tags?: string[];
   notes?: string;
   /**
-   * Abstract recovered from a DOI lookup (plan/1.0.28 auto-complete). Normally
+   * Abstract recovered from a DOI lookup (auto-complete). Normally
    * written by the Research Copilot's enrichment path, never by the user patch
    * endpoint; omitted = unchanged.
    */
@@ -480,7 +480,7 @@ export interface AcademicLiteraturePatch {
   extraction?: Record<string, string>;
   fullTextUrl?: string;
   /**
-   * Full text fetched from an open-access source (plan/1.0.29). Written by the
+   * Full text fetched from an open-access source. Written by the
    * Research Copilot preparation path and the fulltext endpoint, never by the
    * generic user edit endpoint; adapters clamp it to the persisted cap.
    */

@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 正文引用插入器（plan/1.0.25 P1）：从项目文献库选择 citeKey，在编辑光标处插入 [@key]。
+ * 正文引用插入器：从项目文献库选择 citeKey，在编辑光标处插入 [@key]。
  *
  * 只允许引用库内文献（与后端引用渲染/校验一致）：候选来自
  * GET /academic/projects/:id/literature，插入文本形如 [@citeKey]。

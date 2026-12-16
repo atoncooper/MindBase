@@ -20,7 +20,7 @@ import (
 // group) and the PUBLIC /cloud/s/* endpoints (no auth — reached via the
 // dedicated nginx location without auth_request).
 func registerShareRoutes(e *gin.Engine, d Deps, cloudGroup *gin.RouterGroup) {
-	// owner endpoints — file + folder (1.0.16)
+	// owner endpoints — file + folder
 	cloudGroup.POST("/video/:upload_uuid/share", createShare(d))
 	cloudGroup.GET("/video/:upload_uuid/shares", listShares(d))
 	cloudGroup.POST("/folders/:folder_id/share", createFolderShare(d))
@@ -119,7 +119,7 @@ func createShare(d Deps) gin.HandlerFunc {
 	}
 }
 
-// createFolderShare — POST /cloud/folders/{folder_id}/share (1.0.16):
+// createFolderShare — POST /cloud/folders/{folder_id}/share:
 // same body/semantics as the file share, target = the caller's folder.
 func createFolderShare(d Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -157,7 +157,7 @@ func createFolderShare(d Deps) gin.HandlerFunc {
 	}
 }
 
-// listFolderShares — GET /cloud/folders/{folder_id}/shares (1.0.16).
+// listFolderShares — GET /cloud/folders/{folder_id}/shares.
 func listFolderShares(d Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		uid := middleware.UIDFrom(c)
@@ -403,7 +403,7 @@ func shareAccessResponse(grant *service.AccessGrant) dto.ShareAccessResponse {
 
 // shareView renders the owner-facing share shape. code（可能为空：legacy
 // 哈希行不可逆）是属主可见的明文提取码 —— 公开端点不经过此函数。
-// 1.0.16 增补：target_type/folder_id/legal_ack + moderation 三元组（属主
+// 另含 target_type/folder_id/legal_ack + moderation 三元组（属主
 // 可见审核态；公开端点不暴露）。
 func shareView(s *model.CloudShare, withToken bool, code string) dto.ShareView {
 	out := dto.ShareView{

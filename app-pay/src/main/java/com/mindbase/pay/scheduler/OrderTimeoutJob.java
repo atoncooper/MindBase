@@ -26,7 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Timed-out order closing (plan/1.0.8): the fallback job is the only writer that closes expired CREATED
+ * Timed-out order closing: the fallback job is the only writer that closes expired CREATED
  * orders; jitter + adaptive backoff polling keeps the result eventually consistent.
  * Multiple instances are mutually excluded via {@link JobLease}, avoiding duplicate scans.
  * 每单处理（最后一次渠道确认 + 关单/补交付）并行执行，单轮 scan-limit 单。

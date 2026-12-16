@@ -145,13 +145,13 @@ export interface AcademicDocumentSummary {
   wordCount: number;
   /** original user-uploaded Word file (Word import path only; app-ts/src/services/research/manuscript-docx.ts) */
   source?: AcademicDocumentSource;
-  /** latest generated Word saved back into the cloud drive (§2.3) */
+  /** latest generated Word saved back into the cloud drive */
   lastExport?: AcademicDocumentExport;
   updatedAt: number;
 }
 
 /**
- * GET /academic/projects/:projectId/literature page (plan/1.0.29): rows are the
+ * GET /academic/projects/:projectId/literature page: rows are the
  * lightweight projection — no fullText body, only hasFullText/fullTextChars.
  * Single-entry reads keep the full body.
  */

@@ -9,7 +9,7 @@
 
 ## 部署
 
-- Compose：`docker compose up -d app-content-mcp`（默认主栈已包含）；依赖 `app-content`、`APISIX_CONSUMER_KEY` 等。
+- Compose：`docker compose up -d app-content-mcp`（默认主栈已包含）；依赖 `app-content` 与 APISIX 内部 consumer key（`APISIX_MCP_KEY`，旧 .env 留空时回落 `APISIX_CONSUMER_KEY`；K8s 必须显式提供）。
 - K8s：`deploy/k8s/30-apps/app-content-mcp.yaml`；TLS 证书为可选 Secret `app-content-mcp-certs`。
 - 主要 env：`CONTENTMCP__UPSTREAM__BASE_URL` / `UPSTREAM__API_KEY`、`CONTENTMCP__SERVER__AUTH_TOKEN` / `SERVICE_API_KEY`、`TLS__*`；详见 [configuration](../../docs/architecture/configuration.md)。
 

@@ -1,4 +1,4 @@
--- DROP Bilibili domain tables (2026-12-05, plan/1.0.23-DropBilibili).
+-- DROP Bilibili domain tables (2026-12-05).
 --
 -- IRREVERSIBLE: the user explicitly approved deleting the data (no archive, no
 -- rollback window). Run this ONLY after every writer is stopped:

@@ -7,7 +7,7 @@ import {
 import { MemoryAcademicStore } from "../../src/repository/memory/academic.js";
 
 /**
- * plan/1.0.25 data layer (A): systematic-review metadata added to
+ * Research data layer: systematic-review metadata added to
  * AcademicLiteratureEntry (screeningStatus / exclusionReason / qualityScore /
  * extraction / fullTextUrl / citationCount) must round-trip through the
  * memory and Mongo academic stores and stay backwards compatible for rows that

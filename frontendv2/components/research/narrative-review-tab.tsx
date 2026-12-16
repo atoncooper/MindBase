@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 「综述」Tab（plan/1.0.25 P1）：基于项目文献库生成叙述式文献综述（带 [@key]），
+ * 「综述」Tab：基于项目文献库生成叙述式文献综述（带 [@key]），
  * Markdown 预览 + 一键插入写作文档章节（复用 POST /academic/documents/:id/sections）。
  *
  * 后端：POST /academic/projects/:id/narrative-review body { theme?, length?, documentId? }

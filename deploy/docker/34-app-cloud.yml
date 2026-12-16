@@ -11,21 +11,25 @@ services:
       - ../../.env
     environment:
       - APPCLOUD__RDBMS__URL=${RDBMS__URL:?err_RDBMS__URL_not_set_in_.env}
-      - REDIS__URL=${REDIS__URL:-redis://:mind-base@redis:6379/1}
-      - MONGO__URI=${MONGO__URI:-mongodb://admin:mind-base@mongo:27017/?authSource=admin}
-      - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:-minioadmin}
-      - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin}
+      - REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
+      - MONGO__URI=${MONGO__URI:?set_MONGO_URI_in_.env}
+      - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:?set_MINIO_ACCESS_KEY_in_.env}
+      - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
       - MINIO__PUBLIC_ENDPOINT=${MINIO__PUBLIC_ENDPOINT:-}
       - MINIO__PUBLIC_HOST=${MINIO_PUBLIC_HOST:-}
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
       # app-ts cloud_doc_summary 的 M2M 共享 key（复用 APISIX consumer key）
-      - APPCLOUD__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:-}
+      - APPCLOUD__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - AI_GATEWAY__BASE_URL=${AI_GATEWAY__BASE_URL:-}
       - APPCLOUD__LOG__OUTPUT=both
       - SECURITY__API_KEY_ENCRYPTION_KEY_FILE=/run/secrets/api_key_encryption_key
       # app-admin-only review preview token (Issue #154); empty = disabled
       - APPCLOUD__ADMIN_REVIEW__TOKEN=${APP_CLOUD_ADMIN_REVIEW_TOKEN:-}
+      # 分享下载与预览签名密钥：应显式提供，避免每次重启生成随机 key 导致已签发链接失效。
+      - APPCLOUD__ATTEST__SECRET=${APP_CLOUD_ATTEST_SECRET:-}
+      # MinIO 事件 webhook 校验 token（为空时结算端点 fail-closed）。
+      - MINIO__EVENT_TOKEN=${MINIO_EVENT_TOKEN:-}
     ports:
       - "127.0.0.1:${APP_CLOUD_PORT:-8007}-${APP_CLOUD_PORT_MAX:-8009}:8007"
     volumes:
@@ -42,4 +46,3 @@ networks:
   mind-base-overlay:
     external: true
     name: mind-base-overlay
-

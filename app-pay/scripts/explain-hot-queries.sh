@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 高并发热点 SQL 的 EXPLAIN 验证（P2 优化审计配套）。
+# 高并发热点 SQL 的 EXPLAIN 验证。
 # 用法: docker 起着 app-pay-mysql 时执行 ./explain-hot-queries.sh
 # 每条查询的第二段输出 key 列 = 实际选中的索引；key = NULL 即全表扫描。
 set -euo pipefail

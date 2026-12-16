@@ -102,7 +102,7 @@ public final class PayDtos {
     public record ChannelView(String code, boolean enabled) {
     }
 
-    /** payParams differ by channel: MOCK is {type,orderNo,confirmEndpoint}; from M2, {type,codeUrl}, etc. */
+    /** payParams differ by channel: MOCK is {type,orderNo,confirmEndpoint}; real channels use {type,codeUrl}, etc. */
     public record CreateOrderResponse(String orderNo, PayOrder.OrderStatus status, long amountCents,
                                       LocalDateTime expiresAt, Map<String, Object> payParams) {
     }

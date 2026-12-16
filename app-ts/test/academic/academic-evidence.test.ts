@@ -28,7 +28,7 @@ import { MemoryAcademicStore } from "../../src/repository/memory/academic.js";
 import { createAcademicEvidenceTool } from "../../src/tools/academic/evidence.js";
 
 /**
- * Academic execution-evidence tests (plan/1.0.18 §10).
+ * Academic execution-evidence tests.
  *
  * Memory implementation + tool run fully offline. The Mongo adapter is exercised
  * when a local MongoDB (docker compose) is listening — same skip pattern as the

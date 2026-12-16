@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * RefInspector - right-pane details for a cloud_ref 引用条目 (plan/1.0.16 §6).
+ * RefInspector - right-pane details for a cloud_ref 引用条目.
  *
  * 引用没有 upload/ASR/vector 状态（不进上传/转写/入库流程），只提供：
  * 预览（跳转 /cloud-drive/refs/[id] 走 rawRefFile presign）/ 删除引用。

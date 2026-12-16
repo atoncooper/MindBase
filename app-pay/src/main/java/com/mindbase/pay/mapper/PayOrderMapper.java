@@ -22,7 +22,7 @@ public interface PayOrderMapper extends BaseMapper<PayOrder> {
                  @Param("tradeNo") String channelTradeNo,
                  @Param("paidAt") LocalDateTime paidAt);
 
-    /** CLOSED -> PAID: repair a late payment after the order was closed (called only after channel signature verification/query confirms the payment; the M4 refund path handles the reverse). */
+    /** CLOSED -> PAID: repair a late payment after the order was closed (called only after channel signature verification/query confirms the payment; the refund path handles the reverse). */
     int markPaidAfterClose(@Param("orderNo") String orderNo,
                            @Param("tradeNo") String channelTradeNo,
                            @Param("paidAt") LocalDateTime paidAt);

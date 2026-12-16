@@ -55,7 +55,7 @@ public class ApiException extends RuntimeException {
         return of(409, code, message);
     }
 
-    /** Reserved: used when APISIX/application-layer rate limiting is hit (plan/1.0.7-Pay §12 rate limiting item). */
+    /** Reserved: used when APISIX/application-layer rate limiting is hit. */
     public static ApiException tooManyRequests(String code, String message) {
         return of(429, code, message);
     }

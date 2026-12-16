@@ -6,7 +6,7 @@ import { MongoQuizResumeStore } from "../../src/repository/mongo/quiz-resume.js"
 import { MongoSessionSummaryStore } from "../../src/repository/mongo/session-summaries.js";
 
 /**
- * Offline tests for the Mongo infra layer (plan/1.0.26 InfraDI).
+ * Offline tests for the Mongo infra layer.
  *
  * No network and no mongodb-memory-server: a fake MongoConnection (the injected
  * Db/Collection surface) proves that adapters can be constructed and used from

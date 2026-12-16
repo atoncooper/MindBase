@@ -230,7 +230,7 @@ func main() {
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	srv := &http.Server{Addr: addr, Handler: handler}
 	if cfg.Server.TLS.Enabled {
-		// HTTPS listener (phase 2): PEM cert/key from secrets/certs/app-admin.
+		// HTTPS listener: PEM cert/key from secrets/certs/app-admin.
 		// Outbound calls (app-cloud preview, app-pay via APISIX, sandbox) trust
 		// the dev CA via SSL_CERT_FILE, not this listener config.
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}

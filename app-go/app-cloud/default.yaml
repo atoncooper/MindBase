@@ -24,7 +24,7 @@ server:
   host: 0.0.0.0
   port: 8007
   tls:
-    # HTTPS listener (phase 2). Disabled keeps plain HTTP for local runs.
+    # HTTPS listener. Disabled keeps plain HTTP for local runs.
     # serve with http.Server.TLSConfig + ListenAndServeTLS (TLS 1.2+).
     # cert/key are PEM paths mounted read-only from secrets/certs/app-cloud
     # (compose mounts /app/certs:ro); outbound trust comes from SSL_CERT_FILE

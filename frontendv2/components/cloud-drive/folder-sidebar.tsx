@@ -46,7 +46,7 @@ interface FolderSidebarProps {
     onCreateFolder: (name: string, parentId: number | null) => Promise<void>;
     onRenameFolder: (id: number, name: string) => Promise<void>;
     onDeleteFolder: (folder: CloudFolderTreeItem) => void;
-    /** 文件夹分享入口（plan/1.0.16 §6）：可选，缺省不显示分享按钮 */
+    /** 文件夹分享入口：可选，缺省不显示分享按钮 */
     onShareFolder?: (folder: CloudFolderTreeItem) => void;
     /** storage card + trash entry (app-cloud capabilities) */
     quota?: CloudQuotaResponse | null;

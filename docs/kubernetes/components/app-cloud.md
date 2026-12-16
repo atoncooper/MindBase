@@ -22,6 +22,8 @@
     - `APPCLOUD__LOG__OUTPUT=both`。
   - 其余显式 Secret 映射：`REDIS__URL`、`MONGO__URI`、`APISIX_CONSUMER_KEY`、`AI_GATEWAY__API_KEY`（可选）、`MINIO__ACCESS_KEY/SECRET_KEY`（见上），以及可选 `AI_GATEWAY__BASE_URL`、`MINIO__PUBLIC_ENDPOINT`/`MINIO__PUBLIC_HOST`；未设置 `AI_GATEWAY__BASE_URL` 时从 `mindbase-defaults` 读取本机 Higress 默认值。
 - 挂载：`logs` emptyDir→`/app/logs`；`enc-key` Secret→`/run/secrets`（只读）。
+- 安全上下文：Pod 级 `runAsNonRoot: true`、`runAsUser/runAsGroup: 10001`、`fsGroup: 10001`、`fsGroupChangePolicy: OnRootMismatch`、`automountServiceAccountToken: false`；容器 `allowPrivilegeEscalation: false`、`capabilities.drop: ["ALL"]`（与镜像 `USER 10001:10001` 对齐）。
+- 日志：`/app/logs` 为 emptyDir，`APPCLOUD__LOG__OUTPUT=both` 同时写 stdout 与文件；fsGroup 10001 让 kubelet 把 emptyDir 属组改为 10001 并补组写权限，避免非 root 写文件日志 EACCES。emptyDir 随 Pod 重建丢失，生产请接外部日志采集/持久化（见 [../04-operations.md](../04-operations.md) §7）。
 - 探针：startup/readiness/liveness `GET /health`（8007；5s×12 / 10s / 30s）。
 - 资源：requests 50m/128Mi，limits 500m/512Mi。
 

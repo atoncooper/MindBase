@@ -1,5 +1,5 @@
 /**
- * Global literature library surface (research P1 item 12): cross-project library
+ * Global literature library surface: cross-project library
  * view, BibTeX/RIS/CSL import, global export and copy between projects.
  *
  * Route layer only: uid comes from the gateway request context, JSON bodies are

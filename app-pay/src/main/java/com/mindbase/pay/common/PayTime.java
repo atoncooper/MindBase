@@ -4,7 +4,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 
 /**
- * Single source of truth for the service time zone (plan/1.0.7-Pay: everything uses Asia/Shanghai wall-clock time).
+ * Single source of truth for the service time zone (everything uses Asia/Shanghai wall-clock time).
  *
  * <p>Three places must share the same source: (1) business time retrieval (the injected Clock is built from this);
  * (2) entity field initializers (NOT NULL columns not explicitly assigned on MyBatis-Plus insert rely on them --

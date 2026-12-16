@@ -27,6 +27,15 @@ func TestDefaultYAMLParsesAndCarriesPayDefaults(t *testing.T) {
 	if cfg.Server.Port != 8016 || cfg.Timezone != "Asia/Shanghai" {
 		t.Fatalf("baseline defaults changed: port=%d tz=%q", cfg.Server.Port, cfg.Timezone)
 	}
+	// Seed account: the username stays fixed as "admin", but NO default
+	// password is shipped. Without an explicit APPADMIN__SEED__PASSWORD the
+	// service must fail closed in Validate (never boot with "app-admin").
+	if cfg.Seed.Username != "admin" {
+		t.Fatalf("seed.username default changed: %q", cfg.Seed.Username)
+	}
+	if cfg.Seed.Password != "" {
+		t.Fatalf("seed.password must default to empty (no weak default shipped): %q", cfg.Seed.Password)
+	}
 	if cfg.PayRDBMS.MaxOpenConns != 10 || cfg.PayRDBMS.MaxIdleConns != 5 || cfg.PayRDBMS.ConnMaxLifetime != 1800 {
 		t.Fatalf("pay_rdbms defaults: %+v", cfg.PayRDBMS)
 	}
@@ -36,7 +45,7 @@ func TestDefaultYAMLParsesAndCarriesPayDefaults(t *testing.T) {
 	if cfg.Pay.Grant.DailyMaxCount != 50 || cfg.Pay.Grant.DailyMaxDays != 1000 {
 		t.Fatalf("pay.grant defaults: %+v", cfg.Pay.Grant)
 	}
-	// Phase 2: the upstream planes default to HTTPS endpoints (APISIX 9443,
+	// The upstream planes default to HTTPS endpoints (APISIX 9443,
 	// app-cloud 8007, sandbox TLS front 8443). Tokens/keys still default empty,
 	// so a lone default URL is normalized away by Normalize* until the secret
 	// is injected (fail closed).

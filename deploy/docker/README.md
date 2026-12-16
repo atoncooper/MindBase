@@ -35,7 +35,7 @@ PostgreSQL / Redis / MySQL 的服务端参数统一来自仓库根 `deploy/confi
 
 - `deploy/config/postgresql/postgresql.conf` + `pg_hba.conf` + `init/01-vector.sql` → `23-postgres.yml`（TLS-only：`hostssl` + scram）
 - `deploy/config/redis/redis.plain.conf` → `20-redis.yml`
-- `deploy/config/mysql/conf.d/00-base + 95-binlog.cnf` + `entrypoint-autosize.sh` → `24/25-*-mysql.yml`（按文件名挂载，容量按容器内存/CPU 自动计算）
+- `deploy/config/mysql/conf.d/00-base + 95-binlog.cnf` + `entrypoint-autosize.sh` → `25-app-pay-mysql.yml`（主库为外部 MySQL；按文件名挂载，容量按容器内存/CPU 自动计算）
 
 改参数 = 改这些文件 + 重建对应容器。PostgreSQL 的 TLS 服务端证书由 server1 的
 `00-certs`（共享 dev CA）生成到 `secrets/certs/postgres/`，随 `secrets/` 拷贝到 server2；
@@ -89,6 +89,7 @@ scp -r manager:/MindBase/data/higress            <repo>/data/                 # 
 ```
 
 .env 必须包含：RDBMS__URL（外部主库）、APISIX_CONSUMER_KEY（server1 的 apisix 容器启动时渲染进模板；只填 .env 一处；standalone 模式不再需要 Admin key）、
+APISIX_MCP_KEY / APISIX_SANDBOX_KEY（独立 MCP/沙箱内部 consumer key；init-env.sh 生成；缺失时回落共享 key 会导致 consumer 覆盖/403）、
 AI_GATEWAY__API_KEY / AI_GATEWAY__BASE_URL、REDIS_PASSWORD / MONGO_* / MINIO_* /
 POSTGRES__PASSWORD、PAY_MYSQL_*（与 server1 同值）。
 
@@ -190,10 +191,9 @@ docker exec mind-base-apisix getent hosts app-user
 # 健康面（/health 的 vector 段应返回 store=pgvector、available=true、真实 chunk 数）
 docker exec mind-base-app-ts wget -qO- http://127.0.0.1:8000/health
 docker exec mind-base-postgres pg_isready -h 127.0.0.1 -p 5432 -U mindbase -d mind_base_ts
-# app-user 健康面（8006 auth / 8015 settings）
-for p in 8006 8015; do docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -s "http://app-user:$p/health"; echo; done
+# app-user 健康面（8006 auth+settings 单监听；8015 已不再监听）
+docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -s "http://app-user:8006/health"; echo
 # app-content 单端口健康面（8004 HTTPS）
-docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -sk https://app-content:8004/health; echo
 docker run --rm --network mind-base-overlay curlimages/curl:8.11.1 -sk https://app-content:8004/health; echo
 # 端到端：浏览器 https://<MB_CERT_HOST> 登录 + 聊天；docker logs -f mind-base-apisix
 ```

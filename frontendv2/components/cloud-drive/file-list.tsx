@@ -7,7 +7,7 @@
  * status dot. Active row = accent-soft + a left accent hairline. A load-more
  * affordance appears at the bottom when more pages are available.
  *
- * cloud_refs 引用条目（plan/1.0.16 §6）可与 files 混排：带「引用」徽章、可删除；
+ * cloud_refs 引用条目可与 files 混排：带「引用」徽章、可删除；
  * status=dead → 「已失效」置灰，不给预览等活动入口（仅保留删除清理）。
  */
 import { Loader2, ChevronDown, Pencil, Trash2 } from "lucide-react";

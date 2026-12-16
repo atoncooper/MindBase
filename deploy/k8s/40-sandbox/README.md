@@ -105,7 +105,7 @@ kubectl -n mind-base port-forward svc/app-sandbox 8017:8017
 curl -fsS http://127.0.0.1:8017/health
 curl -fsS http://127.0.0.1:8017/ready
 
-# 端到端（真实创建/执行/回收；需要 mindbase-env.APISIX_CONSUMER_KEY）
+# 端到端（真实创建/执行/回收；需要 mindbase-env.APISIX_SANDBOX_KEY——app-sandbox 独立 key；smoke Job 应映射同一 Secret 键）
 bash deploy/k8s/40-sandbox/install.sh --skip-pool --smoke
 kubectl -n mind-base logs job/sandbox-smoke
 ```
@@ -133,7 +133,7 @@ bash deploy/k8s/40-sandbox/uninstall.sh --purge    # 彻底清理
 ```
 
 > CRD 带 `helm.sh/resource-policy: keep`；跨大版本升级前先看上游 release notes 与
-> `manifests/HELM-DEPLOYMENT.md`。
+> 上游 release 的 `manifests/HELM-DEPLOYMENT.md`（本目录不包含该文件）。
 
 ## 8. 安全
 
@@ -150,8 +150,8 @@ bash deploy/k8s/40-sandbox/uninstall.sh --purge    # 彻底清理
 - lifecycle server 默认单副本，上游不支持通用多副本 HA；升级 Recreate 会短暂中断 API；
 - ingress-gateway 在 K8s 必需（sandbox Pod 仅 ClusterIP）；
 - app-sandbox 单副本（进程内幂等缓存 + 单 sweeper），扩副本前需 leader election/幂等落库；
-- 不含 fast-sandbox（Firecracker）与 node-agent，需要时按上游 HELM-DEPLOYMENT.md 开启；
-- MinIO 产物收集尚未接入（仍用 Fake artifact store），presigned URL 暂不可用；
+- 不含 fast-sandbox（Firecracker）与 node-agent，需要时按上游 release 的 `manifests/HELM-DEPLOYMENT.md` 开启；
+- MinIO 产物：`app-sandbox` 默认 `artifacts.store=minio`，K8s 清单已配置 MinIO（endpoint/secure 来自 `mindbase-defaults` 的 `http://minio:9000`/`MINIO__SECURE=false`，凭据映射 `MINIO_ACCESS_KEY`/`MINIO_SECRET_KEY`，桶 `SANDBOX__MINIO__BUCKET=sandbox-artifacts`），产物写入 MinIO 并经同源 `/minio-proxy` 预签名下载；仅本地调试显式设 `SANDBOX__ARTIFACTS__STORE=fake` 才走 Fake store（历史版本曾默认 Fake 且未接入，现已由 MinIO 取代）。注意 `artifacts.store=minio` 启动时会连接 MinIO 并确保桶存在，MinIO 不可达则 app-sandbox 退出；清单未设 wait-minio init，首次部署需等 MinIO Ready 后让其自动恢复/重启。预签名下载同时依赖 OpenResty→MinIO 上游配置（K8s 拓扑适配见 [docs/kubernetes/01-prerequisites.md](../../../docs/kubernetes/01-prerequisites.md) 的协议矩阵警告）；
 - 首次安装的镜像 tag / 私有仓库需按环境验证。
 
 ## 10. 故障排查

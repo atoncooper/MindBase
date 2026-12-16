@@ -17,7 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 
 /**
- * /internal/pay/* 的服务端鉴权（纵深防御，P0）。
+ * /internal/pay/* 的服务端鉴权（纵深防御）。
  *
  * <p>APISIX 的 key-auth / consumer-restriction 只对“经网关的请求”生效：app-pay 容器同时监听
  * 0.0.0.0:8002 并接入共享容器网络，任何同网络容器（被 SSRF/被攻破的业务服务）都能直连

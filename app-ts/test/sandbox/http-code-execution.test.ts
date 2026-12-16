@@ -5,7 +5,7 @@ import { HttpCodeExecution, type SandboxFetch } from "../../src/tools/code/http-
 import { createRunCodeTool } from "../../src/tools/code/index.js";
 
 /**
- * HttpCodeExecution (plan/1.0.18 §十): offline unit tests over a fake fetch.
+ * HttpCodeExecution: offline unit tests over a fake fetch.
  *
  * Covers the wire mapping (create → poll → terminal state), identity/credential
  * headers, artifacts, every failure class (network / non-2xx / local timeout /

@@ -75,7 +75,7 @@ runtime:
     execTimeoutMs: 600000
 
 execution:
-  maxTimeoutMs: 600000       # hard cap for a single execution (plan: 600s)
+  maxTimeoutMs: 600000       # hard cap for a single execution (600s)
   previewBytes: 4096         # stdout/stderr preview kept per stream
   maxCodeBytes: 262144       # 256 KiB source limit
   idempotencyTtlSeconds: 300 # optional Idempotency-Key window

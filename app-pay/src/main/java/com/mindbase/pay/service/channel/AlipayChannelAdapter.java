@@ -24,7 +24,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Alipay face-to-face payment adapter (M2): precreate for scan-code orders + trade query for order lookup +
+ * Alipay face-to-face payment adapter: precreate for scan-code orders + trade query for order lookup +
  * async notification signature verification.
  * All amounts are based on the local order: the local amount is sent at order time, and amounts returned by query /
  * callback are used only for comparison.

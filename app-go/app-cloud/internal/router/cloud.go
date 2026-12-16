@@ -19,7 +19,7 @@ func registerCloud(e *gin.Engine, d Deps) {
 	g := e.Group("/cloud")
 	g.Use(middleware.RequireUID())
 	registerShareRoutes(e, d, g)
-	registerRefRoutes(g, d) // 1.0.16 — /cloud/refs 引用面
+	registerRefRoutes(g, d) // /cloud/refs 引用面
 
 	// ── upload ──
 	g.POST("/upload/init", initUpload(d))

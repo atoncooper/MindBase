@@ -19,7 +19,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 
 /**
- * 运营补偿开通（ADMIN_GRANT）编排（P0/P1 加固）：
+ * 运营补偿开通（ADMIN_GRANT）编排：
  *
  * <ol>
  *   <li>幂等：request_id 先在 pay_grant_idempotency 占位（主键），与会员扩展同事务。

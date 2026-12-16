@@ -215,7 +215,7 @@ func failQuizSet(svc *service.Store) gin.HandlerFunc {
 }
 
 // reopenQuizSet flips an owned partial quiz back to generating so app-ts can
-// continue the interrupted run (P2 断点续跑)。uid 一致性模型同 failQuizSet。
+// continue the interrupted run (断点续跑)。uid 一致性模型同 failQuizSet。
 func reopenQuizSet(svc *service.Store) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		uid, ok := currentUID(c)

@@ -48,8 +48,8 @@ const log = createLogger("LITERATURE");
  *
  * "crossref" is the only source that can back DOI verification; every other
  * source is a discovery index whose records are unverified by construction.
- * PubMed/Europe PMC/Semantic Scholar were added in research P1 (plan/1.0.25
- * item 8) and are mapped onto the same normalized hit shape.
+ * PubMed/Europe PMC/Semantic Scholar are mapped onto the same normalized hit
+ * shape.
  */
 export type LiteratureSource =
   | "crossref"
@@ -122,7 +122,7 @@ export interface LiteratureWorkAbstract {
 }
 
 /**
- * Which open-access source supplied a full text (plan/1.0.29), in the order the
+ * Which open-access source supplied a full text, in the order the
  * client probes them. Europe PMC serves JATS XML (converted to plain text); every
  * other source serves a PDF.
  */
@@ -167,7 +167,7 @@ export interface LiteratureCitationGraph {
  * Search tuning. An omitted `source` means "auto"; an omitted `limit` falls back
  * to `LiteratureEndpoints.maxResults` (clamped to 1..25 by the client).
  *
- * `sources` turns on the multi-source fan-out (research P1 item 8): every listed
+ * `sources` turns on the multi-source fan-out: every listed
  * source is queried, hits are merged/deduplicated and a failing source is
  * dropped as long as at least one source answers. `sources` wins over
  * `source` when non-empty.
@@ -202,7 +202,7 @@ export interface LiteratureClient {
   lookupDoi(doi: string): Promise<LiteratureHit | null>;
   /**
    * DOI → abstract, layered Crossref → OpenAlex → Europe PMC → Semantic
-   * Scholar (plan/1.0.28). Optional so existing test doubles implementing only
+   * Scholar. Optional so existing test doubles implementing only
    * search/lookupDoi stay valid; callers must guard for absence.
    *
    * Contract: best-effort enrichment, never a network rejection — a malformed
@@ -213,7 +213,7 @@ export interface LiteratureClient {
    */
   lookupWorkAbstract?(doi: string): Promise<LiteratureWorkAbstract | null>;
   /**
-   * DOI → open-access full text (plan/1.0.29), layered Unpaywall → OpenAlex →
+   * DOI → open-access full text, layered Unpaywall → OpenAlex →
    * Semantic Scholar → Europe PMC (OA fullTextXML) → arXiv (PDF). Optional so
    * existing test doubles implementing only search/lookupDoi stay valid; callers
    * must guard for absence.
@@ -359,17 +359,17 @@ const FALLBACK_RESULTS = 10;
 /** Project homepage embedded in the polite-pool User-Agent. */
 const SITE_URL = "https://mindbase.app";
 /**
- * Per-source open-access full-text deadline (plan/1.0.29). Kept at 12s (well
+ * Per-source open-access full-text deadline. Kept at 12s (well
  * inside the 10-15s target) so no single source can consume the whole budget.
  */
 const FULL_TEXT_TIMEOUT_MS = 12_000;
 /**
- * Whole-lookup deadline across every layered source (plan/1.0.29). APISIX's
+ * Whole-lookup deadline across every layered source. APISIX's
  * academic route read timeout is ~60s, so the full-text lookup must answer within
  * this budget even if several sources hang; sources not reached are skipped.
  */
 const FULL_TEXT_TOTAL_BUDGET_MS = 40_000;
-/** Open-access full-text download cap per source (plan/1.0.29: 20MB). */
+/** Open-access full-text download cap per source (20MB). */
 const FULL_TEXT_MAX_BYTES = 20 * 1024 * 1024;
 /** Unpaywall REST base — its API requires the polite-pool contact email. */
 const UNPAYWALL_BASE_URL = "https://api.unpaywall.org";
@@ -713,7 +713,7 @@ function parseArxivFeed(xml: string): LiteratureHit[] {
 }
 
 // ---------------------------------------------------------------------------
-// Additional source mappers + multi-source merge (research P1 item 8)
+// Additional source mappers + multi-source merge
 // ---------------------------------------------------------------------------
 
 /**
@@ -951,7 +951,7 @@ class HttpLiteratureClient implements LiteratureClient {
     private readonly fetchImpl: typeof fetch,
     private readonly timeoutMs: number,
     private readonly endpoints: LiteratureEndpoints,
-    /** Open-access full-text budgets + PDF extraction seam (plan/1.0.29). */
+    /** Open-access full-text budgets + PDF extraction seam. */
     private readonly fullText: HttpFullTextOptions,
   ) {}
 
@@ -970,7 +970,7 @@ class HttpLiteratureClient implements LiteratureClient {
     const keywords = query.trim();
     if (!keywords) throw new Error("[LITERATURE] 检索关键词不能为空");
     const limit = resolveLimit(options.limit, this.endpoints.maxResults);
-    // Multi-source fan-out (research P1 item 8) wins over the single-source knob.
+    // Multi-source fan-out wins over the single-source knob.
     const requestedSources = normalizeLiteratureSources(options.sources);
     if (requestedSources.length > 0) return this.searchSources(keywords, requestedSources, limit);
     const source = options.source ?? "auto";
@@ -1022,7 +1022,7 @@ class HttpLiteratureClient implements LiteratureClient {
     return mapCrossrefItem(message);
   }
 
-  // ---------- abstract enrichment (plan/1.0.28) ----------
+  // ---------- abstract enrichment ----------
 
   /**
    * Layered DOI -> abstract lookup used by the literature-summary auto-complete
@@ -1115,7 +1115,7 @@ class HttpLiteratureClient implements LiteratureClient {
     return stripMarkup(asString(record?.abstract));
   }
 
-  // ---------- open-access full text (plan/1.0.29) ----------
+  // ---------- open-access full text ----------
 
   /**
    * Layered DOI -> open-access full text: Unpaywall -> OpenAlex -> Semantic
@@ -1372,7 +1372,7 @@ class HttpLiteratureClient implements LiteratureClient {
   }
 
   /**
-   * GET an open-access full-text resource with the plan/1.0.29 budgets: https
+   * GET an open-access full-text resource with the budgets above: https
    * only, a 12s per-source deadline (further capped by the remaining whole-lookup
    * budget) and a 20MB body cap. The cap is checked from Content-Length first and
    * then while streaming, so a missing/lying header can never let a huge response

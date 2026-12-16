@@ -97,8 +97,8 @@ MySQL / MongoDB / Redis / PostgreSQL+pgvector / MinIO
 | `deploy/` | 部署资产：`docker/`（两机分离）、`k8s/`（K8s 清单与沙箱）、`sandbox/`（硬化运行镜像）、`config/` |
 | `scripts/` | 证书、初始化 `.env`、向量重建、孤儿清理等脚本 |
 | `db/`、`deploy/config/` | MySQL 初始化/迁移 SQL 与数据层配置 |
-| `docs/` | 文档中心（部署、架构、功能、AI、服务、参考） |
-| `api/` | 完整 API 参考 |
+| `docs/` | 文档中心（部署、开发、架构、参考四类） |
+| `api/` | 历史 OpenAPI 规格存档（Python 时代产物；`api/README.md` 未同步清理，当前 API 以 `docs/reference/api.md` 与各服务路由为准） |
 
 ---
 
@@ -114,7 +114,7 @@ MySQL / MongoDB / Redis / PostgreSQL+pgvector / MinIO
 |---|---|
 | **Docker Compose** | 一个命令把数据库、后端、前端、网关全部拉起来；所有服务跑在同一台机器上。 |
 | **`.env` 与主密钥** | 密码、API Key、连接串都放在 `.env`；主密钥 `secrets/api_key_encryption_key` 用来加密用户凭证/分享提取码，**部署后不要更换**。 |
-| **profile** | Compose 的“分组开关”。默认启动主栈；AI 网关、调试工具、支付测试各自是可选分组。 |
+| **profile** | Compose 的“分组开关”。默认启动主栈；AI 网关、Office 渲染（Gotenberg）、调试工具、支付测试各自是可选分组。 |
 | **Higress** | AI 网关：模型供应商的 Key 只放在这里，业务服务拿一个本地 key 调它。这样用户不用各自配 Key，也方便换模型。 |
 | **账号** | 管理台有初始管理员 `admin`；**用户端没有内置账号**，必须先用邮箱或 Google 注册。 |
 
@@ -137,7 +137,7 @@ docker compose config -q && echo 'compose 配置正常'
 
 `init-env.sh` 会做三件事：
 
-1. 复制 `.env.example` 为 `.env`，生成随机的网关/数据库/沙箱/管理台密钥和连接串；
+1. 复制 `.env.example` 为 `.env`，生成随机的网关（含独立的 `APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY`）/数据库/沙箱/管理台密钥和连接串；
 2. 创建 `secrets/api_key_encryption_key` 主密钥（已存在则保留，不会覆盖）；
 3. 在终端打印 **管理台初始密码** 和 **AI 网关消费者 key**，请记下来，下一步和首次登录会用到。
 
@@ -147,8 +147,8 @@ docker compose config -q && echo 'compose 配置正常'
 
 | 配置 | 用途 | 怎么填 |
 |---|---|---|
-| `EMAIL__API_KEY` | 邮箱注册/登录/验证码 | Resend 控制台创建 API Key；发件人默认 `onboarding@resend.dev` 仅测试，生产改 `app-go/app-user/default.yaml` 的 `auth.email.from_email`（或 compose override 设 `EMAIL__FROM_EMAIL`）并重建 `app-user` |
-| `GOOGLE__CLIENT_ID` / `GOOGLE__CLIENT_SECRET` | Google 登录（可选） | 在 Google Cloud Console 创建 OAuth Client；在 `app-go/app-user/default.yaml` 把 `auth.google.enabled` 设为 `true` 并填 `redirect_uri`（默认 `https://localhost/oauth/google/callback`），`.env` 只填 Client ID/Secret |
+| `EMAIL__API_KEY` | 邮箱注册/登录/验证码 | Resend 控制台创建 API Key；发件人默认 `onboarding@resend.dev` 仅测试，生产设 `EMAIL__FROM_EMAIL`（compose 已映射，留空回落 `app-go/app-user/default.yaml`）；同时设 `EMAIL__FRONTEND_URL=https://<域名>`（密码重置邮件链接基址，留空默认 `http://localhost:3000`），改完重建 `app-user` |
+| `GOOGLE__CLIENT_ID` / `GOOGLE__CLIENT_SECRET` | Google 登录（可选） | 在 Google Cloud Console 创建 OAuth Client；启用/回调可设 `GOOGLE__ENABLED=true`、`GOOGLE__REDIRECT_URI=https://<域名>/oauth/google/callback`（compose 已映射；留空回落 `app-go/app-user/default.yaml` 的 `auth.google.enabled`/`redirect_uri`），`.env` 填 Client ID/Secret；改完重建 `app-user` |
 | `ALIPAY_*` | 支付宝支付（可选） | 按 [app-pay/README.md](app-pay/README.md) 在 `.env` 填 `ALIPAY_APP_ID`/应用与平台密钥；渠道开关、网关与回调地址在 `app-pay/src/main/resources/application-docker.yaml` 配置（缺密钥时渠道不可用）；`PAY_OPS_KEY` 已由 `init-env.sh` 生成；只用测试渠道可先不配 |
 | `LANGSMITH_API_KEY` | LLM 链路追踪（可选） | 留空即可 |
 | 外部 AI 网关地址（可选） | 默认走本机 Higress（`http://higress:8080/v1`） | 外部网关时改 `app-ts/config/default.yaml` 的 `aiGateway.baseUrl` 与 `app-go/app-cloud/default.yaml` 的 `embedding.base_url`（或 compose override 加 `AI_GATEWAY__BASE_URL`），再重建 `app-ts`/`app-cloud` |
@@ -165,9 +165,10 @@ docker compose ps                    # 等所有服务变成 healthy / running
 
 - 首次启动会构建第一方镜像并拉取第三方镜像，**通常 10–20 分钟**，取决于网络；耐心等待 `docker compose ps` 全绿。
 - 默认启动已包含：前端、OpenResty、APISIX、app-ts、app-user、app-cloud、app-content、app-content-mcp、app-pay、app-admin、app-sandbox、OpenSandbox、全部数据库与证书初始化。
-- 默认**不包含**：Higress（`ai`）、调试工具（`tools`）、支付测试实例（`pay-test`）。
-- `--profile` 是“选择要启动哪些分组”，不是叠加：先起主栈，再追加 `ai`；单独执行 `--profile ai up -d` 只会启动 AI 相关服务。
-- `--profile full` 包含调试工具和支付测试实例，**只用于演示，生产不要用**。
+- 默认**不包含**：Higress（`ai`）、Office 渲染（`office`，Gotenberg）、调试工具（`tools`）、支付测试实例（`pay-test`）。
+- `--profile` 是“选择要启动哪些分组”，不是叠加：先起主栈，再追加 `ai`；单独执行 `--profile ai up -d` 只起 Higress 及其无 profile 基础依赖（mysql/mongo/redis/cert-gen），不含业务应用。
+- `--profile office up -d`（或 `--profile office up -d gotenberg`）启用 Gotenberg：Office 导出/渲染需要；`office` 不在默认栈和 `full` 中，需单独启用。
+- `--profile full` = 主栈 + AI + 调试工具 + 支付测试实例（仍不含 `office`），**只用于演示，生产不要用**。
 - 数据库、Redis、MinIO、Higress 控制台等端口默认只监听 `127.0.0.1`；远程访问请用 SSH 隧道。
 
 ### 3. 配置 AI 网关（Higress）
@@ -192,11 +193,11 @@ docker compose ps                    # 等所有服务变成 healthy / running
 
 | 入口 | 地址 | 账号 |
 |---|---|---|
-| 管理后台 | `http://127.0.0.1:3001` | 用户名 `admin`，密码是 `init-env.sh` 打印的 `APPADMIN__SEED__PASSWORD`；首次登录会强制改密 |
+| 管理后台 | `http://127.0.0.1:3001` | 用户名 `admin`，密码是 `init-env.sh` 打印的 `APPADMIN__SEED__PASSWORD`（必须显式随机设置；缺失/为空时启动自检失败，无默认弱口令）；首次登录会强制改密 |
 | 用户端 | `https://localhost`（自签证书首次需信任）或 `http://localhost` | **无内置账号**；先配好邮箱或 Google 登录（见下），再注册/登录 |
 
-- 邮箱注册：在 `.env` 补 `EMAIL__API_KEY`（Resend），执行 `docker compose up -d app-user`。正式使用请把 `app-go/app-user/default.yaml` 的 `auth.email.from_email` 改为已验证域名并重建 `app-user`（或 compose override 设 `EMAIL__FROM_EMAIL`）。
-- Google 登录：在 `app-go/app-user/default.yaml` 把 `auth.google.enabled` 设为 `true`、`auth.google.redirect_uri` 设为 `https://<域名>/oauth/google/callback`；在 `.env` 填 `GOOGLE__CLIENT_ID`、`GOOGLE__CLIENT_SECRET`；重建 `app-user`。
+- 邮箱注册：在 `.env` 补 `EMAIL__API_KEY`（Resend），执行 `docker compose up -d app-user`。正式使用请设 `EMAIL__FROM_EMAIL` 为已验证域名，并设 `EMAIL__FRONTEND_URL=https://<域名>`（密码重置邮件链接的前端基址；两者留空分别回落 YAML 默认发件人/`http://localhost:3000`）。
+- Google 登录：在 `app-go/app-user/default.yaml` 把 `auth.google.enabled` 设为 `true`、`auth.google.redirect_uri` 设为 `https://<域名>/oauth/google/callback`（或用 env 覆盖：`GOOGLE__ENABLED=true`、`GOOGLE__REDIRECT_URI=https://<域名>/oauth/google/callback`）；在 `.env` 填 `GOOGLE__CLIENT_ID`、`GOOGLE__CLIENT_SECRET`；重建 `app-user`。
 - 登录后建议先：会员中心看档位（默认 free）→ 云盘上传一份文档等向量化完成 → 对话里问它并检查引用。
 - 支付：默认已启动 `app-pay` 与独立 MySQL；真实支付宝需在 `.env` 填 `ALIPAY_*` 凭证（渠道默认在 `application-docker.yaml` 开启，生产/沙箱网关也在该文件切换；缺密钥时不可用）；测试支付用 `docker compose --profile pay-test up -d`（独立库/端口/强制 MOCK，仅测试）。不配置支付不影响其他功能。
 - 沙箱：默认已启动，但首次使用前建议先构建硬化运行镜像：`bash deploy/sandbox/build.sh`（或在 `.env`/compose 指定已推送镜像）。单机沙箱会挂载 Docker socket，**只适合可信环境**；多租户请用 K8s。
@@ -217,7 +218,7 @@ curl -sk https://127.0.0.1:8016/health   # app-admin-api
 curl -fsS http://127.0.0.1:8017/health   # app-sandbox
 ```
 
-不要用 `http://localhost/health` 判断（网关没有这个路由）；以页面、容器 healthcheck 和上面的端口为准。
+入口 `http://localhost/health` 确实存在（OpenResty → APISIX → app-ts），但只覆盖 app-ts 且经 `api_cache` 缓存 5s，仅适合粗粒度存活探活；深度检查以页面、容器 healthcheck 和上面的回环端口为准。
 
 ### 6. 常见问题
 
@@ -250,7 +251,7 @@ docker compose --profile ai up -d             # 确保 AI 网关也在运行
 
 | 事项 | 说明 |
 |---|---|
-| **HTTPS** | 用正式证书替换 `secrets/certs/openresty/`，配置 80→443，不要长期使用自签证书；见 [TLS 文档](docs/architecture/tls.md) 与 [standard.md](docs/deploy/standard.md) |
+| **HTTPS** | 用正式证书替换 `secrets/certs/openresty/`，在 `.env`/宿主 env 设 `MB_CERT_KEEP=1` 并重建 cert-gen（防止每次 up 被开发证书签发覆盖），配置 80→443，不要长期使用自签证书；见 [TLS 文档](docs/architecture/tls.md) 与 [standard.md](docs/deploy/standard.md) |
 | **密钥** | 所有默认/示例密码换成随机值；主密钥、数据库密码、AI 网关 key、`APPADMIN__SEED__PASSWORD` 离线备份；不要让 `.env` 进 Git |
 | **网络** | 公网只开 80/443 和受限 SSH；管理台 3001、Higress 控制台 18081、数据库端口只走 VPN/SSH 隧道；生产禁用 `tools`/`pay-test`/`full` |
 | **备份与恢复** | 定期备份 MySQL、MongoDB、PostgreSQL、MinIO、`.env`、`secrets/`、`data/higress`；至少做一次恢复演练；见 [standard.md](docs/deploy/standard.md) 的备份章节 |
@@ -326,7 +327,7 @@ cd frontendv2 && npm run lint && npm run build    # 用户端
 | 本地开发 | [docs/development/getting-started.md](docs/development/getting-started.md) |
 | 架构、端口、路由、数据归属 | [docs/architecture/architecture.md](docs/architecture/architecture.md) |
 | 配置与密钥 | [docs/architecture/configuration.md](docs/architecture/configuration.md) |
-| API 概览（完整 API 在 [api/README.md](api/README.md)） | [docs/reference/api.md](docs/reference/api.md) |
+| API 概览（当前 API 参考；`api/` 为历史 OpenAPI 规格存档，`api/README.md` 未同步清理） | [docs/reference/api.md](docs/reference/api.md) |
 | 各服务简介与部署 | [app-ts/README.md](app-ts/README.md)、[app-go/](app-go/)、[app-pay/README.md](app-pay/README.md) |
 | 常见问题 | [docs/reference/faq.md](docs/reference/faq.md) |
 | 变更记录 | [CHANGELOG.md](CHANGELOG.md) |

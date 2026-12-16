@@ -7,7 +7,7 @@ import { AcademicService } from "../../src/services/research/academic.js";
 import type { LiteratureClient, LiteratureHit, LiteratureSearchOptions } from "../../src/clients/literature-client.js";
 
 /**
- * Route-level tests for /academic/* (plan/1.0.17 Phase 2): uid comes from the
+ * Route-level tests for /academic/*: uid comes from the
  * request context (gateway X-Uid), domain errors map to { status, detail }, and
  * bodies round-trip camelCase JSON. Uses a bare Fastify instance + the real
  * service over memory repositories (no network/Mongo).

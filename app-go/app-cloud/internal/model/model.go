@@ -99,7 +99,7 @@ type CloudFile struct {
 
 func (CloudFile) TableName() string { return "cloud_files" }
 
-// Target types for CloudShare. Legacy rows (pre-1.0.16) read back as
+// Target types for CloudShare. Legacy rows read back as
 // target_type='file' via the column DEFAULT share; empty string is treated
 // as "file" everywhere (see service.IsFolderShare).
 const (
@@ -107,7 +107,7 @@ const (
 	ShareTargetFolder = "folder"
 )
 
-// Moderation status values (plan/1.0.16 §3.1 — written only by app-admin,
+// Moderation status values (written only by app-admin,
 // read here so banned shares resolve uniformly as 404).
 const (
 	ModerationActive   = "active"
@@ -116,7 +116,7 @@ const (
 )
 
 // CloudShare — Baidu-style share link (new table, owned by app-cloud).
-// The 1.0.16 share-contract, moderation, and content-review disclosure columns
+// The share-contract, moderation, and content-review disclosure columns
 // are applied by the idempotent ALTER set in internal/infra/db (pinned by that
 // package's guard test) and mirrored in the CREATE-TABLE DDL verbatim.
 type CloudShare struct {
@@ -130,7 +130,7 @@ type CloudShare struct {
 	ViewCount      int        `gorm:"column:view_count" json:"view_count"`
 	DownloadCount  int        `gorm:"column:download_count" json:"download_count"`
 	IsRevoked      bool       `gorm:"column:is_revoked" json:"is_revoked"`
-	// ── share-moderation companion columns (idempotent ALTER, 1.0.16) ──
+	// ── share-moderation companion columns (idempotent ALTER) ──
 	TargetType                 string     `gorm:"column:target_type" json:"target_type"` // 'file' | 'folder'
 	FolderID                   *int64     `gorm:"column:folder_id" json:"folder_id"`     // set when TargetType=folder
 	LegalAck                   bool       `gorm:"column:legal_ack" json:"legal_ack"`     // compliance warning confirmed
@@ -155,7 +155,7 @@ func (s CloudShare) IsFolderShare() bool { return s.TargetType == ShareTargetFol
 // app-cloud). A ref never copies the MinIO object and never counts toward
 // quota: preview/download re-resolves the ORIGINAL object and flips the row
 // to status='dead' the moment the source side (file deleted / share revoked
-// or banned / share expired) no longer validates (plan/1.0.16 §3.2).
+// or banned / share expired) no longer validates.
 type CloudRef struct {
 	ID               int64      `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
 	UID              int64      `gorm:"column:uid" json:"uid"` // ref owner (saver)
@@ -176,7 +176,7 @@ type CloudRef struct {
 func (CloudRef) TableName() string { return "cloud_refs" }
 
 // CloudVectorTask — durable outbox row for the vectorize pipeline (owned by
-// app-cloud; multi-replica hardening step ②). One row per upload_uuid; status
+// app-cloud; multi-replica hardening). One row per upload_uuid; status
 // mirrors the cloud_files.vector_status transition (pending → processing →
 // done/failed). Workers claim with FOR UPDATE SKIP LOCKED (repo.ClaimNext) and
 // a janitor requeues claims older than service.staleProcessingAfter.

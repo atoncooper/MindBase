@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * </pre>
  * 运行：{@code mvn test -Dtest=PaySecurityTest}
  *
- * <p>覆盖本轮 P0/P1 安全边界：
+ * <p>覆盖安全边界：
  * <ul>
  *   <li>/internal/pay/* 的 X-Internal-Key 服务端二次校验；</li>
  *   <li>/test/pay/* 测试入口 token；</li>

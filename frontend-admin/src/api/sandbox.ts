@@ -93,7 +93,7 @@ export interface SandboxAuditItem {
   id: string;
   uid: SandboxUid;
   action: string;
-  /** 动作发起者：agent / user / system / admin（控制层 1.0.19 起写入） */
+  /** 动作发起者：agent / user / system / admin（由控制层写入） */
   actor?: string;
   executionId?: string;
   leaseId?: string;
@@ -110,7 +110,7 @@ export interface SandboxAuditItem {
 /**
  * 执行详情 = 列表视图 + 产物元数据 + 审计时间线。
  * 接口约定只要求「预览、产物元数据、审计事件」，未固定后两者字段名：这里同时接受
- * audit / events 两种上游命名，避免与并行落地的 Go handler 命名不一致时页面空白。
+ * audit / events 两种上游命名，避免与 Go handler 命名不一致时页面空白。
  */
 export interface SandboxExecutionDetail extends SandboxExecutionItem {
   artifacts?: SandboxArtifactItem[];

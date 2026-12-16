@@ -1,5 +1,5 @@
 /**
- * Saved literature searches (research P1 item 9) + library export (RIS / CSL JSON).
+ * Saved literature searches + library export (RIS / CSL JSON).
  *
  * Layer: service. Owns request validation, project ownership checks, re-run
  * orchestration and the project event feed. Storage is the SavedSearchRepository

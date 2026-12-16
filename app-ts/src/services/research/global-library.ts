@@ -1,5 +1,5 @@
 /**
- * Global literature library (research P1 item 12): cross-project aggregation,
+ * Global literature library: cross-project aggregation,
  * BibTeX / RIS / CSL-JSON import, global export and copy between projects.
  *
  * Layer: service. Owns request validation, the cross-project dedupe and the
@@ -751,7 +751,7 @@ export class GlobalLibraryService {
 
   // ---- internals ----------------------------------------------------------
 
-  /** One project the caller owns and may write to (archived = 404, like the P0 API). */
+  /** One project the caller owns and may write to (archived = 404, like the other academic routes). */
   private async requireProject(uid: string, projectId: string): Promise<AcademicProject> {
     const project = await this.deps.projects.get(uid, projectId);
     if (!project) throw new GlobalLibraryError(404, "项目不存在或无权访问");

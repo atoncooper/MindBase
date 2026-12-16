@@ -25,7 +25,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 
 /**
- * Refund reversal (M4). State machine: PAID|DELIVERED --accept--> REFUNDING --channel success--> REFUNDED.
+ * Refund reversal. State machine: PAID|DELIVERED --accept--> REFUNDING --channel success--> REFUNDED.
  *
  * <p>State machine: PAID|DELIVERED|REFUND_HOLD --accept--> REFUNDING --channel success--> REFUNDED.
  *

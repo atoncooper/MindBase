@@ -1,29 +1,25 @@
 #!/bin/sh
-# Render the APISIX standalone RUNTIME config (conf/apisix.yaml) from its template.
+# 将 APISIX standalone 运行时配置（conf/apisix.yaml）由模板渲染生成。
 #
-# APISIX's yaml config provider cannot read environment variables, so secrets must
-# be substituted before APISIX starts. This script is invoked by the container
-# entrypoint, which writes the result to /usr/local/apisix/conf/apisix.yaml — the
-# file APISIX polls and hot-reloads. The rendered file stays inside the container
-# (gitignored); the committed template holds placeholders.
+# APISIX 的 yaml 配置提供程序无法读取环境变量，因此密钥须在 APISIX 启动前完成替换。
+# 本脚本由容器入口脚本调用，输出至 /usr/local/apisix/conf/apisix.yaml（APISIX 轮询并热加载
+# 该文件）。渲染产物仅保存在容器内（已 gitignore）；仓库中的模板保留占位符。
 #
-# Output contract: the rendered file MUST end with a literal `#END` line, otherwise
-# the yaml provider refuses to load it. The template already ends with #END; the
-# tail of this script appends one if a hand-edited template lost it.
+# 输出约定：渲染结果必须以字面量 #END 行结尾，否则 yaml provider 拒绝加载。模板末尾已包含；
+# 若手工编辑导致缺失，本脚本末尾会补全。
 #
-# Required env:
-#   APISIX_CONSUMER_KEY   shared internal consumer key (also used for
-#                         X-Internal-Key / X-API-Key injection)
-# Optional env (random per render when unset):
-#   PAY_READONLY_KEY      pay_readonly consumer (membership reads)
-#   PAY_OPS_KEY           pay_ops consumer (grant / refund); app-admin uses it
+# 必需环境变量：
+#   APISIX_CONSUMER_KEY   共享内部 consumer key（同时用于 X-Internal-Key / X-API-Key 注入）
+# 可选环境变量（未设置时每次渲染随机生成）：
+#   PAY_READONLY_KEY      pay_readonly consumer（会员查询）
+#   PAY_OPS_KEY           pay_ops consumer（开通/退款）；供 app-admin 使用
 #
-# Optional per-service internal keys (Wave2 key split); each falls back to
-# APISIX_CONSUMER_KEY so an unmodified .env keeps the single-key behavior:
-#   APISIX_MCP_KEY        internal_mcp     (app-content-mcp -> note/board/quiz)
-#   APISIX_SANDBOX_KEY    internal_sandbox (app-ts -> app-sandbox control plane)
+# 可选分域内部 key（按服务分权）；未设置时回落到 APISIX_CONSUMER_KEY，以兼容旧 .env
+# （重复 key 时向 stderr 输出 WARNING，渲染继续）：
+#   APISIX_MCP_KEY        internal_mcp（app-content-mcp -> note/board/quiz）
+#   APISIX_SANDBOX_KEY    internal_sandbox（app-ts -> app-sandbox 控制面）
 #
-# Usage: render-config.sh <template> <output>
+# 用法：render-config.sh <template> <output>
 set -eu
 
 tpl=${1:-}
@@ -61,9 +57,31 @@ pay_ops=${PAY_OPS_KEY:-$(random_key)}
 # 与 app-pay 的 ${PAY_INTERNAL_KEY:${APISIX_CONSUMER_KEY:}} 默认值保持一致。
 pay_internal=${PAY_INTERNAL_KEY:-${APISIX_CONSUMER_KEY:-}}
 
-# Per-service internal keys: dedicated value when configured, shared key otherwise.
+# 分域内部 key：已配置时使用独立值，否则使用共享 key。
 mcp_key=${APISIX_MCP_KEY:-$APISIX_CONSUMER_KEY}
 sandbox_key=${APISIX_SANDBOX_KEY:-$APISIX_CONSUMER_KEY}
+
+# 重复 consumer key 告警（不输出密钥内容）。APISIX standalone 以 key 为索引保存 key-auth
+# consumer：多个 consumer 共用同一 key 时仅一个生效（后加载者覆盖先加载者），因此
+# consumer-restriction 白名单未包含实际生效 consumer 的路由将返回 403。为保证旧 .env 兼容，
+# 渲染继续执行；修复方式为设置互不相同的 key。
+if [ "$mcp_key" = "$APISIX_CONSUMER_KEY" ]; then
+  if [ -z "${APISIX_MCP_KEY:-}" ]; then
+    echo "[apisix-config] WARNING: APISIX_MCP_KEY is unset; internal_mcp falls back to APISIX_CONSUMER_KEY (same key as consumer internal). Duplicate key-auth keys are collapsed by APISIX standalone (the later consumer wins), which can cause 403 on MCP/note/board/quiz and membership routes. Fix: set a distinct APISIX_MCP_KEY (scripts/init-env.sh generates one; add the key to old .env), rebuild the Secret/ConfigMap and restart APISIX." >&2
+  else
+    echo "[apisix-config] WARNING: APISIX_MCP_KEY equals APISIX_CONSUMER_KEY; consumer internal_mcp collides with internal. APISIX standalone keeps only one consumer per duplicate key (the later consumer wins), which can cause 403 on MCP/note/board/quiz and membership routes. Fix: set a distinct APISIX_MCP_KEY, rebuild the Secret/ConfigMap and restart APISIX." >&2
+  fi
+fi
+if [ "$sandbox_key" = "$APISIX_CONSUMER_KEY" ]; then
+  if [ -z "${APISIX_SANDBOX_KEY:-}" ]; then
+    echo "[apisix-config] WARNING: APISIX_SANDBOX_KEY is unset; internal_sandbox falls back to APISIX_CONSUMER_KEY (same key as consumer internal). Duplicate key-auth keys are collapsed by APISIX standalone (the later consumer wins), which can cause 403 on MCP/note/board/quiz and membership routes. Fix: set a distinct APISIX_SANDBOX_KEY (scripts/init-env.sh generates one; add the key to old .env), rebuild the Secret/ConfigMap and restart APISIX." >&2
+  else
+    echo "[apisix-config] WARNING: APISIX_SANDBOX_KEY equals APISIX_CONSUMER_KEY; consumer internal_sandbox collides with internal. APISIX standalone keeps only one consumer per duplicate key (the later consumer wins), which can cause 403 on MCP/note/board/quiz and membership routes. Fix: set a distinct APISIX_SANDBOX_KEY, rebuild the Secret/ConfigMap and restart APISIX." >&2
+  fi
+fi
+if [ "$mcp_key" = "$sandbox_key" ]; then
+  echo "[apisix-config] WARNING: APISIX_MCP_KEY and APISIX_SANDBOX_KEY resolve to the same value; consumers internal_mcp and internal_sandbox share one key. APISIX standalone keeps only one consumer per duplicate key (the later consumer wins), which can cause 403 on MCP/note/board/quiz and membership/internal routes. Fix: set distinct APISIX_MCP_KEY and APISIX_SANDBOX_KEY, rebuild the Secret/ConfigMap and restart APISIX." >&2
+fi
 
 sed \
   -e "s|__APISIX_CONSUMER_KEY__|$(escape_sed "$APISIX_CONSUMER_KEY")|g" \
@@ -74,17 +92,15 @@ sed \
   -e "s|__PAY_OPS_KEY__|$(escape_sed "$pay_ops")|g" \
   "$tpl" > "$out"
 
-# Normalize CRLF -> LF: Windows checkouts may hand us a CRLF template, and the
-# awk/sed block markers below are end-anchored ($), which would fail to match a
-# trailing \r (leaving __APISIX_TLS_*__ placeholders and aborting the render).
-# The generated file is a Linux-side APISIX config, so LF is always correct.
+# 将 CRLF 统一为 LF：Windows 检出可能产生 CRLF 模板，下方 awk/sed 块标记使用行尾锚点（$），
+# 若尾部存在 \r 将无法匹配（残留 __APISIX_TLS_*__ 占位符并导致渲染中止）。
+# 生成的配置用于 Linux 侧 APISIX，统一使用 LF。
 tr -d '\r' < "$out" > "$out.lf" && mv "$out.lf" "$out"
 
-# ---- Internal TLS termination certificate (9443 listener) ----
-# The APISIX yaml provider needs the SSL resource declared with PEM bodies
-# (apisix.ssl.cert/key alone is only the SNI-less fallback). Render the leaf
-# issued by cert-gen into the declarative ssls block; drop the block when no
-# certificate is mounted so APISIX still boots HTTP-only.
+# ---- 内部 TLS 终止证书（9443 监听）----
+# APISIX yaml provider 要求在 SSL 资源中内联 PEM 内容（仅配置 apisix.ssl.cert/key 只是
+# 无 SNI 的后备）。将 cert-gen 签发的叶子证书渲染到声明式 ssls 块；未挂载证书时移除该块，
+# 使 APISIX 仍可以仅 HTTP 启动。
 tls_cert_file=${APISIX_TLS_CERT_FILE:-/usr/local/apisix/conf/certs/apisix/server.crt}
 tls_key_file=${APISIX_TLS_KEY_FILE:-/usr/local/apisix/conf/certs/apisix/server.key}
 if grep -q '__APISIX_TLS_CERT_PEM__' "$out"; then
@@ -111,9 +127,8 @@ if grep -q '__APISIX_CONSUMER_KEY__\|__APISIX_MCP_KEY__\|__APISIX_SANDBOX_KEY__\
   exit 1
 fi
 
-# The yaml config provider only loads conf/apisix.yaml when it ends with `#END`.
-# The template already has it; append a fallback so a hand-edited template can
-# never silently disable the whole gateway config.
+# yaml 配置提供程序仅在 conf/apisix.yaml 以 #END 结尾时加载。模板已包含该行；此处补充
+# 后备逻辑，避免手工编辑模板后整个网关配置被静默禁用。
 if [ "$(tail -n 1 "$out" | tr -d '[:space:]')" != "#END" ]; then
   printf '\n#END\n' >> "$out"
   echo "[apisix-config] appended missing #END marker to $out" >&2

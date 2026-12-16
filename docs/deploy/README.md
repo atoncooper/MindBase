@@ -1,57 +1,30 @@
-# 部署文档包（docs/deploy）
+# 选择部署方式
 
-本目录是部署文档包：快速部署、规范化部署、多包分发三本分册 + 本总览；Kubernetes 部署独立成册，见 [`docs/kubernetes/`](../kubernetes/README.md)。
+[文档首页](../README.md) · [功能验收](verification.md) · [备份与恢复](recovery.md)
 
-## 选哪本
+| 场景 | 从哪里开始 | 部署前确认 |
+| --- | --- | --- |
+| 本机体验或内部试用 | [单机 Compose](quick-start.md) | 主机可信，80 和 443 可用，已准备一种登录方式 |
+| 单机生产 | [生产部署与升级](standard.md) | 域名、证书、备份位置和维护窗口已确定 |
+| 前端和后端分两台机器 | [两机部署](../../deploy/docker/README.md) | 两台机器之间的地址、证书和访问规则已核对 |
+| 已有集群或需要隔离运行环境 | [Kubernetes](../kubernetes/README.md) | 节点、持久卷、负载均衡和沙箱运行时已规划 |
+| 离线交付或镜像分发 | [交付清单](packages.md) | 已确定接收端架构和镜像来源 |
 
-| 目标 | 看这里 |
-|---|---|
-| 第一次单机跑起来 | [quick-start.md](quick-start.md) |
-| 生产上线（TLS/备份/升级/验收） | [standard.md](standard.md) |
-| Kubernetes 部署 | [../kubernetes/README.md](../kubernetes/README.md)（独立目录，按组件分册） |
-| 按多个包交付/分发 | [packages.md](packages.md) |
-| 两机分离 | [deploy/docker/README.md](../../deploy/docker/README.md) |
-| 沙箱运行时 | [deploy/sandbox/README.md](../../deploy/sandbox/README.md)、[K8s 沙箱](../../deploy/k8s/40-sandbox/README.md) |
-| 评测（非生产） | [agent-eval](../../app-ts/test/agent-eval/README.md)、[rag-eval](../../app-ts/test/rag-eval/README.md) |
+## 单机服务范围
 
-## 分册
+根 [Compose 文件](../../docker-compose.yml) 引入 [compose 目录](../../compose/)中的编排。主栈包含入口、用户端、管理台、业务服务、支付、沙箱、数据库、对象存储和证书任务。默认沙箱运行时挂载宿主 Docker socket，部署前请确认主机的信任边界。
 
-```text
-docs/deploy/
-├── README.md         # 本页
-├── quick-start.md    # 单机快速部署
-├── standard.md       # 规范化生产部署
-└── packages.md       # 多包分发/交付
-```
+先启动主栈，再按需执行下表中的命令。单独指定 `ai` 只会选中 Higress、TLS 代理和基础依赖，无法启动整套应用。
 
-> K8s 部署手册已独立到 [`docs/kubernetes/`](../kubernetes/README.md)：含前置、Secret/ConfigMap、部署验收、运维、排障与 19 个组件分册（[components/](../kubernetes/components/README.md)）。
+| 需要的能力 | 操作 | 如何确认 |
+| --- | --- | --- |
+| 本机 AI 网关 | `docker compose --profile ai up -d` | 本机打开 http://127.0.0.1:18081 并完成[模型路由配置](quick-start.md) |
+| Office 渲染 | `docker compose --profile office up -d gotenberg` | 导出一份包含正文的文档并打开 |
+| 代码执行 | 按[沙箱镜像说明](../../deploy/sandbox/README.md)准备运行镜像 | 通过聊天执行一次简单计算并核对工具结果 |
+| 调试或支付测试 | 仅在测试环境选择 `tools` 或 `pay-test` | `full` 会同时带上这两组服务，仍不含 `office` |
 
-## 默认栈与 profiles
+查看当前版本选中的服务时使用 `docker compose config --services`。查看实际状态时使用 `docker compose --profile "*" ps -a`。检查失败时按[验收表](verification.md)定位到具体服务。
 
-- 默认 `docker compose up -d`：主栈（入口/前端、业务、支付、沙箱、管理台、数据层、证书），不含 Higress/调试工具/支付测试。
-- 追加 AI：先起主栈，再 `docker compose --profile ai up -d`；`--profile` 是选择范围，不是叠加。
-- `--profile tools` / `pay-test`：仅调试；`--profile full` 含两者，**生产禁用**。
-- 第一方镜像多为 `pull_policy: never`：升级/分发用 `docker compose build` 或 `docker load`，不要期待 `compose pull` 更新。
+## 已经有数据的实例
 
-## 通用约定
-
-- 命令默认在仓库根执行；`.env` 只放密钥/含密码连接串，其余配置在 YAML。
-- 公网只开 OpenResty 80/443；其余端口回环，管理台/Higress 控制台用 SSH 隧道。
-- 用户端无内置账号：配 `EMAIL__API_KEY`（Resend）或 Google；管理台种子 `admin` 的密码由 `APPADMIN__SEED__PASSWORD` 指定。
-- 主密钥 `secrets/api_key_encryption_key` 部署后不可更换；`.env`/`secrets/` 必须备份、不入 Git/镜像。
-
-## 健康检查速查
-
-```bash
-curl -sk https://127.0.0.1:8000/health   # app-ts；vector.available=true 表示 pgvector 就绪
-curl -sk https://127.0.0.1:8006/health   # app-user
-curl -sk https://127.0.0.1:8007/health   # app-cloud
-curl -sk https://127.0.0.1:8004/health   # app-content
-curl -sk https://127.0.0.1:8002/health   # app-pay
-curl -sk https://127.0.0.1:8016/health   # app-admin-api
-curl -fsS http://127.0.0.1:8017/health   # app-sandbox
-```
-
-不要用 `http://localhost/health`（不是网关路由）；以容器 healthcheck/页面为准。
-
-> 旧入口 `setup-guide.md` / `deployment.md` 已迁移；旧路径对照见 [docs/README.md](../README.md)。
+保留原有 `.env`、主密钥、证书和数据卷。从[生产部署第 10 节](standard.md)开始。若接手的只有备份，先在隔离主机完成[恢复演练](recovery.md)。

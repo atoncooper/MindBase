@@ -104,7 +104,7 @@ spec:
     - metadata:
         name: data
       spec:
-        # storageClassName: local-path   # ← 运维按需指定；缺省用集群默认 SC
+        # storageClassName: local-path   # 可选：指定 StorageClass；未设置时使用集群默认 StorageClass
         accessModes: ["ReadWriteOnce"]
         resources:
           requests:

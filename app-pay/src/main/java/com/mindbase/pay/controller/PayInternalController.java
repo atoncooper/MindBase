@@ -35,7 +35,7 @@ import static com.mindbase.pay.dto.PayDtos.RejectRefundRequest;
 /**
  * Internal endpoints (/internal/pay/*), protected by APISIX key-auth. 网关侧已按 consumer 分权：
  * membership 读 = 共享 internal / pay-readonly；grant 与 refund = 仅 pay-ops（见 apisix.yaml）。
- * Callers: main app membership consumption (M3), operations compensation, operations refund.
+ * Callers: main app membership consumption, operations compensation, operations refund.
  */
 @Slf4j
 @Validated
@@ -77,7 +77,7 @@ public class PayInternalController {
     }
 
     /**
-     * Operations refund (M4 reverse flow) with maker-checker: require-approval=true（生产）时
+     * Operations refund (reverse flow) with maker-checker: require-approval=true（生产）时
      * 第一次调用只登记 PENDING 审批（operator=maker），必须由第二操作人（服务端强制 != maker）
      * 携 confirm=true 再次调用才执行渠道退款；审批留痕见 pay_refund_approval。
      * Idempotent -- a repeated call on an already refunded order returns immediately; an order

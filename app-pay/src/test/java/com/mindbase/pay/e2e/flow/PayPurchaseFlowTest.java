@@ -82,7 +82,7 @@ class PayPurchaseFlowTest {
         }
     }
 
-    // ==================== P0: money lifecycle ====================
+    // ==================== money lifecycle ====================
 
     @Test
     @DisplayName("real user purchase: create order -> mock confirm -> DELIVERED + membership active")
@@ -179,7 +179,7 @@ class PayPurchaseFlowTest {
         log.info("[flow] cancel order uid={} orderNo={}", uid, orderNo);
     }
 
-    // ==================== P1: boundaries ====================
+    // ==================== boundaries ====================
 
     @Test
     @DisplayName("unpaid order cap: 51st open order returns 429")

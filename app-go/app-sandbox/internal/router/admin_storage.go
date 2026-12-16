@@ -12,7 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Storage admin endpoints (contract §4): token-protected, snake_case payloads,
+// Storage admin endpoints: token-protected, snake_case payloads,
 // Chinese errors and sandbox_audit actions storage.*. viewer/admin separation is
 // enforced by app-admin; app-sandbox only knows the shared admin token.
 

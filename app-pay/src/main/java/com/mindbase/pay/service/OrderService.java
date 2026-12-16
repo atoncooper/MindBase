@@ -44,7 +44,7 @@ import java.util.function.Supplier;
  * private method of the same class lets self-invocation bypass the @Transactional proxy, which programmatic
  * transactions avoid.
  *
- * <p><b>P0/P1 加固（2026-11）</b>：
+ * <p><b>并发加固（2026-11）</b>：
  * <ul>
  *   <li>未支付订单上限改由数据库唯一槽位（pay_order.open_slot）保证，并发建单不能再用
  *       “先 count 再 insert”的竞态绕过 max-open-per-user；</li>
@@ -525,7 +525,7 @@ public class OrderService {
     }
 
     /**
-     * Re-fetches the order's payment params (M2 Alipay: scan QR). precreate is idempotent (same order number,
+     * Re-fetches the order's payment params (Alipay: scan QR). precreate is idempotent (same order number,
      * same QR) and backs both refreshing the payment code of a pending order and the frontend QR image endpoint.
      * 结果按订单短缓存 5 分钟：二维码刷新不再放大渠道调用（渠道配额保护）。
      */

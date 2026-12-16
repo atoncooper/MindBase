@@ -143,40 +143,46 @@ kubectl -n mind-base get configmap mysql-init-sql mysql-conf mongo-conf redis-co
 | `APP_CLOUD_ATTEST_SECRET` / `APP_CLOUD_ADMIN_REVIEW_TOKEN` / `SANDBOX_ADMIN_TOKEN` / `MINIO_EVENT_TOKEN` / `CONTENT_MCP_AUTH_TOKEN` | 更新 Secret → 重启相关双边服务（app-cloud/app-admin/app-sandbox 等） | 必须成对一致，否则 401/403 或能力禁用 |
 | `OPENSANDBOX_API_KEY` | 更新 `opensandbox-system` 与 `mind-base` 两个 Secret，重启 server 与 app-sandbox | 见 [components/opensandbox.md](components/opensandbox.md) |
 | 主密钥 `api-key-encryption-key` | **不能只换 Secret**；需先用旧密钥解密、用新密钥重加密存量数据（明文提取码/敏感设置等），再切换 | 轮换前备份；丢失主密钥将无法解密已有数据 |
-| `APPADMIN__SEED__PASSWORD` | 仅首次种子账户生效；之后在管理台改密 | 修改 Secret 不会重置已存在账户 |
+| `APPADMIN__SEED__PASSWORD` | 必须为强口令（不能等于 `app-admin`）；缺失、为空或等于 `app-admin` 时 app-admin 启动失败（fail-closed）；仅首次种子账户生效，之后在管理台改密 | 修改 Secret 不会重置已存在账户；改后需重启 Deployment |
 
 ## 7. 监控、日志与告警
 
 - **基础**：安装 metrics-server（HPA 必需）；`kubectl -n mind-base top pods` 查看资源；
 - **Prometheus Operator（可选）**：apply `deploy/k8s/40-sandbox/manifests/servicemonitor.yaml`（`app-sandbox` 的 `/metrics` 与 OpenSandbox controller metrics；需对应 CRD 与 `release` label）；app-pay/其他服务暴露 `/metrics` 或 `/actuator/prometheus`，可按需补 ServiceMonitor；
 - **关键指标**：Pod Ready/重启次数、PVC 使用率、MySQL/Postgres/Mongo/Redis 连接与慢查询、MinIO 容量/错误、app-cloud HLS/outbox/配额、app-ts AI 调用失败率与延迟、app-pay 订单/回调/退款失败、OpenSandbox controller reconcile/失败率/pool available；
-- **日志**：当前清单日志卷为 `emptyDir`（Pod 删除/重建即丢）；生产请接入节点日志采集（Fluent Bit/Logtail/云日志）或改 Sidecar/持久化日志；`kubectl logs` 可临时排障；
+- **日志**：
+  - 清单的日志卷均为 `emptyDir`（Pod 删除/重建即丢）；`kubectl logs` 可临时排障，生产请接入节点日志采集（Fluent Bit/Logtail/云日志）或改 Sidecar/持久化卷；
+  - 写文件日志的服务（`APPCLOUD__LOG__OUTPUT=both`、`APPAUTH__LOG__OUTPUT=both`（app-user 单进程共用该 logger，清单同时保留 `APPSETTINGS__LOG__OUTPUT=both`）、`SANDBOX__LOG__OUTPUT=both`、`APPADMIN__LOG__OUTPUT=both`）需要能写 `/app/logs`：`app-cloud`（UID 10001）、`app-user`/`app-sandbox`/`app-admin`（distroless nonroot 65532）的 Pod 已设置对应 `securityContext.fsGroup` + `fsGroupChangePolicy: OnRootMismatch`，kubelet 挂载 emptyDir 时把属组改为该 GID 并补组写权限，避免非 root 进程写 `/app/logs` 时 EACCES；
+  - `app-ts` 为 stdout-only：清单设置 `LOG__FILE_ENABLED=false`（镜像默认 `log.fileEnabled: true` 会写文件），日志只走容器 stdout 由节点采集；在该 Deployment 上重新开启文件日志前必须先补 `fsGroup`；
+  - **app-admin 资金审计仍会丢**：`logs/pay-audit.jsonl`（保留 365 天）同样落在 `/app/logs` emptyDir，Pod 重建/节点漂移即丢失；生产必须接外部日志采集/持久化（或改挂持久卷），不能把 emptyDir 当审计留痕；
+  - emptyDir 的其他风险：节点磁盘压力/驱逐会清空；多副本间不共享（审计/文件日志各副本独立），不可当共享存储；清单未设 `sizeLimit`，日志/临时文件异常增长可能写满节点磁盘，生产建议按需加 `emptyDir.sizeLimit` 或改持久卷；
 - **告警建议**：Pod CrashLoop/NotReady、PVC >80%、DB 磁盘/连接、5xx 比例、AI 调用失败、支付回调/退款失败、sandbox 失败率/池空、入口证书过期。
 
 ## 8. 安全加固清单
 
-- 替换所有默认/示例口令：`MYSQL_*`、`PAY_MYSQL_*`、`MONGO_PASSWORD`、`REDIS_PASSWORD`、`POSTGRES__PASSWORD`、`MINIO_ACCESS_KEY/SECRET_KEY`、`APISIX_CONSUMER_KEY`、`PAY_*_KEY`、`APPADMIN__SEED__PASSWORD`、`OPENSANDBOX_API_KEY`、`APP_CLOUD_*` 等；
+- 替换所有默认/示例口令：`MYSQL_*`、`PAY_MYSQL_*`、`MONGO_PASSWORD`、`REDIS_PASSWORD`、`POSTGRES__PASSWORD`、`MINIO_ACCESS_KEY/SECRET_KEY`、`APISIX_CONSUMER_KEY`、`PAY_*_KEY`、`APPADMIN__SEED__PASSWORD`、`OPENSANDBOX_API_KEY`、`APP_CLOUD_*` 等；`APPADMIN__SEED__PASSWORD` 缺失、为空或等于 `app-admin` 时 app-admin 拒绝启动（fail-closed），不要依赖示例默认值；
 - `.env`、`secrets/`、证书文件、`backup-*` 不入库/不进镜像；K8s 开 Secret 加密存储与 RBAC 最小权限；
-- 仅入口 `nginx` 暴露；app-admin 用 port-forward/受限入口；APISIX/数据层不暴露；管理台 UI 不在集群时仅本机访问；
-- 启用 NetworkPolicy（默认拒绝 + 按 §1 协议矩阵放行；OpenSandbox 有可选 policy）；限制 DB/Redis/MinIO 只被应用命名空间访问；
-- 生产 TLS：入口正式证书 + 内部 APISIX/app-content/app-pay/Postgres 证书；`app-admin`/`app-sandbox`/`app-ts` 等内网 HTTP 只在可信 VPC/NetworkPolicy 内；
+- **仅入口 `nginx`（OpenResty，LoadBalancer）暴露**；APISIX/数据层不暴露；管理台 UI 不在 K8s 清单内，**app-admin API 仅 ClusterIP**（`kubectl -n mind-base port-forward svc/app-admin 8016:8016` 访问），不挂 APISIX/OpenResty 路由，也不要裸露到公网；
+- **`X-Forwarded-*` 信任边界**：`mindbase-defaults` 不设置 `APPADMIN__SECURITY__TRUSTED_PROXIES`，app-admin 默认 `trusted_proxies: []`（**不信任任何转发头**）；不要配置 `10.0.0.0/8` 这类覆盖整个集群内网的网段。K8s 链路没有前置反向代理；若确实在 app-admin 前加了反代，只在 ConfigMap/显式 env 配置该代理的**真实源地址**（单 IP 或精确 CIDR），并确保客户端无法绕过代理直连；没有前置代理时保持为空；
+- **入口 TLS 与 80→443**：生产用正式证书并启用 443；按 [components/openresty.md](components/openresty.md) §5 的「80/443」说明与 `openresty/nginx.conf` 注释，把 80 server 改为 `return 301 https://$host$request_uri;` 并让业务 location 只在 443 server 生效（保留 ACME/健康检查兼容）；内部 APISIX/app-content/app-pay/PostgreSQL 使用各自证书；`app-admin`/`app-sandbox`/`app-ts` 等内网 HTTP 只在可信 VPC/NetworkPolicy 内；
+- **工作负载最小权限**：`app-cloud`/`app-user`/`app-sandbox`/`app-admin` 的 Pod 已加 `securityContext`（`runAsNonRoot`、非 root `runAsUser/runAsGroup`、`fsGroup` + `fsGroupChangePolicy: OnRootMismatch` 以写 emptyDir `/app/logs`）；容器加 `allowPrivilegeEscalation: false`、`capabilities.drop: ["ALL"]`，Pod 关闭 `automountServiceAccountToken`；`app-sandbox` 额外 `readOnlyRootFilesystem: true`。新增工作负载照此基线配置；需要写 `/app/logs` 的组件必须同时补 fsGroup（或改 stdout-only）；
+- 启用 NetworkPolicy（默认拒绝 + 按 [01-prerequisites.md](01-prerequisites.md) 的「K8s 内网协议矩阵」放行；OpenSandbox 有可选 policy）；限制 DB/Redis/MinIO 只被应用命名空间访问；
 - 沙箱：启 `--profile prod` + `--with-policy`；评估 gVisor/Kata、egress 策略与镜像白名单；限制 `poolMax`；
-- 备份加密并定期恢复演练；审计日志（app-admin 资金审计为 emptyDir，生产需采集到外部/持久化）；
+- 备份加密并定期恢复演练；审计日志（app-admin 资金审计为 emptyDir，生产需采集到外部/持久化，见 §7）；
 - OpenSandbox server/gateway 仅 ClusterIP；不要把 lifecycle API 暴露到公网；跨集群暴露需启用 OSEP 路由签名。
 
-## 9. 卸载与清理
+## 9. 暂停服务与卸载
+
+**不要用 `kubectl delete -k deploy/k8s` 暂停服务。** [基础清单](../../deploy/k8s/kustomization.yaml)包含 Namespace，整套删除会连同命名空间中的 Secret 和 PVC 一起删除。底层存储能否保留取决于 PV 的回收策略。
+
+先执行只读检查，记录副本数、自动扩缩容配置和卷绑定关系。
 
 ```bash
-# 普通卸载：删除 base 资源（PVC/Secret 通常保留，按需手工删除）
-kubectl delete -k deploy/k8s
+kubectl config current-context
+kubectl -n mind-base get deployment,statefulset,hpa
 kubectl -n mind-base get pvc
-# 彻底清理数据（不可恢复！先备份）
-kubectl -n mind-base delete pvc --all
-kubectl delete namespace mind-base
-
-# OpenSandbox（先阅读其 README）
-bash deploy/k8s/40-sandbox/uninstall.sh          # 保留 CRD/Pool/namespace
-bash deploy/k8s/40-sandbox/uninstall.sh --purge  # 彻底清理
+kubectl get pv -o custom-columns=NAME:.metadata.name,CLAIM:.spec.claimRef.name,NS:.spec.claimRef.namespace,POLICY:.spec.persistentVolumeReclaimPolicy
 ```
 
-卸载前务必确认备份与 DNS/证书归属；多租户共享集群中不要误删集群级 CRD/MetalLB 配置。
+- **临时维护**时先暂停入口流量，等待上传和后台任务结束。检查 HPA 或其他控制器是否会恢复副本，按需缩减业务工作负载，保留数据服务、命名空间、Secret 和 PVC。恢复时按原副本数和扩缩容策略还原并执行[验收](03-deploy-and-verify.md)。
+- **永久退役**前确认备份已在隔离环境恢复，核对共享资源、DNS、证书和数据留存要求。按核准的资源清单逐项移除应用和入口，单独处理数据卷及命名空间。OpenSandbox 的运行时与集群级资源按[运行时指南](components/opensandbox.md)处理，不要误删其他租户使用的 CRD 或 MetalLB 配置。

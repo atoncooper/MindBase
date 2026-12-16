@@ -214,7 +214,7 @@ func (s *ExecutionService) Create(ctx context.Context, req CreateRequest) (*mode
 		CodeSHA256: sha256Hex(req.Code),
 		Status:     model.ExecStatusQueued,
 		TimeoutMS:  int(timeout.Milliseconds()),
-		// Object key root of this execution (contract §2):
+		// Object key root of this execution:
 		// sandbox/{uid}/{yyyy}/{mm}/{executionId}.
 		ArtifactPrefix: fmt.Sprintf("sandbox/%d/%s/%s", req.UID, now.In(s.tz).Format("2006/01"), id),
 		CreatedAt:      now,

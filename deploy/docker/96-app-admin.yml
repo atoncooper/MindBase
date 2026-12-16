@@ -3,9 +3,9 @@
 # 浏览器经 SSH 隧道访问：ssh -L 3001:127.0.0.1:3001 <server2>
 # 页面：分享审核 / 用户 / 沙箱 / 支付运营 / 账户 / 审计（原 95-app-pay-admin 已并入）
 #
-# ⚠️ 首次启动前 app-cloud 必须已跑过一次 Migrate（cloud_shares 的 moderation 列
-#    归 app-cloud 所有）；共享 mind_base MySQL 由 .env 的 RDBMS__URL 指定。
-#    支付运营直连 app-pay-mysql（25-app-pay-mysql.yml 单独 up），未起时 /api/pay/* 返回 503。
+# 首次启动前，app-cloud 必须已完成一次 Migrate（cloud_shares 的 moderation 列归 app-cloud 所有）；
+# 共享 mind_base MySQL 由 .env 的 RDBMS__URL 指定。支付运营直连 app-pay-mysql
+# （25-app-pay-mysql.yml 单独启动），未启动时 /api/pay/* 返回 503。
 name: mb-app-admin
 
 services:
@@ -17,26 +17,27 @@ services:
       - ../../.env
     environment:
       # 共享 mind_base 库（与 app-user/app-cloud 同库；RDBMS__URL 来自 .env）
-      - APPADMIN__RDBMS__URL=${RDBMS__URL:-mysql+aiomysql://mind_base:mind-base@mysql:3306/mind_base}
-      # 种子账户（只插缺失；首登强制改密）。生产务必覆盖默认口令。
+      - APPADMIN__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
+      # 种子账户（仅在缺失时插入；首次登录强制修改口令）。无默认口令：必须显式设置随机强口令；
+      # 缺失、空白或等于 app-admin 时启动自检失败（fail-closed）。
       - APPADMIN__SEED__USERNAME=${APPADMIN__SEED__USERNAME:-admin}
-      - APPADMIN__SEED__PASSWORD=${APPADMIN__SEED__PASSWORD:-app-admin}
-      # 可信反向代理（overlay 网段）：用于登录限流/会话 IP-设备绑定/审计；
-      # 只有这些 peer 的 X-Forwarded-* 被采信，空 = 永不信任。
-      - APPADMIN__SECURITY__TRUSTED_PROXIES=${APPADMIN__SECURITY__TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12}
+      - APPADMIN__SEED__PASSWORD=${APPADMIN__SEED__PASSWORD:?APPADMIN__SEED__PASSWORD must be set explicitly (no weak default)}
+      # 可信反向代理：默认仅信任本机回环地址（管理台 UI 经同机 Nginx 代理时）。仅来自这些 peer
+      # 的 X-Forwarded-* 会被采信；不得将 10.0.0.0/8 等大网段作为默认值。
+      - APPADMIN__SECURITY__TRUSTED_PROXIES=${APPADMIN__SECURITY__TRUSTED_PROXIES:-127.0.0.1/32,::1/128}
       - APPADMIN__LOG__OUTPUT=both
-      # Share-content review preview via app-cloud (Issue #154). The overlay
-      # network resolves app-cloud by service name; token = shared secret.
+      # 分享内容审核预览经 app-cloud 提供（Issue #154）；overlay 网络按服务名解析 app-cloud，
+      # token 为共享密钥。
       - APPADMIN__CLOUD_REVIEW__BASE_URL=${APPADMIN__CLOUD_REVIEW__BASE_URL:-http://app-cloud:8007}
       - APPADMIN__CLOUD_REVIEW__TOKEN=${APP_CLOUD_ADMIN_REVIEW_TOKEN:-}
-      # 支付运营（原 app-pay-admin 能力并入）：第二 GORM 连接直连 app_pay 库。
-      # 留空 = 支付管理未配置（/api/pay/* 503），不影响分享审核/账户/沙箱。
-      - APPADMIN__PAY_RDBMS__URL=${PAY_ADMIN_RDBMS_URL:-mysql+aiomysql://${PAY_MYSQL_USER:-app_pay}:${PAY_MYSQL_PASSWORD:-app-pay}@app-pay-mysql:3306/app_pay}
+      # 支付运营（原 app-pay-admin 能力并入）：第二个 GORM 连接直连 app_pay 库。
+      # 留空表示支付管理未配置（/api/pay/* 返回 503），不影响分享审核、账户与沙箱功能。
+      - APPADMIN__PAY_RDBMS__URL=${PAY_ADMIN_RDBMS_URL:-mysql+aiomysql://${PAY_MYSQL_USER:-app_pay}:${PAY_MYSQL_PASSWORD:?set_PAY_MYSQL_PASSWORD_in_.env}@app-pay-mysql:3306/app_pay}
       # 退款复核：经 APISIX pay-ops consumer 调 app-pay internal 端点（不直写库）。
       # 未配置 key 时退款复核整组 404 隐藏；其余支付查询不受影响。
       - APPADMIN__PAY__OPS__BASE_URL=${APPADMIN__PAY__OPS__BASE_URL:-http://apisix:9080}
       - APPADMIN__PAY__OPS__KEY=${PAY_OPS_KEY:-}
-      # 资金审计 JSONL（补偿开通/退款确认哈希链，365 天），落 app_admin_logs 卷
+      # 资金审计 JSONL（补偿开通与退款确认哈希链，保留 365 天），写入 app_admin_logs 卷。
       - APPADMIN__PAY__AUDIT_FILE=/app/logs/pay-audit.jsonl
     ports:
       - "127.0.0.1:${APP_ADMIN_PORT:-8016}:8016"

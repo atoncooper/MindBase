@@ -456,7 +456,7 @@ services:
     environment:
       - MINIO_ROOT_USER=${MINIO_ACCESS_KEY:-minioadmin}
       - MINIO_ROOT_PASSWORD=${MINIO_SECRET_KEY:-minioadmin}
-      # Plan 0021: Redis 事件通知 + 断传清理
+      # Redis 事件通知 + 断传清理
       - MINIO_NOTIFY_REDIS_ENABLE_clouddrive=on
       - MINIO_NOTIFY_REDIS_FORMAT_clouddrive=access
       - MINIO_NOTIFY_REDIS_ADDRESS_clouddrive=redis:6379
@@ -879,7 +879,7 @@ services:
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:-}
       # 超时委托 executor 端点令牌（非空则强制校验）
       - PAY_EXECUTOR_TOKEN=${PAY_EXECUTOR_TOKEN:-}
-      # 支付宝当面付凭证组（M2；留空 = 渠道停用，仅 MOCK/内部端点可用）
+      # 支付宝当面付凭证组（留空 = 渠道停用，仅 MOCK/内部端点可用）
       - ALIPAY_ENABLED=${ALIPAY_ENABLED:-false}
       - ALIPAY_GATEWAY_URL=${ALIPAY_GATEWAY_URL:-}
       - ALIPAY_APP_ID=${ALIPAY_APP_ID:-}

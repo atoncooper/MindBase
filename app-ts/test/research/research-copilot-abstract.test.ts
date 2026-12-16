@@ -7,7 +7,7 @@ import {
 } from "../../src/services/research/research-copilot.js";
 
 /**
- * Abstract auto-completion around literature summaries (plan/1.0.28):
+ * Abstract auto-completion around literature summaries:
  * - an entry with a blank abstract + DOI gets a best-effort DOI lookup before
  *   the prompt is built; a hit is written back to entry.abstract;
  * - results report informationLevel ("abstract" | "metadata") and

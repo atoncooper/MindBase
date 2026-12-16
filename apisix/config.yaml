@@ -1,50 +1,52 @@
-# APISIX 3.20 — standalone（data_plane + yaml provider），无 etcd / Admin API / Dashboard。
+# APISIX 3.20 — standalone 模式（data_plane + yaml provider），不依赖 etcd、Admin API 与 Dashboard。
 #
-# 运行时配置真值 = 渲染后的 /usr/local/apisix/conf/apisix.yaml：
-#   apisix/entrypoint.sh 在容器启动时用 render-config.sh 把 apisix.yaml.template
-#   （+ .env 密钥）渲染到该路径；APISIX 每秒轮询该文件，变化即热加载。
-#   文件必须以字面量 `#END` 结尾，否则不会加载（render-config.sh 末尾会兜底补一行）。
+# 运行时配置以渲染后的 /usr/local/apisix/conf/apisix.yaml 为准：
+#   apisix/entrypoint.sh 在容器启动时调用 render-config.sh，将 apisix.yaml.template
+#   与环境变量中的密钥渲染到该路径；APISIX 每秒轮询该文件，变更后热加载。
+#   文件必须以字面量 #END 行结尾，否则不会被加载（render-config.sh 会在末尾补全）。
 #
-# 因此：
-#   - 改路由 / upstream / consumer / ssl / plugin_config：改 apisix.yaml.template 后
-#     重建并重启容器（在容器里直接改运行时 apisix.yaml 只对本次容器有效，重启即丢）。
-#   - 没有 etcd、没有 Admin API（9180）、没有内嵌 Dashboard；data_plane + yaml 模式下
-#     APISIX 自动关闭 Admin API（apisix.enable_admin=false），不需要 APISIX_ADMIN_KEY。
-#   - 本文件只放进程级配置（control API、9443 监听、prometheus、nginx 指令），不放路由。
+# 修改约定：
+#   - 路由、upstream、consumer、ssl、plugin_config：修改 apisix.yaml.template 后重建并重启容器
+#     （直接修改容器内运行时 apisix.yaml 仅对当前容器实例生效，重启后丢失）。
+#   - 本模式无 etcd、Admin API（9180）与内嵌 Dashboard；data_plane + yaml 模式下
+#     APISIX 自动关闭 Admin API（apisix.enable_admin=false），无需 APISIX_ADMIN_KEY。
+#   - 本文件仅包含进程级配置（Control API、9443 监听、Prometheus、Nginx 指令），不包含路由。
 #
-# 端口：9080 = HTTP 业务监听（compose/k8s 健康检查的就绪判据）；9443 = nginx 内部 HTTPS。
+# 端口：9080 = HTTP 业务监听（Compose/K8s 健康检查的就绪判据）；9443 = 内部 HTTPS 监听。
 deployment:
   role: data_plane
   role_data_plane:
     config_provider: yaml
 
 apisix:
-  # Control API（容器内回环 9090，不发布到宿主）。健康检查已改为按 9080 判断，
-  # 这里保留仅为容器内排查 APISIX 自身状态。
+  # Control API（容器内回环 9090，不发布到宿主）。健康检查按 9080 判断，
+  # 此处保留用于容器内排查 APISIX 自身状态。
   control:
     ip: 127.0.0.1
     port: 9090
-  # TLS 监听 + cosocket TLS 信任锚：ssl_trusted_certificate 同时用于上游证书校验，
+  # TLS 监听与 cosocket TLS CA 池：ssl_trusted_certificate 指定 cosocket 的信任存储；
   # 系统根证书必须包含（该配置会替换 OpenResty 默认校验池）。
-  # entrypoint.sh 构建 /tmp/ca-bundle.crt = 系统根证书 + app-content board CA。
+  # entrypoint.sh 构建 /tmp/ca-bundle.crt，内容为系统根证书与 app-content board CA。
   ssl:
     # 服务间 HTTPS 监听（nginx -> https://apisix:9443）。
-    # 上游证书校验仍有意关闭（内部 CA 尚未挂载用于上游校验）；APISIX 3.20 可用
-    # upstream.tls.verify + tls.ca_certs 开启。nginx 侧始终用共享 dev CA 校验本监听器。
-    # 监听器证书来自渲染后 apisix.yaml 的声明式 `ssls` 资源（render-config.sh 注入 PEM）。
-    # APISIX CLI 的兜底占位证书是 conf/cert/ssl_PLACE_HOLDER.crt，因此 apisix.ssl.cert/key
-    # 是死配置，故意不写。
+    # 上游证书校验当前处于关闭状态：apisix.yaml.template 中的普通 HTTPS upstream 未配置
+    # tls.verify 与 tls.ca_certs，/tmp/ca-bundle.crt 暂不用于上游身份校验；
+    # 启用方式为在模板中配置 upstream.tls.verify 与 tls.ca_certs，并完成验证。
+    # nginx 侧始终使用共享开发 CA 校验本监听器。
+    # 监听器证书由渲染后 apisix.yaml 的声明式 ssls 资源提供（render-config.sh 注入 PEM）。
+    # APISIX CLI 的占位证书为 conf/cert/ssl_PLACE_HOLDER.crt，因此 apisix.ssl.cert/key
+    # 属于无效配置，不在此处声明。
     enable: true
     listen:
       - port: 9443
-    # 内部 9443 监听的 TLS 下限（浏览器侧下限由 nginx 自己保证）。
+    # 内部 9443 监听的 TLS 最低版本（浏览器侧最低版本由 nginx 保证）。
     ssl_protocols: "TLSv1.2 TLSv1.3"
     ssl_trusted_certificate: /tmp/ca-bundle.crt
 
 # 插件全局属性。
 plugin_attr:
-  # prometheus 插件启动的指标导出器（被 global_rules 使用）。
-  # 仅在容器网络可达：抓取目标 apisix:9091。
+  # Prometheus 插件的指标导出器（由 global_rules 使用）。
+  # 仅在容器网络内可达；抓取目标为 apisix:9091。
   prometheus:
     export_addr:
       ip: 0.0.0.0
@@ -52,15 +54,15 @@ plugin_attr:
     export_uri: /metrics
     metric_prefix: apisix_
 
-# 自定义 nginx 指令。
-# proxy_buffering off: /chat/* 与 /task-quiz/chat 是 SSE 流；APISIX（nginx）默认缓冲
-# 上游响应，会把逐 token 流合并成一次性下发。
+# 自定义 Nginx 指令。
+# proxy_buffering off：/chat/* 与 /task-quiz/chat 使用 SSE 流式响应；APISIX（Nginx）默认缓冲
+# 上游响应，会将逐 token 流合并后一次性下发。
 #
-# client_max_body_size 对齐 OpenResty 的 API 边界（50 MB）；大对象字节不经过 APISIX
-# （edge -> MinIO 直传）。
+# client_max_body_size 与 OpenResty 的 API 边界保持一致（50 MB）；大对象字节不经过 APISIX
+# （由边缘层直传 MinIO）。
 nginx_config:
-  # NOTE: server_tokens 由 APISIX 自己生成（nginx_config.main_configuration），
-  # 这里再写会重复指令。
+  # 说明：server_tokens 由 APISIX 自身生成（nginx_config.main_configuration），
+  # 此处重复声明会产生重复指令。
   http_server_configuration_snippet: |
     client_max_body_size 50m;
   http_server_location_configuration_snippet: |

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// P0-2 support: the attest secret parser must accept the documented formats
+// Attest secret parsing: the parser must accept the documented formats
 // and reject everything else at startup (fail loud, never silently degrade).
 func TestAttestKeyBytes(t *testing.T) {
 	b, err := AttestConfig{Secret: ""}.KeyBytes()
@@ -143,7 +143,7 @@ func TestValidateRejectsNonPositiveOCRLimits(t *testing.T) {
 	}
 }
 
-// Phase 2 HTTPS listener: APPCLOUD__SERVER__TLS__* maps onto server.tls, and
+// HTTPS listener: APPCLOUD__SERVER__TLS__* maps onto server.tls, and
 // enabling TLS without both PEM paths fails validation (fail loud at startup).
 func TestServerTLSDefaultsAndEnvOverrides(t *testing.T) {
 	for _, key := range []string{
@@ -207,7 +207,7 @@ func TestShippedDefaultYAMLCarriesContractDefaults(t *testing.T) {
 	if cfg.Internal.APIKey != "" {
 		t.Fatalf("internal api key must default empty (fail closed), got %q", cfg.Internal.APIKey)
 	}
-	// Phase 2: HTTPS listener off by default, mounted-cert paths shipped.
+	// HTTPS listener is off by default; mounted-cert paths are shipped.
 	if cfg.Server.TLS.Enabled || cfg.Server.TLS.Cert != "/app/certs/server.crt" ||
 		cfg.Server.TLS.Key != "/app/certs/server.key" {
 		t.Fatalf("server.tls defaults = %+v", cfg.Server.TLS)

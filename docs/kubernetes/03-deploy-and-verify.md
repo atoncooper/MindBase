@@ -4,29 +4,29 @@
 
 ## 1. 部署顺序
 
+先选择运行方式，再渲染清单。默认包含 `app-sandbox`，其初始化容器会等待 OpenSandbox。
+
+- **启用沙箱**时，按[运行时安装指南](components/opensandbox.md)完成安装，确认 `mind-base` 下已有 `opensandbox-api-key`。已安装时复用原有密钥。
+- **禁用沙箱**时，在 [kustomization.yaml](../../deploy/k8s/kustomization.yaml) 中移除 `30-apps/app-sandbox.yaml` 资源引用，并将 [app-ts 清单](../../deploy/k8s/30-apps/app-ts.yaml) 的 `SANDBOX__ENABLED` 改为 `"false"`。跳过后文涉及沙箱的检查。
+- **使用集群内 AI 网关**时，先启用 `30-apps/higress.yaml` 资源。外部网关请按[网关配置](components/higress.md)指定可达地址。
+
 ```bash
-# 1) 前置 Secret/ConfigMap（02 文档）
+kubectl config current-context
 kubectl -n mind-base get secret mindbase-env openresty-tls apisix-tls app-pay-tls app-board-certs postgres-tls api-key-encryption-key
 kubectl -n mind-base get configmap mysql-init-sql apisix-config openresty-conf openresty-lua mysql-conf mongo-conf redis-conf postgres-conf
+kubectl get nodes -L kubernetes.io/hostname
+grep -n hostname deploy/k8s/components/node-split/patches/*.yaml
+kubectl kustomize deploy/k8s | grep '^kind:' | sort | uniq -c
+```
 
-# 2) 需要沙箱时先安装 OpenSandbox（详见 components/opensandbox.md）
-export OPENSANDBOX_API_KEY=$(openssl rand -hex 32)   # 保存；会写入两处 opensandbox-api-key Secret
-bash deploy/k8s/40-sandbox/install.sh --profile dev   # 小集群；生产默认 prod；--dry-run 可先渲染
+如果节点标签与补丁不匹配，先按[节点分工](04-operations.md)调整。确认上下文、依赖和渲染结果后再应用。
 
-# 3) 预渲染并检查（不改变集群）
-kubectl kustomize deploy/k8s >/tmp/mindbase-k8s.yaml
-grep -E "^(kind:|  name:)" /tmp/mindbase-k8s.yaml | head -40
-
-# 4) 应用 base 清单
+```bash
 kubectl apply -k deploy/k8s
-kubectl -n mind-base get pods -w
+kubectl -n mind-base get pods,pvc
 ```
 
 清单内 initContainer 会等待依赖（MySQL/Redis/Mongo/Postgres/MinIO/app-cloud/app-user/opensandbox-server 等）；首次启动 MySQL 初始化、PostgreSQL initdb、app-pay Flyway 可能需要数分钟。
-
-**不启用沙箱时**：在 apply 前注释 `deploy/k8s/30-apps/app-sandbox.yaml` 与 `30-apps/app-ts.yaml` 的 `SANDBOX__ENABLED=true`（改为 `false` 或删除该项），并把 `kustomization.yaml` 中 `30-apps/app-sandbox.yaml` 注释或保持但 app-sandbox init 会一直等 opensandbox-server 而 Pending/Init。推荐：改 `app-ts` 的 `SANDBOX__ENABLED=false` 且注释 `app-sandbox.yaml` 资源行。
-
-**启用 Higress（集群内）**：取消 `deploy/k8s/kustomization.yaml` 中 `- 30-apps/higress.yaml` 注释后重新 apply；配置见 [components/higress.md](components/higress.md)。
 
 ## 2. 等待与检查状态
 
@@ -35,12 +35,19 @@ kubectl -n mind-base get pods -o wide
 kubectl -n mind-base get svc,pvc
 kubectl -n mind-base get events --sort-by=.lastTimestamp | tail -30
 
-# 逐个 rollout（按依赖从数据层到应用）
-kubectl -n mind-base rollout status statefulset/mysql statefulset/app-pay-mysql statefulset/mongo statefulset/redis statefulset/postgres statefulset/minio --timeout=300s
-kubectl -n mind-base rollout status deploy/app-ts deploy/app-user deploy/app-cloud deploy/app-content deploy/app-content-mcp deploy/app-pay deploy/app-admin deploy/app-sandbox deploy/frontend deploy/apisix deploy/openresty --timeout=300s
+# 按实际部署的资源逐个检查，超时后先排查该工作负载
+(
+  set -e
+  for kind in statefulset deployment; do
+    resources=$(kubectl -n mind-base get "$kind" -o name)
+    for resource in $resources; do
+      kubectl -n mind-base rollout status "$resource" --timeout=300s
+    done
+  done
+)
 ```
 
-期望：所有 Pod `Running`/`Ready`；`mysql/app-pay-mysql/mongo/redis/postgres/minio` 5/5；`app-cloud` 2 副本；`apisix`/`openresty` 2 副本；PVC 全部 Bound；`app-sandbox` 在 OpenSandbox 就绪后 Ready。
+期望：所有 Pod `Running`/`Ready`；`mysql/app-pay-mysql/mongo/redis/postgres/minio` 全部 6 个数据 StatefulSet 各 1/1（即 6/6）；`app-cloud` 2 副本；`apisix`/`openresty` 2 副本；PVC 全部 Bound；`app-sandbox` 在 OpenSandbox 就绪后 Ready。若数据 Pod 长时间 Pending，先查 node-split 的 hostname 是否与节点名一致（第 1 节、[04-operations.md](04-operations.md) §2.1）。
 
 ## 3. 组件健康检查（port-forward）
 
@@ -67,13 +74,13 @@ kubectl -n mind-base rollout status deploy/app-ts deploy/app-user deploy/app-clo
 1. 确认 `kubectl -n mind-base get svc nginx` 的 `EXTERNAL-IP`；DNS A 记录指向该 IP（或云 LB），等待生效。
 2. 用正式证书替换 `openresty-tls`（SAN 含域名），重启 `deploy/openresty`；如用自签证书，浏览器首次需信任或仅用 `curl -k` 验证。
 3. 打开 `https://<域名>/`；用户端无内置账号，需按 [app-user.md](components/app-user.md) 配置 `EMAIL__API_KEY`（或 Google 登录）。
-4. 管理台：`frontend-admin` 不在 K8s 清单内；本地 `cd frontend-admin && pnpm dev`（或单独部署静态站点）后将 API 代理到 `kubectl -n mind-base port-forward svc/app-admin 8016:8016`。用 `admin` / `.env` 的 `APPADMIN__SEED__PASSWORD` 登录，首登强制改密。
+4. 管理台：`frontend-admin` 不在 K8s 清单内；本地 `cd frontend-admin && pnpm dev`（或单独部署静态站点）后将 API 代理到 `kubectl -n mind-base port-forward svc/app-admin 8016:8016`。用 `admin` / `.env` 的 `APPADMIN__SEED__PASSWORD` 登录（该值必须显式设置；缺失/为空时 app-admin-api 启动自检失败），首登强制改密。
 5. 支付宝：按 [app-pay.md](components/app-pay.md) 配置 `ALIPAY_*`；生产网关在 `application-docker.yaml`，沙箱环境改该配置或通过显式 env 覆盖。
 6. 分享链接/回调地址：设置 `SHARE_DOMAIN`（以及需要时的 `SHARE_PUBLIC_IP`）到 `mindbase-env` 并重启 `frontend`；`NEXT_PUBLIC_API_URL` 是构建期变量，需按 [frontend.md](components/frontend.md) 重建镜像。
 
 ## 5. 端到端验收清单
 
-- [ ] 入口可打开；`https://<域名>/` 首页正常；80→443 跳转按需配置。
+- [ ] 入口可打开；`https://<域名>/` 首页正常；80→443 强制跳转已配置（生产必需，见 [components/openresty.md](components/openresty.md) §5）。
 - [ ] 用户注册/登录（邮箱验证码或 Google）；登录态在刷新后保持。
 - [ ] 云盘：上传文档 → 解析/向量化 → 状态 done；AI 对话带引用来源。
 - [ ] 笔记/思维导图/白板/测验：创建、保存、分享、受控预览（app-admin）。

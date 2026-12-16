@@ -4,11 +4,11 @@
 
 ## 1. 作用与依赖
 
-用户域服务：认证/注册/登录/会话、APISIX forward-auth 校验（8006）、用户偏好/头像/MCP/API Key 设置与 Coding Plan（8015）。依赖主 MySQL、Redis（会话/token/限流）、MinIO（仅 app-cloud 代管头像）、app-cloud（头像/默认目录）、app-pay（会员档位校验）。
+用户域服务：认证/注册/登录/会话、APISIX forward-auth 校验、用户偏好/头像/MCP/API Key 设置与 Coding Plan。单进程**单监听 8006**：auth 与 settings 两组路由在同一端口按路径分发（没有独立的设置端口）。依赖主 MySQL、Redis（会话/token/限流）、MinIO（仅 app-cloud 代管头像）、app-cloud（头像/默认目录）、app-pay（会员档位校验）。
 
 ## 2. 清单与资源
 
-- Service `app-user`：ClusterIP，8006（auth/forward-auth）、8015（settings）；Deployment `app-user`：1 副本；镜像 `atoncooper/mind-base-app-user:latest`（`Always`）。
+- Service `app-user`：ClusterIP，仅 8006（auth/forward-auth + settings 路由）；Deployment `app-user`：1 副本；镜像 `atoncooper/mind-base-app-user:latest`（`Always`）。
 - initContainer `wait-deps`（busybox）：等 `mysql:3306`、`redis:6379`、`minio:9000`。
 - envFrom 仅 `mindbase-defaults`；Secret 键均显式 `secretKeyRef`：
 - 显式 env：
@@ -19,7 +19,9 @@
   - `APISIX_CONSUMER_KEY`（Secret）与 `APPAUTH__INTERNAL__API_KEY=$(APISIX_CONSUMER_KEY)`；
   - Secret 显式映射：`REDIS__URL`、`MONGO__URI`、`EMAIL__API_KEY`、`EMAIL__FROM_EMAIL`、`EMAIL__FRONTEND_URL`、`GOOGLE__CLIENT_ID`/`GOOGLE__CLIENT_SECRET`/`GOOGLE__ENABLED`/`GOOGLE__REDIRECT_URI`、`AI_GATEWAY__API_KEY`（以上可选键均为 optional）。
 - 挂载：`logs` emptyDir→`/app/logs`；`enc-key`（Secret `api-key-encryption-key`）→`/run/secrets`（只读）。
-- 探针：startup/readiness/liveness `GET /health`（8006；5s×12 / 10s / 30s）；进程启动后认证/设置监听口可用（K8s Service 暴露 8006/8015）。
+- 安全上下文：Pod 级 `runAsNonRoot: true`、`runAsUser/runAsGroup: 65532`、`fsGroup: 65532`、`fsGroupChangePolicy: OnRootMismatch`、`automountServiceAccountToken: false`；容器 `allowPrivilegeEscalation: false`、`capabilities.drop: ["ALL"]`（与 distroless nonroot 镜像一致）。
+- 日志：`/app/logs` 为 emptyDir，`APPAUTH__LOG__OUTPUT=both` 让单进程 logger 同时写 stdout 与文件（清单同时保留 `APPSETTINGS__LOG__OUTPUT=both` 以保持 env 兼容）；fsGroup 65532 让 kubelet 把 emptyDir 属组改为 65532 并补组写权限，避免非 root 写文件日志 EACCES。emptyDir 随 Pod 重建丢失，生产请接外部日志采集/持久化（见 [../04-operations.md](../04-operations.md) §7）。
+- 探针：startup/readiness/liveness `GET /health`（8006；5s×12 / 10s / 30s）；唯一监听口 8006 上 auth 与 settings 同进程提供。
 - 资源：requests 100m/192Mi，limits 1 CPU/1Gi。
 
 ## 3. 部署步骤

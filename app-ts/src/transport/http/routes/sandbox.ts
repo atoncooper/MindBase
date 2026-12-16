@@ -127,7 +127,7 @@ export function registerSandboxRoutes(app: FastifyInstance, deps: SandboxRouteDe
     if (!result.ok) return failure(reply, result);
     const executions = result.body.executions;
     if (!Array.isArray(executions)) return disabled(reply);
-    // executionPayload fields are forwarded verbatim (contract §7).
+// executionPayload fields are forwarded verbatim.
     return { enabled: true, executions };
   });
 

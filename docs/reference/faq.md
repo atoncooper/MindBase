@@ -124,7 +124,7 @@ Smart Sandbox 禁止运行期安装：镜像移除了 pip/ensurepip，`pip`/`pip
 
 **Q：管理台怎么进？默认账号是什么？**
 
-本地回环 `http://127.0.0.1:3001`（Compose `app-admin`），用户名 `admin`，初始密码为 `.env` 的 `APPADMIN__SEED__PASSWORD`（由 `scripts/init-env.sh` 打印），**首次登录强制改密**。生产务必修改初始凭据并限制访问来源。详见 [app-admin/README.md](../../app-go/app-admin/README.md)。
+本地回环 `http://127.0.0.1:3001`（Compose `app-admin`），用户名 `admin`，初始密码为 `.env` 的 `APPADMIN__SEED__PASSWORD`（由 `scripts/init-env.sh` 打印），**首次登录强制改密**。没有默认口令：缺失/为空/等于 `app-admin` 时 app-admin 启动失败（fail-closed）。生产务必使用随机强口令并限制访问来源。详见 [app-admin/README.md](../../app-go/app-admin/README.md)。
 
 **Q：管理台里支付运营页打不开 / 退款复核不见了？**
 

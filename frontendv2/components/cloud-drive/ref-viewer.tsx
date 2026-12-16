@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * RefViewer - full-page viewer for a cloud_ref 引用条目 (plan/1.0.16 §6).
+ * RefViewer - full-page viewer for a cloud_ref 引用条目.
  *
  * Route: /cloud-drive/refs/[id]. Same rendering capabilities as FileViewer
  * (the original-file viewer): presigned URL from GET /cloud/refs/:id/raw,

@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 图表管理器（plan/1.0.25 P1）：为当前稿件维护 figure/table 实体，
+ * 图表管理器：为当前稿件维护 figure/table 实体，
  * 正文插入 [[fig:key]] / [[table:key]] 交叉引用；导出/渲染时后端替换为「图 1」/「表 1」。
  *
  * 后端：GET/POST /academic/documents/:id/figures、GET/POST /academic/projects/:id/figures、

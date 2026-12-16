@@ -45,10 +45,10 @@ spec:
               value: "0"
             - name: MONGO_TMPL
               value: /opt/mindbase/mongod.tmpl.conf
-            # ⚠️ mongo 镜像只认 MONGO_INITDB_*（compose 由 ${MONGO_USER:-admin} 映射而来）；
-            # 直接 envFrom 传 MONGO_USER 镜像不识别 → 无认证启动 → 带凭据的客户端全部
-            # AuthenticationFailed（历史事故）。取值走 defaults，与各服务连接串同源；
-            # INITDB 仅在空数据目录时生效——已初始化的库要重建认证须删 PVC 重来。
+            # MongoDB 官方镜像仅识别 MONGO_INITDB_* 变量（Compose 中由 ${MONGO_USER:-admin} 映射）；
+            # 通过 envFrom 传入 MONGO_USER 不会被镜像识别，将导致无认证启动，使用凭据连接的客户端
+            # 会全部返回 AuthenticationFailed。取值来自 mindbase-defaults，与各服务连接串同源；
+            # INITDB 变量仅在数据目录为空时生效；已初始化的实例如需重建认证，应删除 PVC 后重新创建。
             - name: MONGO_INITDB_ROOT_USERNAME
               valueFrom:
                 configMapKeyRef: { name: mindbase-defaults, key: MONGO_USER }
@@ -97,7 +97,7 @@ spec:
     - metadata:
         name: data
       spec:
-        # storageClassName: local-path   # ← 运维按需指定；缺省用集群默认 SC
+        # storageClassName: local-path   # 可选：指定 StorageClass；未设置时使用集群默认 StorageClass
         accessModes: ["ReadWriteOnce"]
         resources:
           requests:

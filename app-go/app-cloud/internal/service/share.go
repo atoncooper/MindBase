@@ -58,7 +58,7 @@ var (
 	ErrShareCodeRequired = errors.New("此分享需要提取码")
 	ErrShareCodeWrong    = errors.New("提取码不正确")
 	ErrShareDownloadCap  = errors.New("分享下载次数已达上限")
-	// ErrLegalAckRequired — the compliance warning (plan/1.0.16 §一.2) was not
+	// ErrLegalAckRequired — the compliance warning was not
 	// confirmed; the router maps it to 422. Backend-enforced, so no client can
 	// create a share without the acknowledgment.
 	ErrLegalAckRequired         = errors.New("请先阅读并同意分享规范")
@@ -91,7 +91,7 @@ const ContentReviewPolicyVersion = "2026-10-v1"
 
 // CreateShare creates (or replaces) the owner's share for a file.
 // code empty = no extraction code. expiresInDays 0 = permanent.
-// legalAck MUST be true — the compliance warning (1.0.16) is enforced
+// legalAck MUST be true — the compliance warning is enforced
 // server-side; anything else maps to 422 at the router.
 func (s *ShareService) CreateShare(uid, fileID int64, code string,
 	expiresInDays int, maxDownloads *int, legalAck, contentReviewAck bool) (*model.CloudShare, error) {
@@ -130,7 +130,7 @@ func (s *ShareService) CreateShare(uid, fileID int64, code string,
 	return s.createShareRow(uid, code, expiresInDays, row, map[string]any{"file_id": fileID})
 }
 
-// CreateFolderShare creates the owner's share for a FOLDER (1.0.16 §4).
+// CreateFolderShare creates the owner's share for a FOLDER.
 // The public page then lists the folder subtree; access picks single files
 // by fileId. Same body semantics as the file share.
 func (s *ShareService) CreateFolderShare(uid, folderID int64, code string,
@@ -205,7 +205,7 @@ func (s *ShareService) ListShares(uid, fileID int64) ([]model.CloudShare, error)
 	return s.shares.ListByFile(s.db, uid, fileID)
 }
 
-// ListFolderShares returns the owner's active shares for a folder (1.0.16).
+// ListFolderShares returns the owner's active shares for a folder.
 func (s *ShareService) ListFolderShares(uid, folderID int64) ([]model.CloudShare, error) {
 	return s.shares.ListByFolder(s.db, uid, folderID)
 }
@@ -216,7 +216,7 @@ func (s *ShareService) RevokeAllForFile(fileID int64) error {
 }
 
 // RevokeAllForFolders revokes every active folder share under the deleted
-// subtree (force folder delete — plan/1.0.16 §4).
+// subtree (force folder delete).
 func (s *ShareService) RevokeAllForFolders(folderIDs []int64) error {
 	return s.shares.RevokeAllForFolders(s.db, folderIDs)
 }
@@ -238,7 +238,7 @@ type shareFile struct {
 // ResolveShare validates a token (not expired / not revoked / not banned /
 // cap not exhausted / target alive) and returns the share + its target, or
 // ErrShareNotFound (uniform 404 — no state enumeration). view=true bumps the
-// view counter. 1.0.16: banned shares read exactly like revoked ones.
+// view counter. Banned shares read exactly like revoked ones.
 func (s *ShareService) ResolveShare(token string, countView bool) (*shareFile, error) {
 	sh, err := s.shares.GetByToken(s.db, token)
 	if err != nil {
@@ -503,8 +503,8 @@ func (s *ShareService) adminReviewText(ctx context.Context, f *model.CloudFile) 
 	return text, truncated, nil
 }
 
-// SharedFilesLimit — the public folder listing / ref saving enumeration cap
-// (plan/1.0.16 §4/§4-refs): above 2000 members the payload is truncated
+// SharedFilesLimit — the public folder listing / ref saving enumeration cap:
+// above 2000 members the payload is truncated
 // (truncated: true) and saving the whole folder is rejected with 422.
 const SharedFilesLimit = 2000
 

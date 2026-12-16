@@ -1,6 +1,6 @@
-# MindBase — Kubernetes deployment (kustomize base)
-# Apply:  kubectl apply -k deploy/k8s
-# Prereqs (secrets, one-time, from local files that are NOT committed):
+# MindBase — Kubernetes 部署清单（kustomize base）
+# 应用方式：kubectl apply -k deploy/k8s
+# 前置条件（一次性创建 Secret；源文件不纳入版本控制）：
 #   kubectl -n mind-base create secret generic mindbase-env --from-env-file=.env
 #   kubectl -n mind-base create secret generic api-key-encryption-key \
 #     --from-file=api_key_encryption_key=secrets/api_key_encryption_key
@@ -8,34 +8,42 @@
 #     --from-file=fullchain.pem=secrets/certs/openresty/fullchain.pem \
 #     --from-file=privkey.pem=secrets/certs/openresty/privkey.pem \
 #     --from-file=dev-ca.crt=secrets/certs/openresty/dev-ca.crt
+#   kubectl -n mind-base create secret generic apisix-tls \
+#     --from-file=server.crt=secrets/certs/apisix/server.crt \
+#     --from-file=server.key=secrets/certs/apisix/server.key \
+#     --from-file=dev-ca.crt=secrets/certs/apisix/dev-ca.crt
 #   kubectl -n mind-base create secret generic app-pay-tls \
 #     --from-file=pay.crt=app-pay/certs/pay.crt --from-file=pay.key=app-pay/certs/pay.key \
 #     --from-file=ca.crt=app-pay/certs/ca.crt --from-file=truststore.p12=app-pay/certs/truststore.p12
+#   kubectl -n mind-base create secret generic postgres-tls \
+#     --from-file=server.crt=secrets/certs/postgres/server.crt \
+#     --from-file=server.key=secrets/certs/postgres/server.key \
+#     --from-file=dev-ca.crt=secrets/certs/postgres/dev-ca.crt
 #   kubectl -n mind-base create secret generic app-board-certs \
 #     --from-file=dev-ca.crt=secrets/certs/app-content/dev-ca.crt \
 #     --from-file=server.crt=secrets/certs/app-content/server.crt \
 #     --from-file=server.key=secrets/certs/app-content/server.key
-#   # Optional (TLS for app-content-mcp; the pod mounts it as an OPTIONAL Secret):
+#   # 可选：app-content-mcp 的 TLS 证书（Pod 以 optional Secret 挂载）：
 #   kubectl -n mind-base create secret generic app-content-mcp-certs \
 #     --from-file=dev-ca.crt=secrets/certs/app-content-mcp/dev-ca.crt \
 #     --from-file=server.crt=secrets/certs/app-content-mcp/server.crt \
 #     --from-file=server.key=secrets/certs/app-content-mcp/server.key
-# See docs/kubernetes/README.md for the full manual; README.md in this directory is the manifest map.
+# 完整部署手册见 docs/kubernetes/README.md；本目录 README.md 为清单说明。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 namespace: mind-base
 
-# mindbase-defaults：compose ${VAR:-default} 的兜底值（dev 凭据与连接串，本就公开于 git）。
-# 所有工作负载 envFrom 顺序 = [mindbase-defaults, mindbase-env]——同名键以 .env
-# （mindbase-env Secret）为准，等价 compose 的 .env 覆盖语义；kustomize hash 变更自动滚动。
 configMapGenerator:
-  # mindbase-defaults：compose ${VAR:-default} 的**非密钥**兜底值。
-  # 所有工作负载 envFrom 顺序 = [mindbase-defaults, mindbase-env]——同名键以 .env
-  # （mindbase-env Secret）为准，等价 compose 的 .env 覆盖语义。
-  # ⚠️ 安全边界：密码/API key/含凭据 DSN 一律不进本 ConfigMap（历史问题已修），
-  # 只放用户名、库名、前缀、endpoint、可信代理网段等非敏感默认值；
-  # RDBMS__URL / MONGO__URI / REDIS__URL / 各 `*_PASSWORD` 由 mindbase-env Secret 提供。
+  # mindbase-defaults：对应 Compose ${VAR:-default} 的非密钥默认值（开发环境用户名、库名、
+  # endpoint 等，已在仓库公开）。
+  # 注入方式（与各组件清单一致）：envFrom 仅引用 configMapRef mindbase-defaults
+  # （apisix、frontend、openresty 不注入）；mindbase-env Secret 不整包 envFrom，由各工作负载
+  # 按需逐键使用 secretKeyRef（未映射的键不会进入容器）。显式 env 优先于 ConfigMap 同名键；
+  # kustomize hash 变更会触发滚动更新。
+  # 安全边界：密码、API key、含凭据 DSN 不得写入本 ConfigMap；仅包含用户名、库名、前缀、
+  # endpoint 等非敏感默认值。RDBMS__URL / MONGO__URI / REDIS__URL 与各 *_PASSWORD 由
+  # mindbase-env Secret 提供。
   - name: mindbase-defaults
     literals:
       - MYSQL_USER=mind_base
@@ -46,17 +54,19 @@ configMapGenerator:
       - MINIO__ENDPOINT=http://minio:9000
       - MINIO__SECURE=false
       - MINIO__BUCKET=drive-videos
-      # Pod CIDR of the cluster (UI Nginx -> API): trusted for X-Forwarded-*.
-      - APPADMIN__SECURITY__TRUSTED_PROXIES=10.0.0.0/8
+      # 不设置 APPADMIN__SECURITY__TRUSTED_PROXIES：app-admin 默认 trusted_proxies: []，
+      # 不信任任何 X-Forwarded-* 请求头。K8s 未部署 admin UI，管理 API 仅通过 ClusterIP 与
+      # port-forward 访问，链路中不存在前置反向代理；如确需在 app-admin 前部署反向代理且该代理
+      # 设置 X-Forwarded-For，应在此显式配置真实代理源，不得使用 10.0.0.0/8 等过宽网段
+      # （否则整个集群内网均被视为可信代理，可伪造客户端 IP）。
       - PAY_MYSQL_USER=app_pay
       - AI_GATEWAY__BASE_URL=http://higress:8080/v1
 
-# NOTE: mysql-init-sql / apisix-config / openresty-conf / openresty-lua / mysql-conf /
-# mongo-conf / redis-conf / postgres-conf ConfigMaps are NOT generated here — their source
-# files live outside this directory (db/, apisix/, openresty/, deploy/config/), which
-# kustomize's load restrictor forbids referencing. Create them once with kubectl
-# from those files (deploy/config ones are documented in deploy/config/README.md)
-# — see docs/kubernetes/02-secrets-and-configmaps.md.
+# 说明：mysql-init-sql、apisix-config、openresty-conf、openresty-lua、mysql-conf、mongo-conf、
+# redis-conf、postgres-conf 等 ConfigMap 不在本目录生成；其源文件位于本目录之外（db/、apisix/、
+# openresty/、deploy/config/），受 kustomize load restrictor 限制无法直接引用。请使用 kubectl
+# 从上述源文件一次性创建（deploy/config 相关文件见 deploy/config/README.md），详见
+# docs/kubernetes/02-secrets-and-configmaps.md。
 
 resources:
   - 00-namespace.yaml
@@ -76,20 +86,20 @@ resources:
   - 30-apps/app-sandbox.yaml
   - 30-apps/frontend.yaml
   - 30-apps/apisix.yaml
-  # - 30-apps/higress.yaml   # Higress 跑在独立服务器(106.53.220.71)，不随集群部署；恢复时取消注释
+  # - 30-apps/higress.yaml   # 默认注释：Higress 部署在独立服务器（见 docs/kubernetes/README.md §6）；恢复时取消注释
   - 30-apps/openresty.yaml
 
-# 数据层节点分工（docs/kubernetes/04-operations.md §2）：component 常驻启用，把 6 个带 PVC 的数据 workload
-# 钉到 database1（tolerations 配套 dedicated=database 污点）；不想钉节点时注释掉本行
+# 数据层节点分工（docs/kubernetes/04-operations.md §2）：默认启用该 component，将 6 个带 PVC 的
+# 数据工作负载固定到 database1（配套 dedicated=database 污点容忍）；不固定节点时注释下列 components。
 components:
   - components/node-split
 
-# ── 运维旋钮：镜像版本集中覆盖（kustomize images transformer）──────────────
-# 缺省用各清单内 tag；升级/回滚时取消注释改 newTag（生产建议加 digest 钉死），
-# 无需逐个改 30-apps/*.yaml。name 填清单里的镜像名（不带 tag）。
+# ---- 运维配置：镜像版本集中覆盖（kustomize images transformer）----
+# 默认使用各清单中的 tag；升级或回滚时取消注释并设置 newTag（生产环境建议追加 digest 固定版本），
+# 无需逐个修改 30-apps/*.yaml。name 使用清单中的镜像名（不含 tag）。
 # images:
 #   - name: atoncooper/mind-base-app-ts
-#     newTag: latest          # ← 改成具体版本号或注释 digest: sha256:...
+#     newTag: latest          # 替换为具体版本号，或使用 digest: sha256:...
 #   - name: atoncooper/mind-base-app-pay
 #     newTag: latest
 #   - name: atoncooper/mind-base-minio

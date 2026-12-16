@@ -30,7 +30,7 @@ kubectl -n mind-base get pods -w
 ```
 
 - 入口 Service 名为 `nginx`（OpenResty，`type: LoadBalancer`）；无 Ingress；管理台 API/沙箱/Higress 控制台用 `port-forward`。
-- `kustomization.yaml` 中 `30-apps/higress.yaml` 默认注释（参考部署把 Higress 放在集群外）；启用方案见手册第 7 节。
+- `kustomization.yaml` 中 `30-apps/higress.yaml` 默认注释（参考部署把 Higress 放在集群外）；启用方案见 [docs/kubernetes/README.md](../../docs/kubernetes/README.md) 第 6 节（入口、域名、TLS 与 AI 网关）。
 - 镜像升级集中在 `kustomization.yaml` 的 `images:` 块；生产建议固定 tag/digest。
-- 节点分工由 `components/node-split` 常驻启用；改节点需先备份并重建 PVC（手册第 13 节）。
+- 节点分工由 `components/node-split` 常驻启用；首次部署前须把 patches 的 hostname 改成实际数据库节点或注释该 component（否则数据 StatefulSet Pending）；改节点需先备份并重建 PVC（见 [docs/kubernetes/04-operations.md](../../docs/kubernetes/04-operations.md) §2）。
 - 修改本目录清单/默认值后，请同步更新 [docs/kubernetes/README.md](../../docs/kubernetes/README.md) 与对应组件分册（以及必要时 `docs/architecture/architecture.md`）。

@@ -10,7 +10,7 @@ import {
 import type { ResearchStageGateService } from "../../src/services/research/research-stage-gates.js";
 
 /**
- * LLM autopilot suggestion mode (research P2 item 13). Offline: memory academic
+ * LLM autopilot suggestion mode. Offline: memory academic
  * store, a recording fake LLM generator and a read-only gate report double.
  *
  * Safety assertions: a tick only generates suggestions, never mutates the

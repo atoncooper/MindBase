@@ -138,7 +138,7 @@ export interface BuildServerOptions {
   skills?: { manager: SkillManager; store: SkillStoreClient };
   /** academic workspace; absent = /academic/* not registered */
   academic?: import("../../services/research/academic.js").AcademicService;
-  /** research P1/P2 review surface (multi-source search/saved searches/screening/
+  /** research review surface (multi-source search/saved searches/screening/
    * PRISMA/narrative review/library export/LLM autopilot); absent = not registered */
   academicReview?: AcademicReviewRouteDeps;
   /** collaboration surface (members/comments/shares + public snapshot); absent = not registered */
@@ -355,7 +355,7 @@ export async function buildServer(opts: BuildServerOptions) {
         quota: opts.quota,
         metrics: opts.researchMetrics,
       });
-    // research P1/P2 (plan/1.0.25): literature/screening/narrative/autopilot-LLM
+    // Research review layer: literature/screening/narrative/autopilot-LLM
     // review endpoints and the collaboration surface. Registered only when the
     // composition root assembled the services (academic on, config switches).
     if (opts.academicReview) registerAcademicReviewRoutes(app, opts.academicReview);
@@ -363,7 +363,7 @@ export async function buildServer(opts: BuildServerOptions) {
     if (opts.academicLibrary) registerAcademicLibraryRoutes(app, opts.academicLibrary);
     if (opts.academicWriting) registerAcademicWritingRoutes(app, opts.academicWriting);
     if (opts.academicAdvice) registerAcademicAdviceRoutes(app, opts.academicAdvice);
-    // Research Copilot (plan/1.0.27): read-only AI suggestions; the service
+    // Research Copilot: read-only AI suggestions; the service
     // answers 503 itself when the AI gateway is not configured.
     if (opts.academicAi) registerAcademicAiRoutes(app, opts.academicAi);
     if (opts.notifications) registerNotificationRoutes(app, { notifications: opts.notifications });

@@ -12,7 +12,7 @@ import {
 } from "../../src/services/research/research-copilot.js";
 
 /**
- * Research Copilot service (plan/1.0.27): five read-only operations over
+ * Research Copilot service: five read-only operations over
  * memory repositories with an injected fake LLM. Covers the normal paths, the
  * 404/503/502/400 degradation ladder, screening decision normalization, and the
  * citation-key validation that keeps the model from inventing references.

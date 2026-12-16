@@ -38,7 +38,7 @@ export const MAX_DOCX_BYTES = 20 * 1024 * 1024;
 /** Sections are clamped to the same ceiling the section-save endpoint enforces. */
 const MAX_SECTION_CHARS = 200_000;
 
-/** Uniform message for every cloud-drive failure (contract §2.1/§2.2/§2.3: 503). */
+/** Uniform message for every cloud-drive failure (HTTP 503). */
 const CLOUD_UNAVAILABLE = "云盘服务暂不可用，无法保存 Word 文件";
 
 export interface ImportDocxInput {
@@ -65,7 +65,7 @@ export interface ImportDocxFromCloudInput {
   kind?: string;
 }
 
-/** Wire payload of POST /academic/documents/:documentId/export/docx (§2.3). */
+/** Wire payload of POST /academic/documents/:documentId/export/docx. */
 export interface ManuscriptDocxSaveResult {
   uploadUuid: string;
   fileName: string;
@@ -122,7 +122,7 @@ export type ProjectWorkspaceInfo =
   | { exists: false }
   | { exists: true; workspaceId: string; title: string; folders: ProjectWorkspaceFolder[] };
 
-/** Wire payload of GET /academic/projects/:projectId/files (§1). */
+/** Wire payload of GET /academic/projects/:projectId/files. */
 export interface ProjectFilesResult {
   workspace: ProjectWorkspaceInfo;
   files: ProjectFileEntry[];
@@ -231,7 +231,7 @@ export class ManuscriptDocxService {
   constructor(private readonly deps: ManuscriptDocxServiceDeps) {}
 
   /**
-   * Imports an existing .docx user manuscript (§2.1): ensure the project folder
+   * Imports an existing .docx user manuscript: ensure the project folder
    * tree -> upload the original into 05_论文 -> parse sections -> create the
    * document with its source record. The order follows the contract: the cloud
    * copy exists even if parsing surprises us, and the source byte stream is the
@@ -401,7 +401,7 @@ export class ManuscriptDocxService {
   }
 
   /**
-   * Renders the document as a .docx (§2.2). When the document came from an
+   * Renders the document as a .docx. When the document came from an
    * uploaded Word file, that original is downloaded and reused as the template,
    * so styles/page setup survive; a missing/unreachable template degrades to the
    * standard package instead of failing the download (read paths stay usable
@@ -427,8 +427,8 @@ export class ManuscriptDocxService {
   }
 
   /**
-   * Renders the document and stores it back into the project 05_论文 folder
-   * (§2.3), then records lastExport. The file name is
+   * Renders the document and stores it back into the project 05_论文 folder,
+   * then records lastExport. The file name is
    * title_yyyyMMddHHmm.docx with a numeric suffix on collision.
    */
   async exportDocxToCloud(

@@ -6,9 +6,9 @@
  * inline preview (image / video / audio / pdf / text / markdown), an explicit
  * "cannot preview" state for everything else, and download. All API calls
  * go through cloudApi's anonymous same-origin wrappers (lib/api/cloud.ts) —
- * components never fetch raw endpoints themselves (plan/1.0.16 §6).
+ * components never fetch raw endpoints themselves.
  *
- * plan/1.0.16 新增：
+ * 额外能力：
  *  - targetType=folder → 列出 files，逐个预览/下载走 access {fileId}；
  *  - 顶部「保存到我的云盘」：未登录 → 弹登录引导；已登录 → POST /cloud/refs
  *    （保存为引用，不复制对象、不占配额；简化：存入根目录）。
@@ -627,7 +627,7 @@ export default function CloudSharePage() {
     );
 }
 
-/** folder 分享的文件列表 + 提取码门（plan/1.0.16 §6） */
+/** folder 分享的文件列表 + 提取码门 */
 function FolderShareBody({
     files,
     requiresCode,

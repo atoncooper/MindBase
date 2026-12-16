@@ -1,4 +1,4 @@
-# app-pay 告警规则（P2-4/P2-11 配套）：挂到 Prometheus rule_files 并由 Alertmanager 路由。
+# app-pay 告警规则：挂到 Prometheus rule_files 并由 Alertmanager 路由。
 # 数据源 = app-pay /actuator/prometheus（Micrometer），指标名在 PayMetrics / Hikari / Tomcat。
 groups:
   - name: app-pay-funds
@@ -59,7 +59,7 @@ groups:
         annotations:
           summary: "app-pay 内部端点鉴权失败（5m 内 {{ $value }}），检查网关注入/直连调用"
 
-      # 渠道配额水位（P2-4）：query/create 速率逼近告警线
+      # 渠道配额水位：query/create 速率逼近告警线
       - alert: AppPayChannelQueryRate
         expr: rate(pay_channel_query_total[5m]) > 40
         for: 5m
@@ -107,7 +107,7 @@ groups:
         annotations:
           summary: "app-pay 渠道出网闸门拒绝激增（5m 内 {{ $value }}）"
 
-      # 定时任务停滞（P0 修复后指标真实存在：pay_job_last_run{job=...} 为 epoch 秒）
+      # 定时任务停滞（pay_job_last_run{job=...} 为 epoch 秒）
       - alert: AppPayJobStalled
         expr: time() - max by (job) (pay_job_last_run) > 600
         for: 0m

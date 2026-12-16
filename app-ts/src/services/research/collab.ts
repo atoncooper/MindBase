@@ -1,5 +1,5 @@
 /**
- * Research collaboration (research P2 item 14): project members/roles, section
+ * Research collaboration: project members/roles, section
  * comments and read-only share links with a public snapshot.
  *
  * Layer: service. Authorization and snapshot shaping live here; the three

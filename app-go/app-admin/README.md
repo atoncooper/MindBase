@@ -12,14 +12,15 @@ MindBase 的统一管理后台 API：分享审核、支付运营（订单/会员
 
 - Compose：`docker compose up -d --build app-admin`（会启动 API 与所需 MySQL 依赖；完整主栈见 [quick-start](../../docs/deploy/quick-start.md)）。
 - K8s：清单只部署 API（`app-admin`）；管理台 UI 不在 K8s 清单内，本地 `cd frontend-admin && pnpm dev` 或另行部署，详见 [app-admin 部署](../../docs/kubernetes/components/app-admin.md)。
-- 种子账户：`admin`，初始密码为 `.env` 的 `APPADMIN__SEED__PASSWORD`（生产必须显式设为随机值），首次登录强制改密。
+- 种子账户：`admin`，初始密码为 `.env` 的 `APPADMIN__SEED__PASSWORD`。**无默认口令**：缺失、为空、仅空白或等于已知弱口令 `app-admin` 时启动自检失败（fail-closed）；请显式设为随机强口令。首次登录强制改密。
 - 支付运营需要 `PAY_ADMIN_RDBMS_URL`（未配时由 `PAY_MYSQL_*` 推导）；退款复核需 `PAY_OPS_KEY`；沙箱面板需 `SANDBOX_ADMIN_TOKEN`。
 
 ## 本地运行与测试
 
 ```bash
 cd app-go/app-admin
-APPADMIN__RDBMS__URL='mysql+aiomysql://mind_base:<pass>@127.0.0.1:3306/mind_base' go run .
+APPADMIN__RDBMS__URL='mysql+aiomysql://mind_base:<pass>@127.0.0.1:3306/mind_base' \
+APPADMIN__SEED__PASSWORD='<随机强口令>' go run .
 go test ./...
 ```
 

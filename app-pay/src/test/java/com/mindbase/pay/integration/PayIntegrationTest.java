@@ -47,7 +47,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Real MySQL integration test (conditional-update SQL / transaction boundaries / Flyway migrations).
  * The whole class is skipped automatically when Docker is unavailable locally (disabledWithoutDocker=true); it runs in CI / on Docker-enabled environments.
  *
- * <p>P0/P1 回归覆盖：内部接口 X-Internal-Key、未支付订单槽位并发上限、重复购买第二道墙（自动退款不交付）、
+ * <p>回归覆盖：内部接口 X-Internal-Key、未支付订单槽位并发上限、重复购买第二道墙（自动退款不交付）、
  * ADMIN_GRANT 幂等与日额度原子熔断。
  */
 @SpringBootTest(properties = {
@@ -147,7 +147,7 @@ class PayIntegrationTest {
         assertThat(membershipService.findByUid(uid).orElseThrow().getTier()).isEqualTo("SVIP");
     }
 
-    // ── P0 回归 ─────────────────────────────────────────────────────────────
+    // ── 回归 ───────────────────────────────────────────────────────────────
 
     @Test
     void internalEndpointRequiresInternalKey() throws Exception {

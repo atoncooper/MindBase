@@ -102,7 +102,7 @@ export function registerPlanRoutes(app: FastifyInstance, deps: PlanRouteDeps): v
   });
 }
 
-/** Node status bucket counts for the plan-history list (contract §6). */
+/** Node status bucket counts for the plan-history list. */
 function nodeCounts(nodes: PlanRunNode[]): {
   total: number;
   done: number;

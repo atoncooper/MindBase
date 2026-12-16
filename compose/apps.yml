@@ -11,7 +11,7 @@ services:
     <<: *defaults
     profiles: ["", "standalone", "storage", "full", "task"]
     image: atoncooper/mind-base-frontend:latest
-    pull_policy: never  # 本地构建产物;绝不拉 Hub——镜像缺失时先 docker compose build <服务>
+    pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
     build:
       context: ../frontendv2
       dockerfile: Dockerfile
@@ -134,7 +134,7 @@ services:
   app-user:
     <<: *defaults
     image: atoncooper/mind-base-app-user:latest
-    pull_policy: never  # 本地构建产物;绝不拉 Hub——镜像缺失时先 docker compose build <服务>
+    pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
     build:
       context: ../app-go/app-user
       dockerfile: Dockerfile
@@ -150,6 +150,12 @@ services:
     environment:
       - GOOGLE__CLIENT_ID=${GOOGLE__CLIENT_ID:-}
       - GOOGLE__CLIENT_SECRET=${GOOGLE__CLIENT_SECRET:-}
+      # 以下四项为空时不覆盖 app-go/app-user/default.yaml 的默认值（app-user 对空字符串跳过覆盖）；
+      # 生产环境可在根 .env、宿主环境变量或 compose override 中显式设置。
+      - GOOGLE__ENABLED=${GOOGLE__ENABLED:-}
+      - GOOGLE__REDIRECT_URI=${GOOGLE__REDIRECT_URI:-}
+      - EMAIL__FROM_EMAIL=${EMAIL__FROM_EMAIL:-}
+      - EMAIL__FRONTEND_URL=${EMAIL__FRONTEND_URL:-}
       - APPAUTH__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - SECURITY__API_KEY_ENCRYPTION_KEY_FILE=/run/secrets/api_key_encryption_key
       - EMAIL__API_KEY=${EMAIL__API_KEY:-}
@@ -177,7 +183,7 @@ services:
   app-sandbox:
     <<: *defaults
     image: atoncooper/mind-base-app-sandbox:latest
-    pull_policy: never  # 本地构建产物;绝不拉 Hub——镜像缺失时先 docker compose build app-sandbox
+    pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build app-sandbox
     build:
       context: ../app-go/app-sandbox
       dockerfile: Dockerfile
@@ -197,7 +203,7 @@ services:
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
       - SANDBOX__RUNTIME__OPENSANDBOX__API_KEY=${OPENSANDBOX_API_KEY:-}
       # 镜像、资源、包层、pip guard、产物等默认值见 app-go/app-sandbox/default.yaml；
-      # 这里只注入密钥/连接串与少量部署覆盖。
+      # 仅注入密钥、连接串与少量部署覆盖配置。
       - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:?set_MINIO_ACCESS_KEY_in_.env}
       - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
       - SANDBOX__ADMIN__TOKEN=${SANDBOX_ADMIN_TOKEN:-}
@@ -224,7 +230,7 @@ services:
   app-cloud:
     <<: *defaults
     image: atoncooper/mind-base-app-cloud:latest
-    pull_policy: never  # 本地构建产物;绝不拉 Hub——镜像缺失时先 docker compose build <服务>
+    pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
     build:
       context: ../app-go/app-cloud
       dockerfile: Dockerfile
@@ -269,7 +275,7 @@ services:
   app-content:
     <<: *defaults
     image: atoncooper/mind-base-app-content:latest
-    pull_policy: never  # 本地构建产物;绝不拉 Hub——镜像缺失时先 docker compose build <服务>
+    pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
     build:
       context: ../app-go/app-content
       dockerfile: Dockerfile
@@ -304,7 +310,7 @@ services:
   app-pay:
     <<: *defaults
     image: atoncooper/mind-base-app-pay:latest
-    pull_policy: never  # 本地构建产物;绝不拉 Hub——镜像缺失时先 docker compose build <服务>
+    pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
     build:
       context: ../app-pay
       dockerfile: Dockerfile
@@ -336,7 +342,7 @@ services:
   app-content-mcp:
     <<: *defaults
     image: atoncooper/mind-base-app-content-mcp:latest
-    pull_policy: never  # 本地构建产物;绝不拉 Hub——镜像缺失时先 docker compose build <服务>
+    pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
     build:
       context: ../app-go/app-content-mcp
       dockerfile: Dockerfile
@@ -363,7 +369,7 @@ services:
   app-pay-test:
     <<: *defaults
     image: atoncooper/mind-base-app-pay:latest
-    pull_policy: never  # 本地构建产物;绝不拉 Hub——镜像缺失时先 docker compose build <服务>
+    pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
     build:
       context: ../app-pay
       dockerfile: Dockerfile
@@ -382,7 +388,7 @@ services:
   app-admin-api:
     <<: *defaults
     image: atoncooper/mind-base-app-admin:latest
-    pull_policy: never  # 本地构建产物;绝不拉 Hub——镜像缺失时先 docker compose build <服务>
+    pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
     build:
       context: ../app-go/app-admin
       dockerfile: Dockerfile

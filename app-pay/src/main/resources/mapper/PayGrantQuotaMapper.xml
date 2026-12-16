@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<!-- ADMIN_GRANT 日额度原子计数（P0/P2 加固，见 V7 迁移）。 -->
+<!-- ADMIN_GRANT 日额度原子计数（见 V7 迁移）。 -->
 <mapper namespace="com.mindbase.pay.mapper.PayGrantQuotaMapper">
 
     <!-- 并发首次调用：唯一主键收敛为一行；已存在时仅触碰 updated_at（不改变计数） -->

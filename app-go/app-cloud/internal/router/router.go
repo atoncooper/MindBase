@@ -38,7 +38,7 @@ type Deps struct {
 	FolderService *service.FolderService
 	FileQuery     *service.FileQueryService
 	Share         *service.ShareService
-	Ref           *service.RefService // 1.0.16 — "save to my drive" references
+	Ref           *service.RefService // "save to my drive" references
 	Attestor      *service.DeviceAttestor
 	Reconciler    *service.Reconciler
 	// Summary / Search serve the document-intelligence read endpoints; nil

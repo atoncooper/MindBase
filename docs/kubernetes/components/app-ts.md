@@ -14,10 +14,11 @@ AI 域唯一实现：聊天/agent、云盘文档 RAG（切块/embedding/检索/r
 - 显式 env（K8s 内网 HTTP / 拓扑覆盖）：
   - `APP_CLOUD__BASE_URL=http://app-cloud:8007`；`APP_AUTH__BASE_URL=http://app-user:8006`；`APP_USER_SETTINGS__BASE_URL=http://app-user:8006`；
   - `APP_PAY__BASE_URL=http://apisix:9080/internal/pay`；`APP_QUIZ__BASE_URL=http://apisix:9080/internal/quiz`；
-  - `SANDBOX__ENABLED=true`、`SANDBOX__BASE_URL=http://apisix:9080/internal/sandbox`（不启用沙箱时改 `false`）；
-  - `LOG__FILEENABLED=false`（stdout-only）；
-  - `APISIX_CONSUMER_KEY`（Secret）→ `CONTENT_MCP__API_KEY=$(APISIX_CONSUMER_KEY)`；`CONTENT_MCP__URL=http://app-content-mcp:8019/mcp`；
-  - Secret 显式映射：`POSTGRES__PASSWORD`、`REDIS__URL`、`MONGO__URI`、`MINIO__ACCESS_KEY/SECRET_KEY`、`APISIX_CONSUMER_KEY`，以及可选 `AI_GATEWAY__API_KEY`、`AI_GATEWAY__BASE_URL`（与 app-cloud 共用）、`LANGSMITH_API_KEY`、`SKILL_STORE_API_KEY`。未设置 `AI_GATEWAY__BASE_URL` 时走 `mindbase-defaults` 的 `http://higress:8080/v1`。
+  - `SANDBOX__ENABLED=true`、`SANDBOX__BASE_URL=http://apisix:9080/internal/sandbox`（不启用沙箱时改 `false`）；`SANDBOX__API_KEY` 直接 `secretKeyRef` 到 Secret 的 `APISIX_SANDBOX_KEY`（与 APISIX consumer `internal_sandbox`、app-sandbox `SANDBOX__AUTH__API_KEY` 同值）；
+  - `LOG__FILE_ENABLED=false`（stdout-only；app-ts loader 读取 `log.fileEnabled` → `LOG__FILE_ENABLED`，旧 `LOG__FILEENABLED` 键名无效）；
+  - `CONTENT_MCP__API_KEY` 直接 `secretKeyRef` 到 Secret 的 `APISIX_MCP_KEY`（不再用 `$(APISIX_CONSUMER_KEY)`）；`CONTENT_MCP__URL=http://app-content-mcp:8019/mcp`；
+  - `APISIX_CONSUMER_KEY`（Secret，必需）仍用于 app-ts 调 APISIX `/internal/pay/*`（会员查询）、`/internal/quiz/*` 与 app-user 内部面；
+  - Secret 显式映射：`POSTGRES__PASSWORD`、`REDIS__URL`、`MONGO__URI`、`MINIO__ACCESS_KEY/SECRET_KEY`、`APISIX_CONSUMER_KEY`、`APISIX_MCP_KEY`、`APISIX_SANDBOX_KEY`，以及可选 `AI_GATEWAY__API_KEY`、`AI_GATEWAY__BASE_URL`（与 app-cloud 共用）、`LANGSMITH_API_KEY`、`SKILL_STORE_API_KEY`。未设置 `AI_GATEWAY__BASE_URL` 时走 `mindbase-defaults` 的 `http://higress:8080/v1`。
 - 挂载：`logs` emptyDir → `/app/logs`；`pg-ca`（Secret `postgres-tls` 的 `dev-ca.crt`）→ `/app/certs/dev-ca.crt`（PostgreSQL 单向 TLS 校验）。
 - 探针：startup/readiness/liveness `GET /health`（8000；5s×12 / 10s / 30s）。
 - 资源：requests 50m/128Mi，limits 500m/1Gi。
@@ -26,7 +27,8 @@ AI 域唯一实现：聊天/agent、云盘文档 RAG（切块/embedding/检索/r
 
 ```bash
 # 前置：Secret mindbase-env（含 POSTGRES__PASSWORD、REDIS__URL、MONGO__URI、MINIO_*、
-# AI_GATEWAY__API_KEY 等）、postgres-tls、ConfigMap 默认值、PostgreSQL 已 Ready
+# APISIX_CONSUMER_KEY、APISIX_MCP_KEY、APISIX_SANDBOX_KEY、AI_GATEWAY__API_KEY 等）、
+# postgres-tls、ConfigMap 默认值、PostgreSQL 已 Ready
 kubectl apply -k deploy/k8s
 kubectl -n mind-base rollout status deploy/app-ts --timeout=180s
 ```
@@ -51,6 +53,7 @@ curl -fsS http://127.0.0.1:8000/health
 - `MINIO__ENDPOINT` 来自 `mindbase-defaults`（`http://minio:9000`），`MINIO__SECURE=false` 覆盖镜像默认 HTTPS；`MINIO__BUCKET=drive-videos`。
 - `POSTGRES__PASSWORD` 来自 Secret；`POSTGRES__TLS__ROOT_CERT` 默认 `/app/certs/dev-ca.crt` 由 Secret 挂载；`POSTGRES__TLS__SERVER_NAME=postgres`；不要在没有 CA/SAN 的情况下关闭 `ssl`。
 - `AI_GATEWAY__API_KEY`、`LANGSMITH_API_KEY`、`SKILL_STORE_API_KEY` 已通过显式 `secretKeyRef` 注入；新增可选集成密钥时需在组件清单补对应 `secretKeyRef`（K8s 不再整包注入 Secret）。
+- **分域 M2M key**：`APISIX_MCP_KEY`（app-ts → app-content-mcp 服务模式 `CONTENT_MCP__API_KEY`）与 `APISIX_SANDBOX_KEY`（app-ts → APISIX `internal_sandbox` / app-sandbox `SANDBOX__AUTH__API_KEY`）必须与 `APISIX_CONSUMER_KEY` 互不相同，否则 APISIX 重复 key 覆盖会导致 MCP 或会员查询 403；`render-config.sh` 会打印 WARNING（不打印 key 值），排障见 [../05-troubleshooting.md](../05-troubleshooting.md)。
 - 普通配置（模型、配额、超时、提示词）在 `app-ts/config/default.yaml`，随镜像发布；改动需重建镜像。
 
 ## 6. 扩缩容、升级与排障
@@ -60,5 +63,5 @@ curl -fsS http://127.0.0.1:8000/health
 - **Init 卡住**：等待 `app-user`/`postgres` 等未 Ready；先查数据层与 app-user；`postgres` 证书/初始化慢时看其日志。
 - **AI 失败**：确认 `AI_GATEWAY__BASE_URL`（Secret/`mindbase-defaults` 生效值，外部/集群内）可达、`AI_GATEWAY__API_KEY` 与网关 consumer 一致；Higress 未启用但仍指 `http://higress:8080/v1` 是默认陷阱，按 [higress.md](higress.md) 配置。
 - **向量/PG 错误**：看日志证书/SAN 错误；确认 `postgres-tls` 更新后 app-ts 重启；`POSTGRES__PASSWORD` 与 PostgreSQL 一致。
-- **MCP 调用失败**：`CONTENT_MCP__URL`/`CONTENT_MCP__API_KEY` 与 app-content-mcp 的 `SERVICE_API_KEY`/`APISIX_CONSUMER_KEY` 一致；APISIX 路由 `/internal/content`（按模板）。
-- **沙箱调用失败**：`SANDBOX__ENABLED`、`SANDBOX__BASE_URL`、APISIX 路由、app-sandbox/logs、OpenSandbox。
+- **MCP 调用失败**：`CONTENT_MCP__URL` 与 `CONTENT_MCP__API_KEY` 必须对应 app-content-mcp 的 `SERVICE_API_KEY`（两边均来自 Secret 的 `APISIX_MCP_KEY`）；app-content-mcp 再经 APISIX `/internal/{board,note,quiz}/*`（consumer `internal_mcp`）访问 app-content；同时排查三 consumer key 是否重复。
+- **沙箱调用失败**：`SANDBOX__ENABLED`、`SANDBOX__BASE_URL`、app-ts `SANDBOX__API_KEY` 与 app-sandbox `SANDBOX__AUTH__API_KEY`/APISIX `APISIX_SANDBOX_KEY` 同值、APISIX `internal_sandbox` 路由、app-sandbox/logs、OpenSandbox。

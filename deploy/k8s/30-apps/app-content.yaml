@@ -103,9 +103,8 @@ spec:
               mountPath: /app/certs
               readOnly: true
 
-          # 单端口/单探针：startup 验证 HTTPS listener + TLS 证书已加载；
-          # readiness/liveness 打同一个 /health（任一域 MySQL 不可达 → 503
-          # 拉出 Endpoints；Mongo/Redis 降级不摘节点）。
+          # 单端口与单探针：startup 验证 HTTPS 监听与 TLS 证书加载；readiness/liveness 使用同一 /health
+          # （任一域 MySQL 不可达时返回 503 并移出 Endpoints；Mongo/Redis 降级不移除节点）。
           startupProbe:
             httpGet:
               path: /health

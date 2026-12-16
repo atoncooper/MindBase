@@ -1,11 +1,10 @@
-# app-user — user-domain service (auth 8006 / settings 8015; Go + Gin).
-# Consolidated from the former app-auth / app-settings Deployments:
-# one workload, one Service, two listener ports. Port/path semantics are
-# unchanged — 8006 = auth routes + APISIX forward-auth verify (/internal/auth/verify),
-# 8015 = settings（preferences/avatar）；B 站域已移除。
-# Env parity with docker-compose.yml service 'app-user' (union of the three old
-# services' env); secrets come from the mindbase-env Secret (created once via
-# kubectl create secret from .env).
+# app-user — user-domain service (Go + Gin). One process, one HTTP listener on
+# 8006: auth routes + APISIX forward-auth verify (/internal/auth/verify) and the
+# settings routes (preferences/avatar/MCP/Coding Plan) are dispatched in-process
+# on that same port; 8006 is the only container/service port (there is no
+# separate settings listener). B 站域已移除。
+# Env parity with docker-compose.yml service 'app-user'; secrets come from the
+# mindbase-env Secret (created once via kubectl create secret from .env).
 apiVersion: v1
 kind: Service
 metadata:
@@ -19,9 +18,6 @@ spec:
     - name: http-auth
       port: 8006
       targetPort: 8006
-    - name: http-settings
-      port: 8015
-      targetPort: 8015
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -38,6 +34,17 @@ spec:
       labels:
         app: app-user
     spec:
+      # /app/logs 为 emptyDir，镜像以 distroless nonroot（UID/GID 65532）运行，且
+      # APPAUTH__LOG__OUTPUT=both / APPSETTINGS__LOG__OUTPUT=both 会写入文件日志。
+      # Pod 级 fsGroup 使 kubelet 将 emptyDir 属组设为 65532 并补充组写权限
+      # （OnRootMismatch：仅当卷根目录属组不匹配时修正）；否则非 root 用户无法写入文件日志（EACCES）。
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+      automountServiceAccountToken: false
       initContainers:
         # Shared MySQL + Redis (auth token cache) + MinIO (settings avatar).
         - name: wait-deps
@@ -47,6 +54,10 @@ spec:
         - name: app-user
           image: atoncooper/mind-base-app-user:latest
           imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
@@ -91,7 +102,7 @@ spec:
               value: "mysql+aiomysql://mind_base:$(MYSQL_PASSWORD)@mysql:3306/mind_base"
             - name: APPSETTINGS__RDBMS__URL
               value: "mysql+aiomysql://mind_base:$(MYSQL_PASSWORD)@mysql:3306/mind_base"
-            # K8s 内网为 HTTP：覆盖 default.yaml 面向 Compose HTTPS 拓扑的默认值。
+            # K8s 内网使用 HTTP：覆盖 default.yaml 中面向 Compose HTTPS 拓扑的默认值。
             - name: APPAUTH__APP_PAY__BASE_URL
               value: "http://apisix:9080"
             - name: APPSETTINGS__APP_CLOUD__BASE_URL
@@ -117,8 +128,6 @@ spec:
           ports:
             - name: http-auth
               containerPort: 8006
-            - name: http-settings
-              containerPort: 8015
           volumeMounts:
             - name: logs
               mountPath: /app/logs
@@ -126,9 +135,8 @@ spec:
               mountPath: /run/secrets
               readOnly: true
 
-          # startupProbe 门控启动期（60s 预算），通过后 readiness/liveness 立即接管。
-          # 探针打 auth 监听口（8006）的 /health——三项监听同进程启动，进程就绪即三口可用；
-          # 具体端口可用性另由 start-backend.sh / APISIX 主动健康检查覆盖。
+          # startupProbe 控制启动阶段（60s 预算），通过后由 readiness/liveness 接管。
+          # 探针请求唯一监听口（8006）的 /health；auth 与 settings 在同一进程、同一端口提供。
           startupProbe:
             httpGet:
               path: /health

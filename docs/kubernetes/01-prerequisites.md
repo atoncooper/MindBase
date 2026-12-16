@@ -17,7 +17,7 @@
 
 ## 2. 节点角色与容量
 
-base 清单的数据层由 `components/node-split` 固定到 hostname `ip-172-31-38-145`（见 [node-split patches](../../deploy/k8s/components/node-split/patches)）。实际集群节点名不同，部署前必须改这些 patch（详见 [04-operations.md](04-operations.md)）。
+base 清单的数据层由 `components/node-split` 固定到 hostname `ip-172-31-38-145`（见 [node-split patches](../../deploy/k8s/components/node-split/patches)）。实际集群节点名不同，首次部署前必须改这些 patch，或注释 `kustomization.yaml` 的 `components: [components/node-split]`（详见 [04-operations.md](04-operations.md) 与 [README 最短部署路径](README.md#4-最短部署路径)）；否则 6 个数据 StatefulSet 会因 hostname 不存在而 Pending。
 
 推荐最小拓扑：
 
@@ -53,15 +53,17 @@ docker build -t atoncooper/mind-base-app-ts:latest -f app-ts/Dockerfile .
 - **不需要也不应暴露**：MySQL/Mongo/Redis/Postgres/MinIO/APISIX/app-* Service 均为 ClusterIP；排障用 `kubectl -n mind-base port-forward`。
 - **Pod 出网**：需要访问 AI 网关（Higress/外部）、Resend、Google OAuth、支付宝、镜像仓库、OpenSandbox registry 等；按集群网络策略放行。
 - **Required DNS names / 内部地址**（清单已配置）：`mysql`、`app-pay-mysql`、`mongo`、`redis`、`minio`、`postgres`、`app-ts`、`app-user`、`app-cloud`、`app-content`、`app-content-mcp`、`app-pay`、`app-sandbox`、`apisix`、`frontend`、`nginx`、`higress`。
-- **K8s 内网协议矩阵**（清单已显式对齐，见组件文档）：
+- **K8s 内网协议矩阵（目标拓扑）**：
+
+> **当前限制：共享网关配置尚未完成 K8s HTTP 拓扑适配**。K8s 与 Compose 共用的 `openresty/` 与 `apisix/` 配置仍按 Compose 的 HTTPS 上游编写（例如 OpenResty 的 `frontend`/`app-cloud`/`app-user` 上游仍为 HTTPS，APISIX 的 upstream 与 forward-auth 仍指向 `https://app-ts:8000`/`https://app-user:8006`），而 K8s 应用实际以 HTTP 监听。下表描述的是 **K8s 目标拓扑**，不代表当前清单已逐项生效；在网关配置适配合入前，请按当前共享网关配置核对并按需修改/覆盖，勿直接照表上线。
 
 | 调用方 → 被调方 | 协议/地址 | 说明 |
 |---|---|---|
 | OpenResty → frontend/apisix/minio | HTTP | nginx 反代；`MINIO_PROXY_DEST=http://nginx:80` |
 | OpenResty → APISIX | HTTP/HTTPS | 与 OpenResty 配置一致 |
 | APISIX → app-ts/app-user/app-cloud/app-admin? | HTTP（app-admin 不经 APISIX） | K8s 内部 HTTP 拓扑 |
-| APISIX → app-content | HTTPS 8004 | 信任 `app-board-certs/dev-ca.crt` |
-| APISIX → app-pay | HTTPS 8002 | 上游证书校验关闭/按 APISIX 配置 |
+| APISIX → app-content | HTTPS 8004 | TLS 加密，但当前**不校验证书**；`app-board-certs/dev-ca.crt` 只追加进 APISIX 的 cosocket trust store（`/tmp/ca-bundle.crt`），不是上游校验锚 |
+| APISIX → app-pay | HTTPS 8002 | TLS 加密，但当前**不校验证书**；`upstream-app-pay` 未写 `tls` 块，主动探活 `https_verify_certificate: false` |
 | app-ts → app-cloud/app-user/sandbox | HTTP（K8s 显式 env） | `APP_CLOUD__BASE_URL`、`APP_AUTH__BASE_URL`、`APP_USER_SETTINGS__BASE_URL`、`SANDBOX__BASE_URL` |
 | app-user → APISIX/app-cloud | HTTP（K8s 显式 env） | `APPAUTH__APP_PAY__BASE_URL=http://apisix:9080`、`APPSETTINGS__APP_CLOUD__BASE_URL=http://app-cloud:8007` |
 | app-cloud → app-ts/APISIX | HTTP（K8s 显式 env） | `APPCLOUD__APP_TS__BASE_URL=http://app-ts:8000`、`APPCLOUD__QUOTA__MEMBERSHIP_BASE_URL=http://apisix:9080/internal/pay` |

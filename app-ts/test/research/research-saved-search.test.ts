@@ -9,7 +9,7 @@ import { MemoryResearchScreeningStore } from "../../src/repository/memory/resear
 import { SavedSearchError, SavedSearchService } from "../../src/services/research/saved-search.js";
 
 /**
- * Saved literature searches (research P1 item 9) + library export (RIS/CSL).
+ * Saved literature searches + library export (RIS/CSL).
  * Offline: the real memory academic store / memory screening store as the
  * repository doubles, a recording fake LiteratureClient, no network.
  */

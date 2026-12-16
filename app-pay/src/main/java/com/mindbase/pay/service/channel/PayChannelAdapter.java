@@ -5,7 +5,7 @@ import com.mindbase.pay.model.PayOrder;
 import java.util.Map;
 
 /**
- * Payment channel adapter. M2 adds Alipay; adding WeChat V3 in M2.5 only needs another implementation of this
+ * Payment channel adapter. Alipay is one implementation; adding WeChat V3 only needs another implementation of this
  * interface, since the order/delivery/idempotency/compensation logic is channel-agnostic.
  */
 public interface PayChannelAdapter {
@@ -26,7 +26,7 @@ public interface PayChannelAdapter {
     ChannelQueryResult queryOrder(PayOrder order);
 
     /**
-     * Channel refund (M4 reversal). Implementations must be idempotent: repeated calls for the same order must not
+     * Channel refund (reversal). Implementations must be idempotent: repeated calls for the same order must not
      * produce a second payout (Alipay passes out_request_no; Mock succeeds directly).
      */
     RefundResult refund(PayOrder order, String reason);

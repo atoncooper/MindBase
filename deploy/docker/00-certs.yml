@@ -3,10 +3,10 @@
 #   docker compose --env-file ../../.env -f 00-certs.yml up cert-gen
 # SAN 覆盖：MB_CERT_HOST(域名或IP) + localhost/127.0.0.1/::1 + app-pay 等内部名
 # Subject 已含完整字段：C=CN / ST=Sichuan / L=Chengdu / O=MindBase / OU=MindBase Platform
-# ⚠️ 自签 CA 无论 Subject 多完整，浏览器都会提示不受信任——
-#    信任 secrets/certs/openresty/dev-ca.crt 后警告消失（详见 README）。
+# 自签 CA 即使 Subject 字段完整，浏览器仍会提示不受信任；
+# 信任 secrets/certs/openresty/dev-ca.crt 后警告消失（详见 README）。
 # 重签：MB_CERT_FORCE=1 强制全部重签；换 MB_CERT_HOST 后相关叶子会自动重签。
-# ⚠️ 改了 scripts/gen-certs.sh 后先重建镜像：docker compose -f 00-certs.yml build cert-gen
+# 修改 scripts/gen-certs.sh 后应重建镜像：docker compose -f 00-certs.yml build cert-gen
 # ================================================================
 name: mb-certs
 
@@ -24,15 +24,15 @@ services:
       MB_CERT_APPCONTENT_DIR: /out/app-content
       MB_CERT_MCP_DIR: /out/mcp
       MB_CERT_PAY_DIR: /out/pay
-      # APISIX 9443 leaf + postgres TLS leaf + shared CA bundle
+      # APISIX 9443 叶子证书、Postgres TLS 叶子证书与共享 CA 包
       MB_CERT_BUNDLE_DIR: /out/bundle
       MB_CERT_SERVICES_DIR: /out/bundle
-      # 主访问地址：写成你的域名或公网 IP（进 CN+SAN）；.env 里配置
+      # 主访问地址：填写域名或公网 IP（写入 CN 与 SAN）；在 .env 中配置
       MB_CERT_HOST: ${MB_CERT_HOST:-mindbase}
-      # 额外 SAN，逗号分隔，例如 "mb.example.com,43.123.45.67"
+      # 附加 SAN，以逗号分隔，例如 "mb.example.com,43.123.45.67"
       MB_CERT_EXTRA_SAN: ${MB_CERT_EXTRA_SAN:-}
       MB_CERT_FORCE: ${MB_CERT_FORCE:-0}
-      # 1 = 保留现有证书不覆盖（换成 Let's Encrypt 真证书后设 1）
+      # 1 = 保留现有证书，不覆盖（替换为 Let's Encrypt 正式证书后设为 1）
       MB_CERT_KEEP: ${MB_CERT_KEEP:-0}
     volumes:
       - ../../secrets/certs/openresty:/out/openresty

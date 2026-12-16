@@ -57,7 +57,7 @@ app-ts / app-cloud / app-user / app-* 等 ──► AI 网关（Higress 或外�
 | Higress（可选） | `30-apps/higress.yaml` | Deployment ×1 + PVC | `higress:8080/8001` | [components/higress.md](components/higress.md) |
 | frontend | `30-apps/frontend.yaml` | Deployment ×1 | `frontend:3000` | [components/frontend.md](components/frontend.md) |
 | app-ts | `30-apps/app-ts.yaml` | Deployment ×1 | `app-ts:8000` | [components/app-ts.md](components/app-ts.md) |
-| app-user | `30-apps/app-user.yaml` | Deployment ×1 | `app-user:8006/8015` | [components/app-user.md](components/app-user.md) |
+| app-user | `30-apps/app-user.yaml` | Deployment ×1 | `app-user:8006` | [components/app-user.md](components/app-user.md) |
 | app-cloud | `30-apps/app-cloud.yaml` | Deployment ×2 + HPA + PDB | `app-cloud:8007` | [components/app-cloud.md](components/app-cloud.md) |
 | app-content | `30-apps/app-content.yaml` | Deployment ×1 | `app-content:8004`（HTTPS） | [components/app-content.md](components/app-content.md) |
 | app-content-mcp | `30-apps/app-content-mcp.yaml` | Deployment ×1 | `app-content-mcp:8019` | [components/app-content-mcp.md](components/app-content-mcp.md) |
@@ -67,33 +67,26 @@ app-ts / app-cloud / app-user / app-* 等 ──► AI 网关（Higress 或外�
 | OpenSandbox 运行时 | `40-sandbox/` | Helm + Pool/PDB/NetworkPolicy | `opensandbox-system`/`opensandbox` | [components/opensandbox.md](components/opensandbox.md) |
 | 节点分工 | `components/node-split/` | kustomize component | — | [04-operations.md](04-operations.md) |
 
-## 4. 最短部署路径
+## 4. 首次部署顺序
+
+在仓库根目录执行以下只读检查。确认当前上下文指向目标集群，再创建资源。
 
 ```bash
-# 0) 检查集群（详见 01-prerequisites.md）
-kubectl version --client && kubectl get nodes -o wide && kubectl get storageclass
-
-# 1) 准备 .env、主密钥、证书（详见 02-secrets-and-configmaps.md）
-bash scripts/init-env.sh                 # 首次生成 .env + secrets/api_key_encryption_key
-docker compose build cert-gen app-pay && docker compose run --rm --no-deps cert-gen all && docker compose run --rm --no-deps cert-truststore
-
-# 2) 创建 namespace / Secret / ConfigMap（必须一次性先建，命令见 02 文档）
-kubectl apply -f deploy/k8s/00-namespace.yaml
-# ...创建 mindbase-env / TLS Secrets / 7 个 ConfigMap 与 api-key-encryption-key
-
-# 3) 需要沙箱时先装 OpenSandbox（详见 components/opensandbox.md）
-export OPENSANDBOX_API_KEY=$(openssl rand -hex 32)
-bash deploy/k8s/40-sandbox/install.sh --profile dev   # 小集群；生产默认 prod
-
-# 4) 部署 base 清单（会自动创建 mindbase-defaults 并启用 node-split）
-kubectl apply -k deploy/k8s
-kubectl -n mind-base get pods -w
-
-# 5) 入口、TLS、Higress、验收（详见 03-deploy-and-verify.md）
-kubectl -n mind-base get svc nginx
+kubectl config current-context
+kubectl get nodes -L kubernetes.io/hostname
+kubectl get storageclass
+kubectl kustomize deploy/k8s | grep '^kind:' | sort | uniq -c
 ```
 
-> 顺序原则：**Secret/ConfigMap → 可选 OpenSandbox → `kubectl apply -k deploy/k8s`**。清单里大量 initContainer 已做依赖等待，但 Secret/ConfigMap 缺失会直接导致 Pod 无法创建或启动失败；`mindbase-env` 必须含 `.env` 的密钥，各组件清单通过显式 `secretKeyRef` 只注入自己需要的键。
+| 步骤 | 操作 | 继续前确认 |
+| --- | --- | --- |
+| 1 | 按[前置条件](01-prerequisites.md)准备镜像、存储、节点和入口地址 | 默认清单渲染出 6 个 StatefulSet 和 11 个 Deployment。核对 [node-split](../../deploy/k8s/components/node-split/kustomization.yaml) 中的数据节点约束 |
+| 2 | 按[凭据与配置](02-secrets-and-configmaps.md)创建命名空间、Secret 和 ConfigMap | Redis 与 MongoDB 的连接协议符合目标集群，主密钥已有备份 |
+| 3 | 确定 [OpenSandbox](components/opensandbox.md) 与 [Higress](components/higress.md) 的部署方式 | 默认包含沙箱控制层，需另装运行时或按下一章禁用。默认不包含 Higress，需配置可达的外部地址或启用集群内网关 |
+| 4 | 按[部署与验收](03-deploy-and-verify.md)应用清单并等待就绪 | PVC 已绑定，入口地址已分配，完成[用户操作验收](../deploy/verification.md) |
+| 5 | 按[运维手册](04-operations.md)准备备份、监控和回滚 | 已验证恢复流程并记录版本 |
+
+已有集群升级请直接阅读第 5 步。不要重新生成数据库密码、主密钥或沙箱运行时密钥。工作负载未就绪时，先按[排障指南](05-troubleshooting.md)检查事件和初始化容器。
 
 ## 5. 环境变量与配置原则
 
@@ -110,6 +103,7 @@ K8s 与 Compose 使用同一套服务配置约定：
 - **入口 IP**：`kubectl -n mind-base get svc nginx` 等待 `EXTERNAL-IP`；安装 MetalLB 后应用 [`metallb.yaml`](../../deploy/k8s/metallb.yaml) 并改地址池。云集群可直接用云 LB 替代。
 - **DNS**：把业务域名 A 记录指向 EXTERNAL-IP；`SHARE_DOMAIN`/`SHARE_PUBLIC_IP` 可通过 `mindbase-env` 覆盖（frontend 显式读取可选 Secret 键），并确保分享/回调地址与域名一致。
 - **TLS**：替换 `openresty-tls`（入口）、`apisix-tls`（APISIX 9443）、`app-board-certs`（app-content）、`postgres-tls`（PostgreSQL）、`app-pay-tls`（app-pay，含 truststore.p12）、可选 `app-content-mcp-certs`。生产用正式证书，保留内部 `dev-ca.crt` 信任链；替换 Secret 后滚动重启对应 Deployment（见 [02](02-secrets-and-configmaps.md)）。
+- **生产 80→443**：清单同时暴露 80/443；生产必须按 [components/openresty.md](components/openresty.md) §5 在 OpenResty 配置中强制 80→443 跳转（保留 ACME challenge 与健康检查路径），不要让明文 80 直接承载业务。
 - **AI 网关二选一**：
   - **外部/独立 Higress（默认）**：`mindbase-defaults` 的 `AI_GATEWAY__BASE_URL` 是 `http://higress:8080/v1`；app-ts/app-cloud 均把 Secret 同名键作为 optional 覆盖，因此在 `mindbase-env`/`.env.k8s` 设置外部地址后重启两者即可（或直接改 `mindbase-defaults`）。外部网关的消费者 key 与 Secret 的 `AI_GATEWAY__API_KEY` 一致。
   - **集群内 Higress**：取消 `deploy/k8s/kustomization.yaml` 中 `30-apps/higress.yaml` 的注释并 apply；`kubectl -n mind-base port-forward svc/higress 18081:8001` 配置 Provider、路由 `/v1` 与 `/api/v1`、consumer `mindbase-backend`；数据落 PVC `higress-data`。详见 [components/higress.md](components/higress.md)。

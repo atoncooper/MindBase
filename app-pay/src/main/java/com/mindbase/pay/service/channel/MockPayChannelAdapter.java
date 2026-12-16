@@ -7,7 +7,7 @@ import org.springframework.stereotype.Component;
 import java.util.Map;
 
 /**
- * M1 mock channel adapter: makes MOCK go through the **same entry point** as real channels
+ * Mock channel adapter: makes MOCK go through the **same entry point** as real channels
  * (PayChannelRouter.requireAdapter).
  *
  * <p>Previously OrderService special-cased MOCK and skipped the adapter, so production

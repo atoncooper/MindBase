@@ -55,7 +55,7 @@ type ServerConfig struct {
 }
 
 // TLSConfig — optional HTTPS listener for the Gin server. enabled=false keeps
-// the plain-HTTP listener (phase 1 deployment); when enabled, cert/key are PEM
+// the plain-HTTP listener; when enabled, cert/key are PEM
 // paths mounted read-only from secrets/certs/app-cloud (compose mounts them at
 // /app/certs:ro). Outbound trust is handled by SSL_CERT_FILE (ca-bundle.crt),
 // not here.
@@ -565,7 +565,7 @@ func applyEnvOverrides(cfg *Config) {
 	if b, ok := getBool("APPCLOUD__ORPHAN__AUTO_DELETE"); ok {
 		cfg.Orphan.AutoDelete = b
 	}
-	// HTTPS listener (phase 2): enabled + PEM paths, mounted from
+	// HTTPS listener: enabled + PEM paths, mounted from
 	// secrets/certs/app-cloud at /app/certs (compose). Disabled keeps plain HTTP.
 	if b, ok := getBool("APPCLOUD__SERVER__TLS__ENABLED"); ok {
 		cfg.Server.TLS.Enabled = b

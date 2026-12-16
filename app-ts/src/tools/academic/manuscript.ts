@@ -39,8 +39,9 @@ import {
  * each block; exports are pure text + artifact (no files are written - the web
  * product has no local sandbox). export_docx is the one exception: it renders the
  * document as Word and saves it back into the project cloud drive (05_论文)
- * through the injected ManuscriptDocxService (contract: app-ts/src/services/research/manuscript-docx.ts
- * §2.4), which is a service call, not local file I/O.
+ * through the injected ManuscriptDocxService (see
+ * app-ts/src/services/research/manuscript-docx.ts), which is a service call,
+ * not local file I/O.
  *
  * Layer: agent tool layer over the injected document/project/event
  * repositories; no storage, filesystem, or network I/O happens here, and

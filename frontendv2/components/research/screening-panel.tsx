@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 系统综述面板（plan/1.0.25 P1）：纳排标准编辑 + PRISMA 计数 + 双人 reviewer 提示。
+ * 系统综述面板：纳排标准编辑 + PRISMA 计数 + 双人 reviewer 提示。
  *
  * 后端：GET/POST /academic/projects/:id/screening/criteria、GET /academic/projects/:id/prisma。
  * 端点未就绪时只展示「后端未启用」，不阻塞文献库其它功能。

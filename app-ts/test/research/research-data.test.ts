@@ -9,7 +9,7 @@ import {
 } from "../../src/repository/memory/research-collab.js";
 
 /**
- * Repository tests for the plan/1.0.25 research data layer (A):
+ * Repository tests for the research data layer:
  * figures/tables (research-artifacts), saved searches + screening + quality
  * appraisal (research-screening) and members/comments/shares (research-collab).
  *

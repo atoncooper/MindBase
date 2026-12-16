@@ -4,7 +4,7 @@ import { AcademicService } from "../../src/services/research/academic.js";
 import type { LiteratureClient, LiteratureHit, LiteratureSearchOptions } from "../../src/clients/literature-client.js";
 
 /**
- * Service-level tests for the /academic/* REST surface (plan/1.0.17 Phase 2):
+ * Service-level tests for the /academic/* REST surface:
  * ownership, validation, counters, literature verification semantics, manuscript
  * CRUD/export and event writing. Offline: memory repositories + fake client.
  */

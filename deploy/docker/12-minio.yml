@@ -11,15 +11,16 @@ services:
       dockerfile: minio.Dockerfile
     container_name: mind-base-minio
     ports:
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      # 控制台仅回环；远程管理用 SSH 隧道。公网只暴露 server1 的 80/443。
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     environment:
-      - MINIO_ROOT_USER=${MINIO_ACCESS_KEY:-minioadmin}
-      - MINIO_ROOT_PASSWORD=${MINIO_SECRET_KEY:-minioadmin}
+      - MINIO_ROOT_USER=${MINIO_ACCESS_KEY:?set_MINIO_ACCESS_KEY_in_.env}
+      - MINIO_ROOT_PASSWORD=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
       # 桶事件推送 -> server2 的 redis（overlay 按名解析）
       - MINIO_NOTIFY_REDIS_ENABLE_clouddrive=on
       - MINIO_NOTIFY_REDIS_FORMAT_clouddrive=access
       - MINIO_NOTIFY_REDIS_ADDRESS_clouddrive=redis:6379
-      - MINIO_NOTIFY_REDIS_PASSWORD_clouddrive=${REDIS_PASSWORD:-mind-base}
+      - MINIO_NOTIFY_REDIS_PASSWORD_clouddrive=${REDIS_PASSWORD:?set_REDIS_PASSWORD_in_.env}
       - MINIO_NOTIFY_REDIS_KEY_clouddrive=minio:events:clouddrive
       - MINIO_NOTIFY_REDIS_EVENTS_clouddrive=put,delete,completemultipartupload
       - MINIO_API_ABORT_INCOMPLETE_MULTIPART_UPLOAD_DAYS=1
@@ -35,7 +36,7 @@ services:
     networks:
       - mind-base-overlay
 
-# ⚠️ 复用旧栈的数据卷（云盘文件/技能包都在里面）。名字不同就改。
+# 复用旧栈的数据卷（包含云盘文件与技能包）；卷名不一致时需修改。
 volumes:
   minio_data:
     external: true
@@ -45,4 +46,3 @@ networks:
   mind-base-overlay:
     external: true
     name: mind-base-overlay
-

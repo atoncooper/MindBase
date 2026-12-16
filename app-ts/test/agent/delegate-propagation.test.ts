@@ -7,7 +7,7 @@ import type { ToolRunContext } from "../../src/context/types.js";
 import type { SseFrame } from "../../src/transport/sse.js";
 
 /**
- * Delegate propagation (P0): sub-agent outputs other than text used to be dropped
+ * Delegate propagation: sub-agent outputs other than text used to be dropped
  * by invokeReentrant. The turn must keep artifacts (UI cards), token usage
  * (billing), the sub-agent's last plan snapshot and structured interactions.
  */

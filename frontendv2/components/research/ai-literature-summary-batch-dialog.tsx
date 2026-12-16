@@ -1,11 +1,11 @@
 "use client";
 
 /**
- * AI 批量总结文献弹窗（plan/1.0.28）：从「项目文献」工具栏打开。
+ * AI 批量总结文献弹窗：从「项目文献」工具栏打开。
  *
  * - 自动筛选尚未总结的文献，每批 5 篇串行调用批量接口，显示 已总结/总数 进度；
  * - 逐篇展示 标题 + findings/limitations 摘要，失败项单列且不拖垮整批；
- * - metadata 行可「补全摘要」或「抓取全文」（plan/1.0.28/1.0.29），成功后自动
+ * - metadata 行可「补全摘要」或「抓取全文」，成功后自动
  *   重新生成该篇总结并替换行内容；
  * - 全部批次结束（含部分失败）后由父组件刷新项目文献列表；
  * - 无 AI 网关（后端 503）或接口未部署时显式提示「AI 未启用」，绝不伪造结果。
@@ -100,7 +100,7 @@ export function AiLiteratureBatchSummaryDialog({
     const [enrichingId, setEnrichingId] = useState<string | null>(null);
     const [enrichErrors, setEnrichErrors] = useState<Record<string, string>>({});
     const [enrichHints, setEnrichHints] = useState<Record<string, string>>({});
-    // metadata 行「抓取全文」（plan/1.0.29）：逐行展示成功字符数/来源 / 未抓到原因
+    // metadata 行「抓取全文」：逐行展示成功字符数/来源 / 未抓到原因
     const [fetchingFullTextId, setFetchingFullTextId] = useState<string | null>(null);
     const [fullTextErrors, setFullTextErrors] = useState<Record<string, string>>({});
     const [fullTextHints, setFullTextHints] = useState<Record<string, string>>({});
@@ -317,7 +317,7 @@ export function AiLiteratureBatchSummaryDialog({
     }
 
     /**
-     * metadata 行的「抓取全文」（plan/1.0.29）：先调 fulltext 端点把开放获取全文
+     * metadata 行的「抓取全文」：先调 fulltext 端点把开放获取全文
      * 写回文献，再强制重新生成该篇 AI 总结并替换行内容。未抓到 / 请求失败只展示
      * 原因（无开放获取全文 / 无 DOI / 解析失败），绝不伪装成功。
      */

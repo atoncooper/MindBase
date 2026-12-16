@@ -5,7 +5,7 @@
 #   bash scripts/init-env.sh            # 已有 .env 时拒绝覆盖
 #   bash scripts/init-env.sh --force    # 重新生成 .env（不会覆盖已有主密钥）
 #
-# 生成后仍需手工补：EMAIL__API_KEY（或 GOOGLE__CLIENT_ID/SECRET）、ALIPAY_*、LANGSMITH_API_KEY 等第三方密钥。
+# 生成后仍需手工补充：EMAIL__API_KEY（或 GOOGLE__CLIENT_ID/SECRET）、ALIPAY_*、LANGSMITH_API_KEY 等第三方密钥。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,15 +14,15 @@ for arg in "$@"; do
   case "$arg" in
     --force|-f) FORCE=1 ;;
     --help|-h) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "未知参数：$arg（可用 --force / --help）" >&2; exit 2 ;;
+    *) echo "未知参数：$arg（可用 --force 或 --help）" >&2; exit 2 ;;
   esac
 done
 
 if [ ! -f "$ROOT/.env.example" ]; then
-  echo "未找到 $ROOT/.env.example；请在仓库根执行" >&2; exit 1
+  echo "未找到 $ROOT/.env.example；请在仓库根目录执行" >&2; exit 1
 fi
 if [ -e "$ROOT/.env" ] && [ "$FORCE" -ne 1 ]; then
-  echo ".env 已存在：为防覆盖密钥已退出。确实要重建请加 --force；已有主密钥不会丢失。" >&2; exit 1
+  echo ".env 已存在；为避免覆盖密钥，已中止。如需重建，请添加 --force；已有主密钥将保留。" >&2; exit 1
 fi
 
 PYBIN=""
@@ -30,7 +30,7 @@ for c in python3 python; do
   if command -v "$c" >/dev/null 2>&1; then PYBIN="$c"; break; fi
 done
 if [ -z "$PYBIN" ]; then
-  echo "需要 Python 3（用于生成 .env）。也可按 docs/deploy/quick-start.md §2 手工填写。" >&2; exit 1
+  echo "需要 Python 3（用于生成 .env）；也可按 docs/deploy/quick-start.md §2 手工填写。" >&2; exit 1
 fi
 
 "$PYBIN" - "$ROOT" "$FORCE" <<'PY'
@@ -41,13 +41,22 @@ root = Path(sys.argv[1]); force = sys.argv[2] == '1'
 example = (root / '.env.example').read_text(encoding='utf-8')
 target = root / '.env'
 if target.exists() and not force:
-    raise SystemExit('.env 已存在：为防覆盖密钥已退出（加 --force 可重建）')
+    raise SystemExit('.env 已存在；为避免覆盖密钥，已中止（添加 --force 可重建）')
 
 def tok(n=24): return secrets.token_hex(n)
 mysql_pw, mongo_pw, redis_pw, pg_pw, pay_pw = tok(24), tok(24), tok(24), tok(24), tok(24)
 admin_pw = 'Aa1!' + secrets.token_urlsafe(12)
+shared_key = tok(32)
+mcp_key = tok(32)
+while mcp_key == shared_key:
+    mcp_key = tok(32)
+sandbox_key = tok(32)
+while sandbox_key in (shared_key, mcp_key):
+    sandbox_key = tok(32)
 values = {
-    'APISIX_CONSUMER_KEY': tok(32),
+    'APISIX_CONSUMER_KEY': shared_key,
+    'APISIX_MCP_KEY': mcp_key,
+    'APISIX_SANDBOX_KEY': sandbox_key,
     'AI_GATEWAY__API_KEY': tok(32),
     'PAY_READONLY_KEY': tok(24),
     'PAY_OPS_KEY': tok(24),
@@ -98,17 +107,17 @@ except OSError:
     pass
 key_file = key_dir / 'api_key_encryption_key'
 if key_file.exists():
-    key_note = '已存在，保留原值（更换会导致已加密数据不可恢复）'
+    key_note = '已存在，保留原值（更换后已加密数据将无法恢复）'
 else:
     key_file.write_text(base64.b64encode(os.urandom(32)).decode() + '\n', encoding='ascii')
     try:
         key_file.chmod(0o600)
     except OSError:
         pass
-    key_note = '已生成（离线备份，不要提交）'
+    key_note = '已生成（请离线备份，不得提交）'
 
 print('已生成 .env；主密钥文件 secrets/api_key_encryption_key：' + key_note)
 print('管理台初始账号：admin / ' + admin_pw + '（首次登录强制改密）')
-print('AI 网关消费者 key（Higress 中创建 mindbase-backend 时填同一个值）：' + values['AI_GATEWAY__API_KEY'])
-print('下一步：补 EMAIL__API_KEY（Google 另需在 app-go/app-user/default.yaml 启用并填 GOOGLE__CLIENT_ID/SECRET）后执行 docker compose up -d && docker compose --profile ai up -d')
+print('AI 网关消费者 key（在 Higress 中创建 mindbase-backend 时填写相同值）：' + values['AI_GATEWAY__API_KEY'])
+print('下一步：补充 EMAIL__API_KEY（Google 登录还需在 app-go/app-user/default.yaml 启用并填写 GOOGLE__CLIENT_ID/GOOGLE__CLIENT_SECRET），随后执行 docker compose up -d && docker compose --profile ai up -d')
 PY

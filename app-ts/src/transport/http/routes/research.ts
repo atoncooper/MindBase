@@ -53,11 +53,11 @@ const FOLDER_KINDS: readonly ResearchFolderKind[] = [
   "submission",
 ];
 
-/** List default per contract §0 (limit defaults to 20, capped at 100). */
+/** List default (limit defaults to 20, capped at 100). */
 const DEFAULT_LIST_LIMIT = 20;
 const MAX_LIST_LIMIT = 100;
 
-/** Evidence list default per contract §2 (limit=50). */
+/** Evidence list default (limit=50). */
 const DEFAULT_EVIDENCE_LIMIT = 50;
 
 /** Analysis modes accepted by POST analysis/results (an absent body.mode means summary). */
@@ -107,7 +107,7 @@ export function registerResearchRoutes(app: FastifyInstance, deps: ResearchRoute
     }
   };
 
-  // ---- experiments (contract §1) ------------------------------------------
+// ---- experiments --------------------------------------------------------
 
   app.get("/academic/projects/:projectId/experiments", async (req, reply) => {
     const uid = requireUid(reply);
@@ -139,7 +139,7 @@ export function registerResearchRoutes(app: FastifyInstance, deps: ResearchRoute
     });
   });
 
-  // ---- evidence (contract §2) ---------------------------------------------
+// ---- evidence -----------------------------------------------------------
 
   app.get("/academic/projects/:projectId/evidence", async (req, reply) => {
     const uid = requireUid(reply);
@@ -169,7 +169,7 @@ export function registerResearchRoutes(app: FastifyInstance, deps: ResearchRoute
     });
   });
 
-  // ---- validation (contract §3) -------------------------------------------
+// ---- validation ---------------------------------------------------------
 
   app.post("/academic/projects/:projectId/validation", async (req, reply) => {
     const uid = requireUid(reply);
@@ -189,7 +189,7 @@ export function registerResearchRoutes(app: FastifyInstance, deps: ResearchRoute
     });
   });
 
-  // ---- analysis (contract §4) ---------------------------------------------
+// ---- analysis -----------------------------------------------------------
 
   app.post("/academic/projects/:projectId/analysis/results", async (req, reply) => {
     const uid = requireUid(reply);
@@ -226,7 +226,7 @@ export function registerResearchRoutes(app: FastifyInstance, deps: ResearchRoute
     return run(reply, () => deps.analysis.generateResultsTable(uid, projectId, documentId));
   });
 
-  // ---- research workspace (contract §5) -----------------------------------
+// ---- research workspace -------------------------------------------------
 
   app.get("/academic/projects/:projectId/workspace", async (req, reply) => {
     const uid = requireUid(reply);
@@ -399,7 +399,7 @@ const INVALID_MODE = Symbol("invalid-analysis-mode");
 const INVALID_RUN_IDS = Symbol("invalid-run-ids");
 
 /**
- * documentId is optional; a blank value means "all documents" (contract §3/§4),
+ * documentId is optional; a blank value means "all documents",
  * a non-string value is a client error.
  */
 function optionalDocumentId(body: unknown): string | undefined | typeof INVALID {

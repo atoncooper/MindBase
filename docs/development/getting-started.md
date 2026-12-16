@@ -20,11 +20,11 @@
 | pnpm | 任意近期版本（`corepack enable` 即可） | 仅 frontend-admin（有 `pnpm-lock.yaml`） |
 | Go | **1.25+**（`app-go/*/go.mod`；`app-sandbox` 为 1.24） | app-go 各服务（含内容域 MCP server `app-content-mcp`） |
 | Java + Maven | **JDK 21** + Maven 3.9+ | 仅 app-pay（`pom.xml` `java.version=21`） |
-| Docker + Compose | Docker Engine/Desktop，**Compose v2**（`docker compose version`） | 基础设施与全栈启动 |
+| Docker + Compose | Docker Engine/Desktop，**Compose v2**（`docker compose version`） | 基础设施与主栈启动 |
 | openssl | 任意近期版本 | 生成主密钥文件（本地跑 app-pay 时也用它生成 HTTPS 证书） |
 
 > 你不需要在本机装 MySQL / Mongo / Redis / PostgreSQL(pgvector) / MinIO / APISIX：它们都跑在容器里。
-> Windows 建议 Docker Desktop + WSL2 后端；下文命令以 bash 为例，PowerShell 差异见 §2.2 与 §3.3。
+> Windows 建议 Docker Desktop + WSL2 后端；下文命令以 bash 为例，PowerShell 差异见 §3.3。
 
 ---
 
@@ -37,31 +37,24 @@ git clone https://github.com/atoncooper/MindBase.git
 cd MindBase
 ```
 
-### 2.2 `.env` 与主密钥文件
+### 2.2 配置本地凭据
+
+首次开发请在 Bash 或 WSL 中执行以下命令，需安装 Python 3。脚本会在终端显示初始密码和 AI 网关消费者密钥。
 
 ```bash
-cp .env.example .env
-mkdir -p secrets
-openssl rand -base64 32 > secrets/api_key_encryption_key
+bash scripts/init-env.sh
+test -s secrets/api_key_encryption_key && docker compose config -q
 ```
 
-PowerShell：
-
-```powershell
-Copy-Item .env.example .env
-New-Item -ItemType Directory -Force secrets | Out-Null
-openssl rand -base64 32 | Out-File -Encoding ascii secrets/api_key_encryption_key
-```
-
-规则（详见 [configuration.md](../architecture/configuration.md)）：`.env` **只放密钥 / 含凭证的连接串**（`secrets/` 已 gitignored）；开关、模型名、超时、并发等普通配置进各服务自己的 YAML。变量名用双下划线嵌套（`MINIO__ACCESS_KEY` → `minio.access_key`）。
+已有 `.env` 时跳过初始化，核对主密钥文件是否与当前数据匹配。普通配置放在服务 YAML 中，凭据和连接串见[配置说明](../architecture/configuration.md)。需要验证注册和问答时，先按[单机教程](../deploy/quick-start.md)配置登录和模型网关。
 
 ### 2.3 必填项
 
 | 项 | 说明 |
 |----|------|
 | `secrets/api_key_encryption_key` | app-user（auth 域）/ app-cloud 共用的用户凭证加密主密钥（一行 base64）。**不是**环境变量文件内容，而是独立密钥文件；compose 把它挂到 `/run/secrets/`。文件缺失时容器会反复重启（Docker 会把缺失的绑定源建成目录），日志报读取失败。**部署后不可更换**，否则已加密数据无法解密。 |
-| `APISIX_CONSUMER_KEY` | 服务间 key-auth 共享密钥。compose 强制要求（未设置直接报错 `err_APISIX_CONSUMER_KEY_not_set_in_.env`）。**唯一来源是 `.env`**：APISIX 容器启动时由 `apisix/render-config.sh` 把它渲染进 `apisix.yaml`（模板 `apisix/apisix.yaml.template` 只含占位符，standalone 模式不读 env 由渲染补齐）。轮换 = 改 `.env` 后重启 apisix。 |
-| `AI_GATEWAY__API_KEY` | **唯一模型凭证**（LLM / embedding / rerank / OCR 全走 AI 网关，不需要也不允许再配各模型 provider key）。用 `--profile ai` 的 Higress 时填 Higress consumer `mindbase-backend` 的 key（在网关控制台 `http://127.0.0.1:18081` 配置，详见 configuration.md）；不用 Higress 时可直接填供应商 key，并把 `AI_GATEWAY__BASE_URL` 指向供应商的 OpenAI 兼容口。**留空时 app-ts 的 AI 调用会在调用时报错**（OCR/聊天/云盘文档向量化均依赖网关）。 |
+| `APISIX_CONSUMER_KEY` | 服务间 key-auth 共享密钥。compose 强制要求（未设置直接报错 `err_APISIX_CONSUMER_KEY_not_set_in_.env`）。**唯一来源是 `.env`**：APISIX 容器启动时由 `apisix/render-config.sh` 把它渲染进 `apisix.yaml`（模板 `apisix/apisix.yaml.template` 只含占位符，standalone 模式不读 env 由渲染补齐）。轮换时同步更新网关与调用方并重建相关容器。 |
+| `AI_GATEWAY__API_KEY` | **唯一模型凭证**（LLM / embedding / rerank / OCR 全走 AI 网关，不需要也不允许再配各模型 provider key）。用 `--profile ai` 的 Higress 时填 Higress consumer `mindbase-backend` 的 key（在网关控制台 `http://127.0.0.1:18081` 配置，详见 configuration.md）；使用外部网关时需显式注入该网关地址 `AI_GATEWAY__BASE_URL` 和对应的消费者密钥。**留空时 app-ts 的 AI 调用会在调用时报错**（OCR/聊天/云盘文档向量化均依赖网关）。 |
 | `POSTGRES__PASSWORD` | app-ts 向量库 **PostgreSQL 17 + pgvector** 的 `mindbase` 用户密码；compose 用 `${POSTGRES__PASSWORD:?…}` 强制校验，缺失时 `docker compose` 直接报错。生成：`openssl rand -hex 24`。**首次 initdb 时写入库内**，之后改 `.env` 不会改库内口令（需 `ALTER USER mindbase PASSWORD`）。 |
 
 ### 2.4 按需开启的可选项
@@ -75,6 +68,8 @@ openssl rand -base64 32 | Out-File -Encoding ascii secrets/api_key_encryption_ke
 | `DEEPSEEK_API_KEY` | 可选：DeepSeek 官方网页搜索/抓取（**不是模型 key**，模型统一走 AI_GATEWAY__API_KEY） |
 | `LANGSMITH_API_KEY` 等 | LLM 链路追踪（SDK 直接读 env，全组设置才生效） |
 | `CONTENT_MCP_UID` / `CONTENT_MCP_AUTH_TOKEN` | 外部 MCP 宿主连接 app-content-mcp（8019）用（app-ts 服务模式不需要） |
+| `EMAIL__FROM_EMAIL` / `EMAIL__FRONTEND_URL` | 邮件发件人与密码重置链接基址（生产设已验证发件人 + `https://<域名>`；compose 已映射，留空回落 `app-go/app-user/default.yaml` 默认值） |
+| `GOOGLE__ENABLED` / `GOOGLE__REDIRECT_URI` | Google 登录开关与回调地址（compose 已映射，留空回落 `app-go/app-user/default.yaml`；凭证另填 `GOOGLE__CLIENT_ID`/`GOOGLE__CLIENT_SECRET`） |
 
 ---
 
@@ -82,15 +77,15 @@ openssl rand -base64 32 | Out-File -Encoding ascii secrets/api_key_encryption_ke
 
 适合日常改 AI 域或前端：基础设施与 Go 服务跑容器，app-ts 与 frontendv2 在本机热重载。
 
-### 3.1 启动全栈（然后让出 8000 / 3000）
+### 3.1 启动主栈（然后让出 8000 / 3000）
 
 ```bash
 docker compose up -d --build   # 首次会构建 first-party 镜像，几分钟
-docker compose ps              # 全部 running / healthy 再继续
+docker compose ps              # 常驻服务就绪，证书任务以 0 退出
 docker compose stop app-ts frontend
 ```
 
-说明：裸 `docker compose up -d` 就是全栈（见 §4）。停掉 `app-ts` / `frontend` 只是把 8000 / 3000 端口让给本地进程；其余 Go 服务、MCP server、网关、存储继续跑在容器里，正好是本地 app-ts 的外部依赖。
+说明：裸 `docker compose up -d` 就是默认主栈（含沙箱，见 §4）。停掉 `app-ts` / `frontend` 只是把 8000 / 3000 端口让给本地进程；其余 Go 服务、MCP server、网关、存储继续跑在容器里，正好是本地 app-ts 的外部依赖。
 
 ### 3.2 让宿主能访问 APISIX(:9080) 与 MinIO(:9000)
 
@@ -171,7 +166,7 @@ go run ./cmd/app-content
 | app-user | 8006（auth+settings 单 listener） | `APPAUTH__RDBMS__URL` + `APPSETTINGS__RDBMS__URL` + `AI_GATEWAY__API_KEY` |
 | app-cloud | 8007 | `APPCLOUD__RDBMS__URL` + `MINIO__ACCESS_KEY`/`MINIO__SECRET_KEY`（缺访问密钥直接拒启；另需 `MINIO__ENDPOINT=http://127.0.0.1:9000`） |
 | app-content | 8004（HTTPS，单端口承载 board/note/quiz） | `CONTENT__DATABASE__MYSQL__URL` + `CONTENT__DATABASE__MONGO__URI`（Redis 可选；旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 数据源变量兼容但必须一致） |
-| app-admin | 8016 | `APPADMIN__RDBMS__URL`（种子账户 `admin` / `app-admin`，首登强制改密） |
+| app-admin | 8016 | `APPADMIN__RDBMS__URL` + **显式设置 `APPADMIN__SEED__PASSWORD`**（随机强密码；缺失/为空启动自检失败，无内置默认弱口令；首登强制改密） |
 | app-sandbox | 8017 | `SANDBOX__DATABASE__DSN`（或 `RDBMS__URL`）+ `SANDBOX__AUTH__API_KEY`；本机无 OpenSandbox 时用 `SANDBOX__RUNTIME__TYPE=fake` |
 
 不适合本地直跑、建议直接用容器的：
@@ -196,20 +191,21 @@ docker compose ps
 
 | 命令 | 实际启动 |
 |------|----------|
-| `docker compose up -d` | **23 个服务 = 全栈**：frontend / frontend-tls / openresty / apisix / mysql / mongo / redis / postgres(pgvector) / minio / app-ts / app-user / app-cloud / app-content / app-admin(+api) / app-content-mcp / app-pay(+独立 MySQL) / **app-sandbox + sandbox-tls + opensandbox-server（沙箱默认启动）** / cert-gen + cert-truststore |
-| `docker compose --profile full up -d` | **29 个服务**：全栈（含沙箱）+ higress(+higress-tls) + app-pay-test(+MySQL) + redis-commander / mongo-express（管理台默认已含支付运营） |
-| `docker compose --profile ai up -d` | 只有 6 个：higress + higress-tls + mysql/mongo/redis + cert-gen |
+| `docker compose up -d` | **23 个服务 = 默认主栈（含沙箱）**：frontend / frontend-tls / openresty / apisix / mysql / mongo / redis / postgres(pgvector) / minio / app-ts / app-user / app-cloud / app-content / app-admin(+api) / app-content-mcp / app-pay(+独立 MySQL) / **app-sandbox + sandbox-tls + opensandbox-server（沙箱默认启动）** / cert-gen + cert-truststore |
+| `docker compose --profile full up -d` | **29 个服务**：默认主栈 + higress(+higress-tls) + app-pay-test(+MySQL) + redis-commander / mongo-express；**不含 office/Gotenberg** |
+| `docker compose --profile ai up -d` | 只有 6 个：Higress 及其无 profile 基础依赖（higress + higress-tls + mysql/mongo/redis + cert-gen），不含业务应用 |
+| `docker compose --profile office up -d` | 5 个：gotenberg + mysql/mongo/redis + cert-gen；**Office 导出/渲染需要，不随默认主栈/full 启动** |
 | `docker compose --profile sandbox up -d` | 只有 8 个：app-sandbox + sandbox-tls + opensandbox-server + mysql/mongo/redis/minio + cert-gen（**默认 `up -d` 已包含，无需再单独执行**） |
 
-**结论**：单独传 `--profile X` 会**排除默认全栈**。要在已运行的全栈上追加可选组件，分两步：
+**结论**：单独传 `--profile X` 会**排除默认主栈**。要在已运行的主栈上追加可选组件，分两步：
 
 ```bash
-docker compose up -d                              # 先起全栈（已含沙箱）
+docker compose up -d                              # 先起默认主栈（已含沙箱）
 docker compose --profile ai up -d                 # 再追加 Higress（不动已在跑的服务）
 docker compose up -d app-sandbox sandbox-tls opensandbox-server  # 仅单独补起沙箱（可选）
 ```
 
-或一次到底：`docker compose --profile full up -d`。**沙箱已随默认全栈启动**；app-ts 侧由 compose 设置 `SANDBOX__ENABLED=true`，因此 `run_code` 默认可用（见 §7）。
+或一次到底：`docker compose --profile full up -d`（仍不含 office；需要 Office 导出/渲染时再 `docker compose --profile office up -d`）。**沙箱已随默认主栈启动**；app-ts 侧由 compose 设置 `SANDBOX__ENABLED=true`，因此 `run_code` 默认可用（见 §7）。
 
 ### 4.2 本地入口
 
@@ -220,7 +216,7 @@ docker compose up -d app-sandbox sandbox-tls opensandbox-server  # 仅单独补�
 | 管理后台 UI | http://127.0.0.1:3001 | app-admin 静态站（分享审核 / 用户 / 沙箱 / 支付运营 / 账户 / 审计），同源代理 `/api` 到 8016 |
 | 管理后台 API | http://127.0.0.1:8016 | 仅回环，不经 APISIX |
 | Higress 控制台（`--profile ai`） | http://127.0.0.1:18081 | 配置供应商与 consumer key |
-| MinIO 控制台 | http://127.0.0.1:9001 | 默认 `minioadmin` / `minioadmin` |
+| MinIO 控制台 | http://127.0.0.1:9001 | 账号/密码取 `.env` 的 `MINIO_ACCESS_KEY`/`MINIO_SECRET_KEY`（`init-env.sh` 随机生成密钥，默认账号 `mindbase`；无固定默认口令） |
 
 其余服务只在 `127.0.0.1` 暴露调试端口（app-ts 8000、app-user 8006、app-cloud 8007、app-content 8004（单端口 HTTPS）、app-sandbox 8017、app-pay 8002 HTTPS、app-content-mcp 8019）；**APISIX 不映射宿主端口**，业务流量一律经 OpenResty 进入。
 
@@ -231,15 +227,16 @@ docker compose up -d app-sandbox sandbox-tls opensandbox-server  # 仅单独补�
 ### 5.1 各服务健康检查
 
 ```bash
-curl -s http://127.0.0.1:8000/health     # app-ts：{"status":"ok","vector":{"store":"pgvector","available":true,"table":"cloud_drive_chunks","totalChunks":N,"totalDocuments":M}}
-for p in 8006 8007 8004 8015 8016; do
-  printf '%s ' "$p"; curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$p/health"
+curl -sk https://127.0.0.1:8000/health   # app-ts：{"status":"ok","vector":{"store":"pgvector","available":true,"table":"cloud_drive_chunks","totalChunks":N,"totalDocuments":M}}
+for p in 8004 8006 8007 8016; do
+  printf '%s ' "$p"; curl -sk -o /dev/null -w '%{http_code}\n' "https://127.0.0.1:$p/health"
 done
 curl -sk https://127.0.0.1:8002/health   # app-pay：HTTPS-only，-k 跳过自签校验
+curl -fsS http://127.0.0.1:8017/health   # app-sandbox：仍为 HTTP
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost/   # OpenResty → 前端页面
 ```
 
-注意：app-ts 的 `/health` **只要进程活着就返回 200**，向量库是否就绪看响应里的 `vector.available`（PostgreSQL/pgvector）；`/health` 不是 APISIX 路由，别用 `http://localhost/health` 验后端，直接打回环端口。
+注意：app-ts 的 `/health` **只要进程活着就返回 200**，向量库是否就绪看响应里的 `vector.available`（PostgreSQL/pgvector）；入口 `http://localhost/health` 经 OpenResty → APISIX → app-ts 确实存在，但只覆盖 app-ts 且经 `api_cache` 缓存 5s，只能做粗粒度探活；各服务/数据层深度检查直接打上面的回环端口。
 
 ### 5.2 最小端到端
 
@@ -283,7 +280,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost/   # OpenResty → 前
 
 **`run_code` 提示「代码没有实际运行」。** 沙箱容器已随默认 `docker compose up -d` 启动（app-sandbox + sandbox-tls + opensandbox-server），app-ts 侧 `SANDBOX__ENABLED=true` 也已由 compose 注入；若仍未生效，先 `docker compose ps` 确认三个沙箱容器的状态，再检查 app-ts 的 `sandbox.enabled`（`false` 时走 `NoopCodeExecution` 诚实降级）。本地无 OpenSandbox 时可给 app-sandbox 设 `SANDBOX__RUNTIME__TYPE=fake` 只做链路演示。细节见 [app-sandbox/README.md](../../app-go/app-sandbox/README.md)。
 
-**只用 `--profile ai` 结果全栈没起来。** profile 语义见 §4.1：单 profile 不含默认服务。先裸 `up -d`，再追加 profile；或一次 `--profile full up -d`。
+**只用 `--profile ai` 结果主栈没起来。** profile 语义见 §4.1：单 profile 不含默认业务服务（只会带出 Higress 与 mysql/mongo/redis/cert-gen）。先裸 `up -d`，再追加 profile；或一次 `--profile full up -d`。
 
 **前端本地 dev 数据全挂 / 图片 404。** dev 代理的目标 `localhost:9080`（APISIX）或 `http://localhost`（OpenResty）在宿主不可达：确认 apisix / nginx 在跑，且按 §3.2 映射了 9080。
 

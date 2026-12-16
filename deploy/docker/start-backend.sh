@@ -6,8 +6,8 @@
 # 可选：90-higress（.env 未指向外部网关时）、96-app-admin（统一后台，含支付运营）
 #
 # 用法：bash start-backend.sh [--pull]
-#   --pull  先从镜像仓库拉取各服务最新镜像再 up（合并代码后更新容器用）。
-#           默认不拉取——所有服务 pull_policy: missing，本机已有旧 :latest 时
+#   --pull  先从镜像仓库拉取各服务最新镜像再启动（合并代码后更新容器时使用）。
+#           默认不拉取：所有服务 pull_policy: missing，本机已有旧 :latest 时
 #           up -d 不会更新，必须显式 pull 才会以新镜像重建容器。
 # ================================================================
 set -uo pipefail
@@ -18,10 +18,10 @@ for a in "$@"; do [ "$a" = "--pull" ] && PULL=1; done
 
 [ -e .env ] || ln -sf ../../.env .env
 
-# depends_on 只在同一台主机/同一 compose project 内生效，跨机依赖（server1 的
-# minio/apisix）用它探测：在 overlay 里起一次性容器轮询远端 /health，收到任意
-# HTTP 响应（含 404，如 apisix 无兜底路由）即视为"远程依赖完成"。超时只告警
-# 不阻断——运行时另有 APISIX 主动健康检查 + 应用内 fail-open 自愈。
+# depends_on 仅在同一主机、同一 compose project 内生效；跨机依赖（server1 的 minio/apisix）
+# 通过以下方式探测：在 overlay 中启动一次性容器轮询远端 /health，收到任意 HTTP 响应
+# （含 404，如 APISIX 无默认路由）即视为远程依赖就绪。超时仅告警，不阻断启动；
+# 运行时另有 APISIX 主动健康检查与应用内 fail-open 自愈机制。
 CURL_IMAGE="${WAIT_CURL_IMAGE:-curlimages/curl:8.11.1}"
 
 wait_http() { # url [超时秒]
@@ -34,7 +34,7 @@ wait_http() { # url [超时秒]
   echo "TIMEOUT(${t}s) —— overlay 内不可达（安全组 4789/udp、7946/tcp+udp、2377/tcp；对端服务是否已起）"; return 0
 }
 
-wait_https() { # url [超时秒] —— 自签 dev-CA 的 HTTPS 服务（-k 与 APISIX https_verify_certificate:false 同姿态）
+  wait_https() { # url [超时秒] —— 使用自签开发 CA 的 HTTPS 服务（-k；与 APISIX https_verify_certificate:false 一致）
   local url="$1" t="${2:-180}"
   printf '[wait-https] %-45s ' "$url"
   if docker run --rm --network mind-base-overlay "$CURL_IMAGE" \
@@ -45,17 +45,17 @@ wait_https() { # url [超时秒] —— 自签 dev-CA 的 HTTPS 服务（-k 与 
 }
 
 docker network inspect mind-base-overlay >/dev/null 2>&1 \
-  || echo "⚠️  overlay 网络 mind-base-overlay 不存在（server1: docker network create -d overlay --attachable mind-base-overlay）"
+|| echo "[WARN] overlay 网络 mind-base-overlay 不存在（在 server1 执行：docker network create -d overlay --attachable mind-base-overlay）"
 
 for p in ../../.env ../../secrets/api_key_encryption_key ../../secrets/certs ../../app-pay/certs; do
-  [ -e "$p" ] || echo "⚠️  缺少 $p —— 请从 server1 拷贝（app-pay/app-content board 域缺证书会拒启）"
+[ -e "$p" ] || echo "[WARN] 缺少 $p，请从 server1 复制（app-pay 与 app-content board 域缺少证书时将拒绝启动）"
 done
 
 up() {
   if [ "$PULL" = "1" ]; then
     printf '[pull]  %s\n' "$2"
     docker compose --env-file ../../.env -f "$1" pull "$2" \
-      || echo "⚠️  $2 镜像拉取失败（Hub 不可达？）——继续使用本地镜像"
+|| echo "[WARN] $2 镜像拉取失败（镜像仓库不可达）；继续使用本地镜像"
   fi
   docker compose --env-file ../../.env -f "$1" up -d "$2"
 }
@@ -90,13 +90,12 @@ for f in 30-app-user 30-app-content 34-app-cloud 38-app-content-mcp; do
   up "$f.yml" "${f#*-}"
 done
 wait_ready mind-base-app-user 120
-# app-user 镜像 distroless（无 shell/curl，不能配 compose healthcheck）→ 在 overlay 内
-# 起一次性 curl 容器探活：8006 auth / 8015 settings
+# app-user 镜像为 distroless（无 shell/curl，无法配置 compose healthcheck），因此在 overlay 内
+# 启动一次性 curl 容器探活：8006 单监听（auth + settings）。
 wait_http http://app-user:8006/health 120
-wait_http http://app-user:8015/health 60
 wait_ready mind-base-app-content 120
-# app-content 镜像 distroless（无 shell/curl，不能配 compose healthcheck）→ 在 overlay 内
-# 起一次性 curl 容器按单端口探活：8004 HTTPS（三域共用）
+# app-content 镜像为 distroless（无 shell/curl，无法配置 compose healthcheck），因此在 overlay 内
+# 启动一次性 curl 容器按单端口探活：8004 HTTPS（三域共用）。
 wait_https https://app-content:8004/health 120
 wait_ready mind-base-app-content-mcp 60
 
@@ -105,6 +104,6 @@ up 42-app-pay.yml app-pay;                      wait_ready mind-base-app-pay 240
 up 43-app-ts.yml app-ts;                        wait_ready mind-base-app-ts 180
 
 echo
-echo "✅ server2 后端完成（可选：90-higress / 96-app-admin 单独 up；统一后台含支付运营）"
+echo "[OK] server2 后端启动完成（可选：90-higress / 96-app-admin 单独启动；统一后台含支付运营）"
 echo "   验证跨机解析：docker exec mind-base-app-ts getent hosts minio"
 docker ps --format 'table {{.Names}}	{{.Status}}'

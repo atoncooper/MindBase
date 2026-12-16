@@ -20,7 +20,7 @@ import type { CodeExecutionPort } from "../../src/tools/code/code-execution.js";
 
 /**
  * Route-level tests for the research-workbench REST extension
- * (app-ts/README.md) and the uid-scoped plan history (§6).
+ * (app-ts/README.md) and the uid-scoped plan history.
  *
  * Everything runs offline over memory repositories: uid comes from the
  * gateway request context (X-Uid header in the test hook), services own the
@@ -368,7 +368,7 @@ describe("research routes", () => {
 });
 
 // ---------------------------------------------------------------------------
-// GET /chat/plans — uid-scoped plan history (contract §6)
+// GET /chat/plans — uid-scoped plan history
 // ---------------------------------------------------------------------------
 
 function planRecord(

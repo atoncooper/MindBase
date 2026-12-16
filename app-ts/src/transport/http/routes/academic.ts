@@ -35,7 +35,7 @@ interface DocxUpload {
   kind?: string;
 }
 
-/** Raised when the multipart file exceeds MAX_DOCX_BYTES (mapped to 422, per contract §2.1). */
+/** Raised when the multipart file exceeds MAX_DOCX_BYTES (mapped to 422). */
 class DocxTooLargeError extends Error {}
 
 /**
@@ -133,7 +133,7 @@ function parseReviewItems(raw: unknown): ReviewResponseItem[] | string {
   return items;
 }
 
-/** Multipart size-limit failures (busboy/@fastify/multipart) map to 422, per contract §2.1. */
+/** Multipart size-limit failures (busboy/@fastify/multipart) map to 422. */
 function isMultipartTooLarge(err: unknown): boolean {
   if (err instanceof DocxTooLargeError) return true;
   const code = (err as { code?: unknown } | null)?.code;

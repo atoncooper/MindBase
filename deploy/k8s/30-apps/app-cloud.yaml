@@ -37,6 +37,17 @@ spec:
       labels:
         app: app-cloud
     spec:
+      # /app/logs 为 emptyDir，镜像以非 root 用户（UID 10001）运行，且
+      # APPCLOUD__LOG__OUTPUT=both 会写入文件日志。Pod 级 fsGroup 使 kubelet 在挂载时将
+      # emptyDir 属组设为 10001 并补充组写权限（OnRootMismatch：仅当卷根目录属组不匹配时修正）；
+      # 否则属主为 root:root 的 emptyDir 对非 root 用户不可写，文件日志将报 EACCES。
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+      automountServiceAccountToken: false
       # Spread replicas across nodes (ScheduleAnyway: does not block scheduling when nodes are scarce)
       topologySpreadConstraints:
         - maxSkew: 1
@@ -55,6 +66,10 @@ spec:
         - name: app-cloud
           image: atoncooper/mind-base-app-cloud:latest
           imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           envFrom:
             - configMapRef:
                 name: mindbase-defaults

@@ -20,7 +20,7 @@
 --   video.kg_version          int          NULL  AFTER kg_status
 --
 -- Historical note: these columns belonged to the Bilibili video/KG domain,
--- which was removed on 2026-12-05 (plan/1.0.23-DropBilibili). The statements
+-- which was removed on 2026-12-05. The statements
 -- below are guarded by a table-existence probe, so on the post-removal schema
 -- (no video table) this file is a safe no-op; it is kept only because an older
 -- database may still have the table when migrations run in filename order.

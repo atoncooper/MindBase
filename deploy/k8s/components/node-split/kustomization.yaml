@@ -10,10 +10,10 @@
 #   database1 (ip-172-31-38-145): mysql / app-pay-mysql / mongo /
 #                                 redis / minio / postgres  （6 个 StatefulSet）
 #
-# ⚠️ local-path PV 绑定在「首次调度到的节点」：改某服务的 hostname = 搬家，必须按
-#    docs/kubernetes/04-operations.md §2 的搬节点流程删 PVC 重建，否则 pod 永远 Pending（卷挂不上）。
-# ⚠️ 本 component 会覆盖线上手工 patch 过的同名字段——apply 前先
-#    kubectl -n mind-base get pods -o wide 核对现状，不符时先改 hostname。
+# local-path PV 绑定于首次调度节点：修改服务 hostname 等同于迁移节点，必须按
+# docs/kubernetes/04-operations.md §2 的迁移流程删除 PVC 后重建，否则 Pod 会持续 Pending（卷无法挂载）。
+# 本 component 会覆盖线上手工 patch 的同名字段；apply 前应执行
+# kubectl -n mind-base get pods -o wide 核对现状，与期望不符时先修改 hostname。
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 patches:

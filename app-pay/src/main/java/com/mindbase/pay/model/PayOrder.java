@@ -9,8 +9,8 @@ import lombok.Setter;
 import java.time.LocalDateTime;
 
 /**
- * Order state machine (plan/1.0.7-Pay §4):
- * CREATED -> PAID -> DELIVERED; CREATED -> CLOSED; M4 reserves REFUNDING/REFUNDED;
+ * Order state machine:
+ * CREATED -> PAID -> DELIVERED; CREATED -> CLOSED; REFUNDING/REFUNDED cover the refund reversal;
  * REFUND_HOLD = tier-violation freeze (duplicate-purchase auto-refund failed; delivery compensation jobs
  * skip this state so the freeze is real, ops replay the refund endpoint to resume).
  * All state transitions go through conditional updates in PayOrderMapper (WHERE status=...); read-modify-write is forbidden.

@@ -250,7 +250,7 @@ export const payApi = {
     }),
 };
 
-// —— 跨任务约定（Lead 冻结）：pay-ui-ops 的 Grants.tsx / Refunds.tsx 直接 import 这些命名导出 ——
+// —— 命名导出约定：Grants.tsx / Refunds.tsx 直接 import 这些命名导出 ——
 
 /** 补偿开通结果（同 PayGrantResult）。 */
 export type GrantResult = PayGrantResult;

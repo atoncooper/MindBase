@@ -78,7 +78,7 @@ curl -fsS http://127.0.0.1:8080/health
 kubectl -n mind-base port-forward svc/app-sandbox 8017:8017 &
 curl -fsS http://127.0.0.1:8017/health && curl -fsS http://127.0.0.1:8017/ready
 
-# 端到端（需 app-sandbox 已部署与 mindbase-env.APISIX_CONSUMER_KEY）
+# 端到端（需 app-sandbox 已部署与 mindbase-env.APISIX_SANDBOX_KEY）
 bash deploy/k8s/40-sandbox/install.sh --skip-pool --smoke
 kubectl -n mind-base logs job/sandbox-smoke
 ```

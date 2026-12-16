@@ -62,8 +62,8 @@ export interface ProjectMemberRepository {
   /** member role lookup for authorization (owner included). */
   roleOf(ownerUid: string, projectId: string, uid: string): Promise<ProjectRole | null>;
   /**
-   * Reverse membership lookup used by the collaboration routes (plan/1.0.25 P2
-   * item 14): resolve the project OWNER uid from the member side so an invited
+   * Reverse membership lookup used by the collaboration routes: resolve the
+   * project OWNER uid from the member side so an invited
    * editor/reviewer/viewer can be authorized even though every other repository
    * method is owner-scoped.
    *

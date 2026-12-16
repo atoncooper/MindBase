@@ -1,48 +1,46 @@
-# APISIX declarative RUNTIME config (standalone yaml provider -> conf/apisix.yaml).
+# APISIX 声明式运行时配置（standalone yaml provider -> conf/apisix.yaml）。
 # ========================================================
-# 容器启动时 apisix/entrypoint.sh 调用 render-config.sh，把本模板渲染到
-# /usr/local/apisix/conf/apisix.yaml；APISIX 每秒轮询该文件，变化即热加载。
+# 容器启动时由 apisix/entrypoint.sh 调用 render-config.sh，将本模板渲染到
+# /usr/local/apisix/conf/apisix.yaml；APISIX 每秒轮询该文件，变更后热加载。
 #
-# 本模板是唯一配置来源：改路由/上游/消费者/证书 = 改本文件后重建并重启容器；
-# 在容器里直接改运行中的 conf/apisix.yaml 只对本次容器有效，重启即丢。
-# 3.20 standalone 模式没有 etcd、没有 Admin API（9180）、没有内嵌 Dashboard。
+# 本模板是唯一配置来源：修改路由、上游、消费者或证书时，应修改本文件并重建、重启容器；
+# 直接修改容器内运行中的 conf/apisix.yaml 仅对当前容器实例生效，重启后丢失。
+# 3.20 standalone 模式不使用 etcd、Admin API（9180）与内嵌 Dashboard。
 #
-# 必须以字面量 `#END` 结尾，否则 yaml provider 不加载（模板末尾已带；
-# render-config.sh 末尾还会兜底补一行）。
+# 文件必须以字面量 #END 行结尾，否则 yaml provider 不会加载（模板末尾已包含；
+# render-config.sh 末尾会自动补全）。
 #
-# Secrets are NOT stored here: __APISIX_CONSUMER_KEY__ / __PAY_READONLY_KEY__ /
-# __PAY_OPS_KEY__ / TLS PEM placeholders are substituted at render time; the
-# rendered runtime file stays inside the container and is gitignored.
+# 本文件不保存密钥：consumer key 与 TLS PEM 在渲染阶段由环境变量替换；渲染后的运行时文件
+# 仅保留在容器内，且已加入 gitignore。
 #
-# Upstreams use compose service names (app-ts:8000 / app-user:8006 ...) on
-# mind-base-net. All deployment stacks mount this same template + config.yaml.
+# 上游地址使用 Compose 服务名（app-ts:8000 / app-user:8006 等），位于 mind-base-net。
+# 所有部署栈均挂载同一模板与 config.yaml。
 #
-# Auth model:
-#   - User endpoints (/auth/*, /chat/*, /notes/*, /quiz/*, /cloud/*, /pay/*,
-#     /academic/*, /skills/* ...): forward-auth -> app-user /internal/auth/verify
-#     (validates session_token, injects X-Uid). Downstream services read uid from
-#     the X-Uid header and never re-validate the session.
-#   - app-pay service-to-service (/internal/pay/*): key-auth. M2 channel callbacks
-#     (/pay/callback/*) carry gateway-channel signature instead of user auth.
-#   - Service-to-service (/internal/{note,board,quiz}/**, /internal/settings/*,
-#     /internal/sandbox/*): key-auth consumers (internal / internal_mcp /
-#     internal_sandbox); uid is passed explicitly by the authenticated AI side.
+# 认证模型：
+#   - 用户端点（/auth/*、/chat/*、/notes/*、/quiz/*、/cloud/*、/pay/*、
+#     /academic/*、/skills/* ...）：经 forward-auth 转发至 app-user /internal/auth/verify
+#     （校验 session_token 并注入 X-Uid）。下游服务从 X-Uid 请求头读取用户身份，
+#     不再校验 session。
+#   - app-pay 服务间接口（/internal/pay/*）：使用 key-auth。渠道异步回调
+#     （/pay/callback/*）使用渠道签名，不使用用户认证。
+#   - 服务间接口（/internal/{note,board,quiz}/**、/internal/settings/*、
+#     /internal/sandbox/*）：使用 key-auth consumer（internal / internal_mcp /
+#     internal_sandbox）；uid 由已认证的 AI 侧显式传递。
 #
-# Secrets are injected at render time by render-config.sh (__APISIX_* placeholders);
-# the rendered output of this file IS the runtime config (no external config store).
+# 密钥由 render-config.sh 在渲染时按模板占位符注入；本文件的渲染输出即为运行时配置，
+# 不使用外部配置存储。
 #
-# Upstream normalization:
-#   - retries: 2 by default; 0 for the non-idempotent pay-grant upstream.
-#   - timeout: connect/send 5s; read 30s normal, 300s on the app-ts upstream,
-#     overridden to 3600s on SSE/agent routes.
-#   - keepalive_pool: reuse upstream connections (size/idle_timeout/requests)
-#   - checks: active probes GET /health every 5s; passive observes real traffic.
-#     Every service exposes /health. Even a single node benefits: a failing node
-#     is marked unhealthy so APISIX returns 503 fast instead of hanging.
+# 上游规范化：
+#   - retries：默认 2；非幂等 pay-grant 上游为 0。
+#   - timeout：connect/send 5s；read 常规 30s，app-ts 上游 300s，SSE/agent 路由覆盖为 3600s。
+#   - keepalive_pool：复用上游连接（size/idle_timeout/requests）。
+#   - checks：主动探针每 5s 请求 GET /health；被动检查基于真实流量。
+#     各服务均提供 /health。单节点部署同样受益：故障节点被标记为不健康后，
+#     APISIX 快速返回 503，而非等待超时。
 #
-# Route matching: higher priority wins; ties broken by path length (longer first).
-#   - /quiz/* AI 端点（quiz_ai*: 100/110）压过 quiz_user(50)，出题/批改走 app-ts。
-#   - no catch-all: every API prefix must be listed explicitly (unknown URI = 404).
+# 路由匹配：优先级高者优先；优先级相同时路径更长者优先。
+#   - /quiz/* AI 端点（quiz_ai*: 100/110）优先级高于 quiz_user(50)，出题与批改走 app-ts。
+#   - 不设 catch-all：所有 API 前缀必须显式列出（未匹配 URI 返回 404）。
 
 # ============================================================
 # Global rules (run before every route's plugins)
@@ -257,7 +255,7 @@ upstreams:
 
   # app-ts —— agent + RAG 服务（Node/Fastify；/chat 的 ask/stream +
   # sessions/history + board/complete + documents + OpenAI 兼容 /v1）。
-  # 未列举的 /chat/* URI 一律 404（无通配兜底），新端点必须显式加路由。
+  # 未列出的 /chat/* URI 返回 404（不设通配路由）；新增端点必须显式添加路由。
   # SSE 读超时由路由 timeout 覆盖为 3600s。
   - id: upstream-app-ts
     name: app-ts
@@ -403,7 +401,7 @@ upstreams:
           http_statuses: [500, 502, 503, 504]
           http_failures: 3
 
-  # 非幂等资金写专用的 no-retry 上游（P1）：grant 带 requestId 幂等键，但网关重试仍会放大
+  # 非幂等资金写专用的 no-retry 上游：grant 带 requestId 幂等键，但网关重试仍会放大
   # 并发/审计噪音；资金写路由显式 retries: 0，重试交给调用方（带同一 requestId 才安全）。
   - id: upstream-app-pay-no-retry
     name: app-pay-no-retry
@@ -445,15 +443,15 @@ upstreams:
           http_statuses: [500, 502, 503, 504]
           http_failures: 3
 
-  # app-content（board 面 · 统一端口 8004（HTTPS））—— mind maps & whiteboards (/board/*).
-  # 服务端 HTTPS-only（TLS rotator 自动生成 dev-CA + 叶子，自愈+自动续期，
+  # app-content（board 面，统一端口 8004/TLS）— 思维导图与白板（/board/*）。
+  # 服务端仅提供 HTTPS（TLS rotator 自动生成开发 CA 与叶子证书，支持自愈和自动续期，
   # 见 app-go/app-content/internal/infra/tls/board）。
-  # ⚠️ APISIX 3.11 限制：upstream tls.verify 仅支持 kafka upstream（schema_def.lua 注释
-  # 明示），普通 https upstream 配 tls 对象会走 mTLS 路径且 client_cert 为 nil 直接 500。
-  # 且 ngx_tpl 从不设 proxy_ssl_verify —— 本版本无 http upstream 身份校验旋钮。
-  # 因此这里与 app-pay 同姿态：TLS 加密 on、证书校验暂不可用，待 APISIX 升级后收紧。
-  # ca-bundle.crt（系统池+dev-CA）保留在 /tmp，供 lua_ssl_trusted_certificate 使用。
-  # 节点名 app-content 即 SNI，命中叶子证书 SAN。健康检查走 https 但不验证书（探活无数据）。
+  # APISIX 3.11 限制：upstream tls.verify 仅支持 Kafka upstream（schema_def.lua 注释中说明），
+  # 普通 HTTPS upstream 配置 tls 对象会进入 mTLS 路径，client_cert 为 nil 时直接返回 500；
+  # 且 ngx_tpl 不设置 proxy_ssl_verify，本版本无 HTTP upstream 证书校验能力。
+  # 因此此处与 app-pay 策略一致：启用 TLS 加密，证书校验暂不可用，待 APISIX 升级后启用。
+  # ca-bundle.crt（系统根证书与 dev-CA）位于 /tmp，供 lua_ssl_trusted_certificate 使用。
+  # 节点名 app-content 作为 SNI，匹配叶子证书 SAN。健康检查使用 HTTPS 但不校验证书（探活请求不含业务数据）。
   - id: upstream-app-content-board
     name: app-content
     type: roundrobin
@@ -591,9 +589,9 @@ routes:
         timeout: 5000
         status_code: 401
 
-  # 支付渠道异步回调（M2）：免登录态，伪造请求由渠道验签拒绝；掉单兜底以 ChannelQueryJob 为主。
-  # limit-req：伪造请求也要烧一次 RSA2 验签 CPU（重操作），per-IP 限流防验签 DoS——
-  # 渠道方回调 IP 固定且量小（10 rps 余量充足），脚本化伪造被 429 压住
+  # 支付渠道异步回调：不使用登录态；伪造请求由渠道验签拒绝；掉单处理由 ChannelQueryJob 负责。
+  # limit-req：伪造请求仍会触发 RSA2 验签（CPU 开销较高），按 IP 限流以防止验签 DoS；
+  # 渠道回调 IP 固定且流量较小（10 rps 余量充足），脚本化伪造请求会被 429 限制。
   - id: pay_callback
     uri: /pay/callback/*
     methods: [POST]
@@ -603,9 +601,10 @@ routes:
     upstream_id: upstream-app-pay
     plugins:
       limit-req:
-        # 公网请求经 OpenResty 边缘转发，APISIX 的 remote_addr 是边缘容器 IP，用它做 key 会退化成
-        # “全站共享 10r/s”，一个 IP 的垃圾请求即可压住全部合法回调。边缘会覆盖 X-Forwarded-For
-        # （proxy_set_header，不追加），因此按真实客户端 IP 限流；安全边界仍由渠道 RSA2 验签负责。
+        # 公网请求经 OpenResty 边缘转发，APISIX 的 remote_addr 为边缘容器 IP；以其作为 key
+        # 会退化为“全站共享 10r/s”，单个 IP 的异常请求即可限制全部合法回调。边缘层会覆盖
+        # X-Forwarded-For（proxy_set_header，不追加），因此按真实客户端 IP 限流；
+        # 安全边界仍由渠道 RSA2 验签保证。
         rate: 50
         burst: 100
         rejected_code: 429
@@ -619,7 +618,7 @@ routes:
         key_type: var
         key: remote_addr
 
-  # main app / ops -> app-pay internal。P1 密钥分权（最小权限）：
+  # main app / ops -> app-pay internal。密钥分权（最小权限）：
   #   - membership 读（app-cloud / app-ts 会员查询）: 共享 internal 或 pay_readonly
   #   - grant / orders 下的退款操作（资金写）: 仅 pay_ops 专用密钥 —— 持有共享 key 的其他服务
   #     无法开通会员/退款；pay_ops 密钥只保存在 .env（PAY_OPS_KEY），不下发到任何业务容器。
@@ -651,7 +650,7 @@ routes:
     priority: 100
     labels:
       domain: internal
-    # 非幂等资金写：不重试（调用方带同一 requestId 时重试安全，由 app-pay 幂等占位表兜底）
+    # 非幂等资金写：不重试（调用方携带同一 requestId 时重试安全，由 app-pay 幂等占位表保证）
     upstream_id: upstream-app-pay-no-retry
     plugins:
       key-auth:
@@ -703,7 +702,7 @@ routes:
           set:
             X-Internal-Key: "__PAY_INTERNAL_KEY__"
 
-  # 兜底：/internal/pay/* 其余路径仍走共享 key-auth
+  # 其余 /internal/pay/* 路径使用共享 key-auth。
   - id: pay_internal
     uri: /internal/pay/*
     methods: [GET, POST]
@@ -1027,9 +1026,9 @@ routes:
         timeout: 5000
         status_code: 401
 
-  # /quiz/styles -> app-ts（考试蓝本目录，65 种，个性化出题选择器数据源；实现在
-  # app-ts routes/quiz.ts，纯静态无 LLM。priority 110 压过 quiz_user 通配——缺此
-  # 路由会落 app-content quiz 面的 /:quiz_uuid 404，前端目录永远「加载中」）。
+  # /quiz/styles -> app-ts（考试模板目录，共 65 种，为个性化出题选择器的数据源；实现位于
+  # app-ts routes/quiz.ts，纯静态且不调用 LLM。priority 110 高于 quiz_user 通配路由；
+  # 缺少该路由时请求会匹配 app-content quiz 面的 /:quiz_uuid 并返回 404，前端目录将持续处于加载中状态）。
   - id: quiz_ai_styles
     uri: /quiz/styles
     methods: [GET]
@@ -1086,7 +1085,7 @@ routes:
         key: remote_addr
 
   # /quiz/generate-from-images -> app-ts（错题图片/文件上传出题；multipart，
-  # OCR 视觉转写 + 结构化提取后走 AI 出题管道。priority 110 压过 quiz_user 通配）。
+  # OCR 视觉转写与结构化提取后进入 AI 出题管道。priority 110 高于 quiz_user 通配路由）。
   - id: quiz_ai_images
     uri: /quiz/generate-from-images
     methods: [POST]
@@ -1109,7 +1108,7 @@ routes:
         status_code: 401
 
   # /quiz/submit -> app-ts（批改 = app-ts LLM 批改 + app-content（quiz 面）落库，2026-10-06 切流；
-  # 优先级 100 压过 quiz_user 的通配）。
+  # 优先级 100 高于 quiz_user 的通配路由）。
   - id: quiz_ai
     uris: [/quiz/submit]
     priority: 100
@@ -1173,10 +1172,10 @@ routes:
         status_code: 401
 
   # /academic/shared/{token} -> app-ts（科研项目只读分享快照，免登录）。
-  # 更高优先级 + 精确前缀，避免被 academic_ts 的 forward-auth 路由吞掉；token
-  # 无效/过期/撤销由 app-ts 端点自己返回 404。
-  # limit-req：免登录面必须自带 per-IP 限流（remote_addr 10 rps + burst 20），
-  # 防止 token 扫描/刷接口打满 app-ts（standalone 计数走本地 shm，无外部存储依赖）。
+  # 更高优先级与精确前缀可避免被 academic_ts 的 forward-auth 路由匹配；token
+  # 无效、过期或撤销由 app-ts 端点返回 404。
+  # limit-req：免登录接口必须自带按 IP 限流（remote_addr 10 rps + burst 20），防止 token
+  # 扫描与高频请求占满 app-ts（standalone 计数使用本地 shm，不依赖外部存储）。
   - id: academic_shared_public
     uris: [/academic/shared, /academic/shared/*]
     priority: 60
@@ -1309,9 +1308,9 @@ routes:
         whitelist:
           - internal
 
-  # OAuth 回调：第三方授权服务器把浏览器重定向到这里，没有我们的会话，
-  # 因此必须公开；安全依赖一次性 state（10 分钟 TTL，绑定 uid + server）。
-  # priority 高于 mcp_connections_user，避免被 forward-auth 401 拦掉。
+  # OAuth 回调：第三方授权服务器将浏览器重定向至此，请求不携带本系统会话，
+  # 因此必须公开；安全性依赖一次性 state（10 分钟 TTL，绑定 uid 与 server）。
+  # priority 高于 mcp_connections_user，避免被 forward-auth 以 401 拦截。
   - id: mcp_oauth_callback
     uri: /settings/mcp/oauth/callback
     methods: [GET]
@@ -1424,9 +1423,9 @@ consumers:
         rejected_code: 429
         key_type: var
         key: consumer_name
-  # Wave2 per-service M2M identities (additive; consumer "internal" stays for
-  # backward compatibility). Each key falls back to APISIX_CONSUMER_KEY at render
-  # time when its env var is unset, so an existing .env keeps working unchanged.
+  # Per-service M2M consumer identities (additive; the "internal" consumer remains for
+  # backward compatibility). When a per-service key env var is unset, the key falls back
+  # to APISIX_CONSUMER_KEY at render time, so existing .env files continue to work unchanged.
   - username: internal_mcp
     # app-content-mcp -> app-content /internal/{note,board,quiz}/*
     plugins:
@@ -1450,7 +1449,7 @@ consumers:
         key_type: var
         key: consumer_name
   - username: pay_readonly
-    # P1 密钥分权：会员查询只读密钥（/internal/pay/membership/*）
+    # 密钥分权：会员查询只读密钥（/internal/pay/membership/*）
     plugins:
       key-auth:
         key: __PAY_READONLY_KEY__
@@ -1461,7 +1460,7 @@ consumers:
         key_type: var
         key: consumer_name
   - username: pay_ops
-    # P1 密钥分权：资金写操作专用密钥（grant / orders 退款），只存 .env PAY_OPS_KEY，不下发业务容器
+    # 密钥分权：资金写操作专用密钥（grant / orders 退款），只存 .env PAY_OPS_KEY，不下发业务容器
     plugins:
       key-auth:
         key: __PAY_OPS_KEY__

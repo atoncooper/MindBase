@@ -5,7 +5,7 @@ import {
 } from "../../src/clients/literature-client.js";
 
 /**
- * DOI → open-access full text (plan/1.0.29).
+ * DOI → open-access full text.
  *
  * Layering Unpaywall → OpenAlex → Semantic Scholar → Europe PMC → arXiv is
  * verified offline: the transport is stubbed, the PDF extraction seam returns the

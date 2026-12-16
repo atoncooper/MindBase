@@ -148,7 +148,7 @@ import type { AcademicEvidenceRepository } from "../repository/academic-evidence
 import { MikroAcademicEvidenceStore } from "../repository/mongo/mikro/academic-evidence.js";
 import { MemoryAcademicStore } from "../repository/memory/academic.js";
 import { MongoAcademicStore } from "../repository/mongo/academic.js";
-// research P1/P2 (plan/1.0.25): artifacts/screening/collab data layer + services.
+// Research artifacts/screening/collab data layer + services.
 import type { ResearchFigureRepository } from "../repository/research-artifacts.js";
 import { MemoryResearchArtifactsStore } from "../repository/memory/research-artifacts.js";
 import { MongoResearchArtifactsStore } from "../repository/mongo/research-artifacts.js";
@@ -589,7 +589,7 @@ export async function bootstrap() {
     log.info("[BOOT] skills disabled (config)");
   }
 
-  // Content-domain MCP (plan/1.0.20): ONE merged server app-content-mcp exposes
+  // Content-domain MCP: ONE merged server app-content-mcp exposes
   // board (6) + note (1) + quiz (2) tools on a single /mcp endpoint. A single
   // client (name="content") backs the hand-written note/quiz wrappers, the board
   // dynamic bridge and BoardCompletionService — auth headers are injected once
@@ -720,7 +720,7 @@ export async function bootstrap() {
   let aiTaskScheduler: AiTaskScheduler | undefined;
   let mongoNotifications: MongoAcademicNotificationRepository | null = null;
   let researchAnalysis: ResearchAnalysisService | undefined;
-  // research P1/P2 (plan/1.0.25): Mongo clients closed on shutdown; route deps
+  // Research Mongo clients closed on shutdown; route deps
   // are built inside the academic branch and handed to buildServer below.
   let mongoArtifacts: MongoResearchArtifactsStore | null = null;
   let mongoScreening: MongoResearchScreeningStore | null = null;
@@ -883,7 +883,7 @@ export async function bootstrap() {
     const researchWorkspaces = new ResearchWorkspaceService(workspaceRepo, appCloud);
     researchWorkspaceService = researchWorkspaces;
     registry.register(createResearchWorkspaceTool(researchWorkspaces));
-    // Figures/tables repository (research P1 item 2): created before the Word and
+    // Figures/tables repository: created before the Word and
     // REST writing services so both can resolve [[fig:key]] / [[table:key]]
     // references. Mongo first, in-process fallback (same policy as the other
     // research stores).
@@ -1093,9 +1093,9 @@ export async function bootstrap() {
       validation: researchValidation,
       approvals: researchApprovals,
     });
-    // ---- research P1/P2 (plan/1.0.25) --------------------------------------
+    // ---- research review & collaboration layer -----------------------------
     // figuresStore was created above (writing services need it before the REST
-    // assembly); the remaining P1/P2 stores follow the same Mongo-first policy.
+    // assembly); the remaining research stores follow the same Mongo-first policy.
     let screeningStore: SavedSearchRepository & ScreeningRepository =
       new MemoryResearchScreeningStore();
     if (mongo) {
@@ -1194,7 +1194,7 @@ export async function bootstrap() {
       literatureClient,
     };
     if (collabService) researchCollabDeps = { collab: collabService };
-    // Global literature library (research P1 item 12): cross-project aggregation,
+    // Global literature library: cross-project aggregation,
     // BibTeX/RIS/CSL import/export and copy between projects. Switched by
     // academic.p1p2.globalLibrary (default on; read through a widened cast so a
     // config overlay without the key still boots on an older type).
@@ -1206,7 +1206,7 @@ export async function bootstrap() {
         library: new GlobalLibraryService({ projects: academic, literature: academic }),
       };
     }
-    // Writing backend (research P1 items 1-7): services assembled once here; the
+    // Writing backend: services assembled once here; the
     // compliance/language-check services read the academic repositories (and the
     // figure repository), PDF export reuses the single office renderer.
     const complianceService = new ResearchComplianceService({
@@ -1237,7 +1237,7 @@ export async function bootstrap() {
       ...(researchGateService ? { gates: researchGateService } : {}),
     });
     academicAdviceDeps = { advice: stageAdviceService };
-    // Research Copilot (plan/1.0.27): read-only AI suggestions over the same
+    // Research Copilot: read-only AI suggestions over the same
     // project/literature/document repositories. Configured by
     // academic.p1p2.aiCopilot.enabled (default on); a missing gateway key is NOT
     // fatal here — the service answers 503 per request with a readable message.
@@ -1249,7 +1249,7 @@ export async function bootstrap() {
           literature: academic,
           documents: academic,
           screening: screeningStore,
-          // plan/1.0.28: DOI → abstract auto-complete reuses the single literature
+          // DOI → abstract auto-complete reuses the single literature
           // client already built for the academic tools (no second HTTP stack).
           client: literatureClient,
         }),

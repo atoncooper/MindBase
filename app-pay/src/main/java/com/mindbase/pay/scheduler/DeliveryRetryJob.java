@@ -23,7 +23,7 @@ import java.util.UUID;
  * Delivery compensation: PAID stuck for more than 1 minute (the normal callback path would have delivered long ago) -> retry delivery.
  * Races with concurrent delivery are handled by the markDelivered conditional update, so a double run will not extend membership twice.
  *
- * <p>P1 加固：
+ * <p>加固：
  * <ul>
  *   <li>按 last_checked_at 轮转（V7），毒丸订单不再永久占据队头、饿死后续 PAID 订单；</li>
  *   <li>delivery_attempts 上限：连续失败达到上限后停止自动重试并审计/告警，避免无意义重试风暴；</li>
