@@ -101,7 +101,7 @@ services:
       - APISIX_SANDBOX_KEY=${APISIX_SANDBOX_KEY:-}
       - PAY_READONLY_KEY=${PAY_READONLY_KEY:-}
       - PAY_OPS_KEY=${PAY_OPS_KEY:-}
-      - PAY_INTERNAL_KEY=${PAY_INTERNAL_KEY:-}
+      - PAY_INTERNAL_KEY=${PAY_INTERNAL_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
       # stock apisix-docker 入口按此变量区分 standalone：true 时只跑 apisix init，
       # 不连接或初始化 etcd（本镜像 entrypoint 在未设置时默认设为 true）。
       - APISIX_STAND_ALONE=true

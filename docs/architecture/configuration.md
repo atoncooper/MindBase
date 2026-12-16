@@ -40,6 +40,15 @@ APISIX consumer key、支付/支付宝密钥、沙箱与 MCP 令牌等，见
 > 例：`APP_PAY_DOCKERFILE=Dockerfile.local`（宿主已 `mvn package` 的快速路径）不再是
 > `.env` 项 —— 需要时在 `docker-compose.yml` 的 `app-pay.build.dockerfile` 里改。
 
+### 配置了但实际没生效：先核对这四件事
+
+1. **根 `.env` 不是整包注入**：只有 compose `environment:`/`env_file:` 显式映射的键才进容器。旧版本遗留键（如 `MILVUS__URI`、`NEO4J_PASSWORD`、`APPTASK_*`、`PAYADMIN__*`、`BOARD_MCP_AUTH_TOKEN`、`USER_MCP__ENCRYPTION_KEY`、`SKILL_STORE__API_KEY`）已随模块删除/改名，不再被读取；`AI_GATEWAY__BASE_URL`、`ALIPAY_GATEWAY_URL`、`EXTERNAL_MCP__*` 等部署差异按上文用 compose override 或服务 YAML 提供。遇到「配了没效果」先确认键是否仍在 compose 映射里。
+2. **镜像与数据库版本要一起升级**：只重建部分服务会出现新旧混跑。旧镜像可能仍要求已删除的变量（例如旧 `app-pay` 要求 `PAY_EXECUTOR_TOKEN`，新代码不再读取）；新镜像可能带新代码/新迁移。拉代码后重建所有受影响服务并 `docker compose up -d`，同时按各服务文档做数据库迁移前备份。
+3. **已发布的 Flyway 迁移不可修改**（哪怕只改注释）：会改变 checksum，使已有 `flyway_schema_history` 的库在启动时因 `checksum mismatch` 失败。结构变更只能新增 `V{n+1}`；`app-pay` 的 `MigrationImmutabilityTest` 会拦截对已登记迁移的修改。
+4. **Coding Plan 不在 `.env`**：套餐存在 `app-user` 的 `coding_plans` 表，走 VIP/SVIP/PROMAX 会员校验。若 `app-pay` 不可用，`GET /settings/coding-plans` 返回 503，`app-ts` 会员查询 fail-open 为 free，模型选择器就会「看不到」已配置的套餐。先查 `docker compose ps`、`docker logs mind-base-app-pay` 与 Flyway 校验；会员查询恢复后无需重配 Coding Plan。
+
+compose 冒烟检查（CI 同样执行）：`docker compose config --format json | python3 scripts/check_compose_effective_env.py`，会断言 `PAY_INTERNAL_KEY`、MCP 服务 key 等回退值在生效配置里非空且两侧一致。
+
 ## 组件配置目录：`deploy/config/`
 
 第三方基础设施组件（Redis / MySQL / MongoDB / PostgreSQL(pgvector)）的**非密钥**配置放在
