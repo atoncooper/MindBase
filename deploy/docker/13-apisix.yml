@@ -33,7 +33,7 @@ services:
       - APISIX_MCP_KEY=${APISIX_MCP_KEY:-}
       - APISIX_SANDBOX_KEY=${APISIX_SANDBOX_KEY:-}
       # /internal/pay/* 的 X-Internal-Key；留空时两侧回落到 APISIX_CONSUMER_KEY。
-      - PAY_INTERNAL_KEY=${PAY_INTERNAL_KEY:-}
+      - PAY_INTERNAL_KEY=${PAY_INTERNAL_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
       - PAY_READONLY_KEY=${PAY_READONLY_KEY:-}
       - PAY_OPS_KEY=${PAY_OPS_KEY:-}
       # stock apisix-docker 入口依据此变量区分 standalone 模式：为 true 时仅执行 apisix init，

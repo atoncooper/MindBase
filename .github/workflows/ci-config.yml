@@ -16,6 +16,7 @@ on:
       - "openresty/**"
       - "deploy/**"
       - ".github/workflows/ci-config.yml"
+      - "scripts/check_compose_effective_env.py"
   pull_request:
     paths:
       - "compose/**"
@@ -25,6 +26,7 @@ on:
       - "openresty/**"
       - "deploy/**"
       - ".github/workflows/ci-config.yml"
+      - "scripts/check_compose_effective_env.py"
   workflow_dispatch:
 
 permissions:
@@ -63,6 +65,10 @@ jobs:
 
       - name: Validate compose (--profile full)
         run: docker compose --profile full config >/dev/null
+
+      - name: Assert critical fallback env is materialized
+        run: |
+          docker compose config --format json | python3 scripts/check_compose_effective_env.py
 
   apisix-render:
     name: APISIX template render + YAML parse

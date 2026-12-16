@@ -330,7 +330,10 @@ services:
       - ALIPAY_APP_ID=${ALIPAY_APP_ID:-}
       - ALIPAY_APP_PRIVATE_KEY=${ALIPAY_APP_PRIVATE_KEY:-}
       - ALIPAY_PLATFORM_PUBLIC_KEY=${ALIPAY_PLATFORM_PUBLIC_KEY:-}
-      - PAY_INTERNAL_KEY=${PAY_INTERNAL_KEY:-}
+      # app-pay 的 pay.internal.api-key 在 docker profile 下必须非空；留空时回落到共享 key。
+      # 不能把空字符串传给 Spring：${PAY_INTERNAL_KEY:${APISIX_CONSUMER_KEY:}} 会把空值当成已设置，
+      # 导致 app-pay 启动自检失败（会员/Coding Plan 查询随之 503）。
+      - PAY_INTERNAL_KEY=${PAY_INTERNAL_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
     command:
       - --spring.profiles.active=docker
