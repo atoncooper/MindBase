@@ -8,7 +8,7 @@ import type { AcademicEvidenceRepository } from "../../repository/academic-evide
 import { parseCitationKeys, stripCitationSyntax } from "./research-citations.js";
 
 /**
- * Academic integrity report (contract: docs/research-ui-api.md §3, v1.1).
+ * Academic integrity report (contract: app-ts/README.md, v1.1).
  *
  * The v1.1 additions are additive on purpose: every pre-existing field keeps its
  * shape and meaning so existing UI consumers stay compatible, while:

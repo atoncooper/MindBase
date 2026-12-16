@@ -219,7 +219,7 @@ export interface AppConfig {
   };
   contentMcp: {
     /**
-     * Content-domain MCP (plan/1.0.20): one merged server (app-content-mcp) exposes
+     * Content-domain MCP: one merged server (app-content-mcp) exposes
      * the 12 board+note+quiz tools behind a single /mcp endpoint.
      * false = NO tool of any of the three domains is registered (graceful
      * degradation when app-content-mcp is not deployed).
@@ -601,13 +601,13 @@ export interface AppConfig {
       maxResults: number;
       /**
        * Sources used by the project-scoped multi-source search when the request
-       * omits `sources` (research P1 item 8). Unknown names are ignored by the client.
+       * omits `sources`. Unknown names are ignored by the client.
        */
       defaultSources: string[];
     };
     /**
-     * Research P1/P2 switches (plan/1.0.25). Added as one block so a deployment can
-     * turn the new surfaces off without touching the P0 academic workspace.
+     * Research feature switches. Added as one block so a deployment can
+     * turn the new surfaces off without touching the core academic workspace.
      */
     p1p2: {
       /** sources used by GET /academic/projects/:id/literature/search (fallback when the request omits sources) */
@@ -627,7 +627,7 @@ export interface AppConfig {
         maxSuggestions: number;
       };
       /**
-       * Read-only Research Copilot AI endpoints (plan/1.0.27): search strategy,
+       * Read-only Research Copilot AI endpoints: search strategy,
        * literature summary, screening suggestions, section review and citation
        * suggestions. false = /academic/**\/ai/* routes are not registered; a
        * configured switch with a missing gateway answers 503 per request.

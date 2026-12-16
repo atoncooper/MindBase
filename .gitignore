@@ -47,7 +47,7 @@ env/
 !.env.*.example
 !**/.env.*.example
 
-# 本机配置覆盖(配置层 — 详见 plan/0020preview/0020preview-h-config.md)
+# 本机配置覆盖（配置层）
 app/config/default.yaml
 
 # 数据目录
@@ -95,6 +95,10 @@ app-task/certs/
 .claude/
 plan/
 architecture/
+# Publish only the architecture guides under docs.
+!/docs/architecture/
+/docs/architecture/*
+!/docs/architecture/*.md
 CLAUDE.md
 AGENTS.md
 
@@ -144,7 +148,7 @@ NVIDIA Corporation/
 
 # 本地测试临时产物
 tmp-gotest/
-# 本地临时产物（派生镜像构建上下文 binary/conf 注入、验证截图等，见 docs/tls.md）
+# 本地临时产物（派生镜像构建上下文 binary/conf 注入、验证截图等，见 docs/architecture/tls.md）
 tmp/
 # gh CLI 本地配置（hosts.yml 可能含 OAuth token）
 .config/

@@ -8,7 +8,7 @@ server:
   host: 0.0.0.0
   port: 8016
   tls:
-    # HTTPS listener (phase 2). Disabled keeps plain HTTP for local runs;
+    # HTTPS listener. Disabled keeps plain HTTP for local runs;
     # enabled serves http.Server.TLSConfig + ListenAndServeTLS (TLS 1.2+).
     # cert/key are PEM paths mounted read-only from secrets/certs/app-admin
     # (compose mounts /app/certs:ro); outbound trust comes from SSL_CERT_FILE
@@ -109,11 +109,13 @@ pay:
   # 资金操作 JSONL 审计（SHA-256 哈希链，lumberjack 轮转，365 天），与 app-pay
   # 的 pay-audit.jsonl 同约定：直写 DB 绕过了 Java 侧 PayAuditLogger，这里补留痕。
   audit_file: "/app/logs/pay-audit.jsonl" # env: APPADMIN__PAY__AUDIT_FILE
-# Seeded default admin account, inserted once (missing username only) with
-# must_change_password=1 so the first login is forced to change it.
+# 首次启动写入的种子管理员账户：仅在用户名缺失时插入，must_change_password=1，
+# 首次登录须修改口令。
+# 安全约束：不提供默认口令。APPADMIN__SEED__PASSWORD 必须注入唯一强口令；
+# 缺失、空白或等于已知弱口令 app-admin 时启动校验失败（fail-closed）。
 seed:
   username: admin
-  password: app-admin
+  password: ""
 log:
   level: info          # debug|info|warn|error
   format: json         # text|json

@@ -1,5 +1,5 @@
 /**
- * MikroORM (Mongo) connection lifecycle (plan/1.0.26 InfraDI).
+ * MikroORM (Mongo) connection lifecycle.
  *
  * Extracted from the former repository/mongo/mikro/orm.ts: config reading, init,
  * connectivity ping and schema/index creation live here. The entity list is

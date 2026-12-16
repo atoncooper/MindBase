@@ -38,6 +38,17 @@ spec:
       labels:
         app: app-admin
     spec:
+      # 该 Pod 无需访问 Kubernetes API，禁用 ServiceAccount token 挂载。
+      automountServiceAccountToken: false
+      # 以 distroless 镜像的非 root 用户（Dockerfile USER nonroot:nonroot，UID/GID 65532）
+      # 运行，并使 emptyDir 日志卷对该用户组可写。Kubernetes emptyDir 不会继承镜像目录
+      # 属主；未设置 fsGroup 时，pay-audit.jsonl 哈希链写入与 lumberjack 文件日志将失败。
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
       initContainers:
         - name: wait-mysql
           image: busybox:1.36
@@ -54,8 +65,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
             # DSNs derived from Secret passwords (envFrom values are invisible to $(VAR)).
             - name: MYSQL_PASSWORD
@@ -68,14 +77,13 @@ spec:
                 secretKeyRef: { name: mindbase-env, key: PAY_MYSQL_PASSWORD }
             - name: APPADMIN__PAY_RDBMS__URL
               value: "mysql+aiomysql://app_pay:$(PAY_MYSQL_PASSWORD)@app-pay-mysql:3306/app_pay"
-            # Seed console account (insert-once; first login forces a password
-            # change). Override in .env: APPADMIN__SEED__USERNAME/PASSWORD.
-            - name: APPADMIN__SEED__USERNAME
-              valueFrom:
-                secretKeyRef: { name: mindbase-env, key: APPADMIN__SEED__USERNAME, optional: true }
+            # 种子控制台账户：仅在首次启动时插入，首次登录强制修改口令。用户名在
+            # default.yaml 中固定为 admin；口令无默认值，必须由 .env/Secret 提供。
+            # 缺失、空白或已知弱口令会使 app-admin 在 Validate 阶段失败并拒绝启动。
+            # secretKeyRef 设置为非 optional，使缺键在 Pod 启动阶段失败，避免以默认口令静默启动。
             - name: APPADMIN__SEED__PASSWORD
               valueFrom:
-                secretKeyRef: { name: mindbase-env, key: APPADMIN__SEED__PASSWORD, optional: true }
+                secretKeyRef: { name: mindbase-env, key: APPADMIN__SEED__PASSWORD }
             # Sandbox admin proxy: app-admin reads app-sandbox /internal/admin/*
             # server-side; the token is the same shared value as
             # SANDBOX__ADMIN__TOKEN (empty = sandbox pages return 503).
@@ -94,11 +102,22 @@ spec:
             - name: APPADMIN__PAY__OPS__KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: PAY_OPS_KEY, optional: true }
+            # Share-content preview proxy: app-cloud internal HTTP listener; token
+            # is the same shared secret app-cloud reads as APPCLOUD__ADMIN_REVIEW__TOKEN.
+            - name: APPADMIN__CLOUD_REVIEW__BASE_URL
+              value: "http://app-cloud:8007"
+            - name: APPADMIN__CLOUD_REVIEW__TOKEN
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: APP_CLOUD_ADMIN_REVIEW_TOKEN, optional: true }
             # Fund audit JSONL hash chain (grants / refund confirmations, 365d).
-            - name: APPADMIN__PAY__AUDIT_FILE
-              value: /app/logs/pay-audit.jsonl
             - name: APPADMIN__LOG__OUTPUT
               value: "both"
+          # 容器加固：禁止权限提升并移除全部 Linux capabilities。结合上方 Pod 级非 root
+          # UID 与 fsGroup，/app/logs（emptyDir，见下方挂载）对 UID 65532 保持可写。
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           ports:
             - containerPort: 8016
           volumeMounts:

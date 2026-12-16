@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 「协作」Tab（plan/1.0.25 P2）：项目成员与角色 / 章节评论 / 只读分享链接。
+ * 「协作」Tab：项目成员与角色 / 章节评论 / 只读分享链接。
  *
  * 后端：
  * - GET/POST /academic/projects/:id/members、DELETE .../members/:memberUid（仅 owner）

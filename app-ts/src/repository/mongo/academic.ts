@@ -137,7 +137,7 @@ interface LiteratureDoc extends MongoDoc {
   extraction?: Record<string, string>;
   /** resolvable full-text URL */
   fullTextUrl?: string;
-  /** open-access full text (plan/1.0.29); clamped to the contract cap on write */
+  /** open-access full text; clamped to the contract cap on write */
   fullText?: string;
   /** fetch timestamp of fullText (ms epoch) */
   fullTextAt?: number;
@@ -145,7 +145,7 @@ interface LiteratureDoc extends MongoDoc {
   fullTextSource?: string;
   /** citation count reported by the import source */
   citationCount?: number;
-  /** AI-generated summary card (plain text, plan/1.0.28); absent = never summarized */
+  /** AI-generated summary card (plain text); absent = never summarized */
   aiSummary?: string;
   /** generation timestamp of aiSummary (ms epoch) */
   aiSummaryAt?: number;
@@ -510,7 +510,7 @@ function newLiteratureEntry(
     ...(input.qualityScore !== undefined ? { qualityScore: input.qualityScore } : {}),
     ...(input.extraction !== undefined ? { extraction: { ...input.extraction } } : {}),
     ...(input.fullTextUrl !== undefined ? { fullTextUrl: input.fullTextUrl } : {}),
-    // plan/1.0.29: persisted full text is always clamped, whatever the caller sent.
+    // Persisted full text is always clamped, whatever the caller sent.
     ...(input.fullText !== undefined
       ? { fullText: clampAcademicLiteratureFullText(input.fullText) }
       : {}),
@@ -854,7 +854,7 @@ export class MongoAcademicStore
     for (const doc of known) byKey.set(doc.dedupeKey, toLiterature(doc));
     // Legacy rows (pre-dedupeKey) are not matched by the $in probe above; probe the
     // indexed DOI so re-importing them still reports duplicate. Rows with neither a
-    // dedupeKey nor a DOI require the one-off backfill documented in docs/academic-agent.md.
+    // dedupeKey nor a DOI require the one-off backfill documented in docs/architecture/architecture.md.
     const legacyDois = [...new Set(inputs.map((input) => normalizeDoi(input.doi)).filter(Boolean))];
     if (legacyDois.length > 0) {
       const legacyDocs = await this.literature
@@ -1191,7 +1191,7 @@ export class MongoAcademicStore
   /**
    * Served by the {uid, projectId, importedAt} index; _id tie-breaks equal
    * importedAt stamps. Rows are projected through toLiteratureListEntry, so the
-   * fullText body is NEVER part of a list response (plan/1.0.29) — only
+   * fullText body is NEVER part of a list response — only
    * hasFullText/fullTextChars are returned.
    */
   private async listLiterature(

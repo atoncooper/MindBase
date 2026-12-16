@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 文献库 Tab（1.0.25 科研 P1）：顶部紧凑摘要栏 + 4 个内部子 Tab。
+ * 文献库 Tab：顶部紧凑摘要栏 + 4 个内部子 Tab。
  *
  * - 项目文献：关键词/核验/阅读状态/筛选状态过滤 + 排序 + 分页；行内聚合操作
  *   （核验 / 引用图 / 质量 / 筛选 / 删除）与状态徽标。
@@ -173,7 +173,7 @@ export function LiteratureTab({
     const [screeningFilter, setScreeningFilter] = useState<ScreeningFilter>("all");
     const [sortBy, setSortBy] = useState<SortBy>("recent");
 
-    // 在线检索（P1：六源多选）
+    // 在线检索（六源多选）
     const [keyword, setKeyword] = useState("");
     const [sources, setSources] = useState<AcademicSearchSource[]>(DEFAULT_SEARCH_SOURCES);
     const [searching, setSearching] = useState(false);
@@ -182,32 +182,32 @@ export function LiteratureTab({
     const [hits, setHits] = useState<AcademicLiteratureHit[]>([]);
     const [searched, setSearched] = useState(false);
 
-    // 系统综述（P1）：筛选判定（每条文献 include/exclude/maybe + 排除原因）
+    // 系统综述：筛选判定（每条文献 include/exclude/maybe + 排除原因）
     const [decisions, setDecisions] = useState<AcademicScreeningDecision[]>([]);
     const [decisionsUnavailable, setDecisionsUnavailable] = useState(false);
     const [screeningRefreshToken, setScreeningRefreshToken] = useState(0);
     const [decisionEntry, setDecisionEntry] = useState<AcademicLiteratureEntry | null>(null);
     const [decisionDialogOpen, setDecisionDialogOpen] = useState(false);
 
-    // 质量评价（P1）：自定义维度 0-5 + 总评 + 备注，列表展示已有评价
+    // 质量评价：自定义维度 0-5 + 总评 + 备注，列表展示已有评价
     const [qualityAppraisals, setQualityAppraisals] = useState<AcademicQualityAppraisal[]>([]);
     const [qualityUnavailable, setQualityUnavailable] = useState(false);
     const [qualityEntry, setQualityEntry] = useState<AcademicLiteratureEntry | null>(null);
     const [qualityDialogOpen, setQualityDialogOpen] = useState(false);
 
-    // 引用图（P1）：DOI → OpenAlex 被引 / 参考文献 / 相关工作
+    // 引用图：DOI → OpenAlex 被引 / 参考文献 / 相关工作
     const [citationEntry, setCitationEntry] = useState<AcademicLiteratureEntry | null>(null);
     const [citationOpen, setCitationOpen] = useState(false);
 
-    // AI 科研助手（plan/1.0.27）：检索式 / 总结 / 筛选建议（输出只读，采纳才落库）
+    // AI 科研助手：检索式 / 总结 / 筛选建议（输出只读，采纳才落库）
     const [aiStrategyOpen, setAiStrategyOpen] = useState(false);
     const [aiSummaryEntry, setAiSummaryEntry] = useState<AcademicLiteratureEntry | null>(null);
     const [aiSummaryOpen, setAiSummaryOpen] = useState(false);
     const [aiScreeningOpen, setAiScreeningOpen] = useState(false);
-    // AI 总结持久化（plan/1.0.28）：批量总结未总结文献 + 已保存总结查看
+    // AI 总结持久化：批量总结未总结文献 + 已保存总结查看
     const [aiBatchOpen, setAiBatchOpen] = useState(false);
     const [savedSummaryEntry, setSavedSummaryEntry] = useState<AcademicLiteratureEntry | null>(null);
-    // 阅读弹窗（plan/1.0.29）：行主操作「阅读」按 id 拉取单篇详情（含全文正文）
+    // 阅读弹窗：行主操作「阅读」按 id 拉取单篇详情（含全文正文）
     const [readerEntry, setReaderEntry] = useState<AcademicLiteratureEntry | null>(null);
     const [readerOpen, setReaderOpen] = useState(false);
 
@@ -406,7 +406,7 @@ export function LiteratureTab({
     }, []);
 
     /**
-     * 「补全摘要」（plan/1.0.28）：调用 enrich 端点按 DOI/题录信息从外部来源
+     * 「补全摘要」：调用 enrich 端点按 DOI/题录信息从外部来源
      * （Crossref / OpenAlex / Europe PMC / Semantic Scholar）抓取摘要并写回文献。
      * enriched=false 表示未补全（无 DOI / 来源未命中等），按后端 reason 提示
      * 「未找到摘要」，绝不显示成成功。
@@ -447,7 +447,7 @@ export function LiteratureTab({
     }
 
     /**
-     * 「抓取全文」（plan/1.0.29）：按 DOI 从开放获取来源（Unpaywall / OpenAlex /
+     * 「抓取全文」：按 DOI 从开放获取来源（Unpaywall / OpenAlex /
      * Semantic Scholar / Europe PMC / arXiv）抓取 PDF/XML 并解析为文本写回文献。
      * enriched=false 表示未抓到（无 DOI / 无开放获取全文 / 解析失败），按后端 reason
      * 以黄色提示展示，绝不显示成成功。
@@ -681,7 +681,7 @@ export function LiteratureTab({
         () => allEntries.filter((entry) => readingStatusOf(entry) === "unread").length,
         [allEntries],
     );
-    /** 尚未生成 AI 总结的文献数（批量总结按钮提示用；plan/1.0.28）。 */
+    /** 尚未生成 AI 总结的文献数（批量总结按钮提示用）。 */
     const unsummarizedCount = useMemo(
         () => allEntries.filter((entry) => (entry.aiSummary ?? "").trim() === "").length,
         [allEntries],
@@ -1075,7 +1075,7 @@ export function LiteratureTab({
                                 const entryQuality = qualityByLiterature.get(entry.id) ?? [];
                                 const latestQuality = latestQualityByLiterature.get(entry.id);
                                 const reading = readingStatusOf(entry);
-                                // 「更多」菜单里的补充入口（plan/1.0.28/1.0.29）：补全摘要 / 抓取全文
+                                // 「更多」菜单里的补充入口：补全摘要 / 抓取全文
                                 const canEnrich =
                                     (entry.abstract ?? "").trim() === "" &&
                                     !hasMeaningfulAiSummaryText(entry.aiSummary);
@@ -1157,7 +1157,7 @@ export function LiteratureTab({
                                                 )}
                                             </div>
 
-                                            {/* 主操作只有「阅读」「总结」；核验 / 引用图 / 质量 / 筛选 / 补全摘要 / 抓取全文 / 删除收进「更多」菜单（plan/1.0.29） */}
+                                            {/* 主操作只有「阅读」「总结」；核验 / 引用图 / 质量 / 筛选 / 补全摘要 / 抓取全文 / 删除收进「更多」菜单 */}
                                             <div className="flex shrink-0 flex-wrap items-center gap-1">
                                                 <button
                                                     type="button"
@@ -1571,7 +1571,7 @@ export function LiteratureTab({
                         )}
                     </section>
 
-                    {/* 保存检索式（P1） */}
+                    {/* 保存检索式 */}
                     <SavedSearchPanel
                         projectId={projectId}
                         currentQuery={keyword}
@@ -1728,7 +1728,7 @@ export function LiteratureTab({
                 onClose={() => setCitationOpen(false)}
             />
 
-            {/* 阅读弹窗（plan/1.0.29）：行主操作「阅读」；弹窗内可抓取全文或跳到 AI 总结 */}
+            {/* 阅读弹窗：行主操作「阅读」；弹窗内可抓取全文或跳到 AI 总结 */}
             <LiteratureReaderDialog
                 open={readerOpen && readerEntry !== null}
                 projectId={projectId}
@@ -1743,7 +1743,7 @@ export function LiteratureTab({
                 }}
             />
 
-            {/* AI 科研助手（plan/1.0.27）：输出只读；「使用」「采纳」显式触发 */}
+            {/* AI 科研助手：输出只读；「使用」「采纳」显式触发 */}
             <AiSearchStrategyDialog
                 open={aiStrategyOpen}
                 projectId={projectId}
@@ -1767,7 +1767,7 @@ export function LiteratureTab({
                 onClose={() => setSavedSummaryEntry(null)}
             />
 
-            {/* AI 批量总结未总结文献（plan/1.0.28）：完成后刷新列表 */}
+            {/* AI 批量总结未总结文献：完成后刷新列表 */}
             <AiLiteratureBatchSummaryDialog
                 open={aiBatchOpen}
                 projectId={projectId}

@@ -58,7 +58,7 @@ type ExecutionPayload struct {
 }
 
 // NewExecutionPayload flattens the entity plus artifact views into the public
-// response shape (plan §4).
+// response shape.
 func NewExecutionPayload(view *service.ExecutionView) ExecutionPayload {
 	exec := view.Execution
 	artifacts := view.Artifacts

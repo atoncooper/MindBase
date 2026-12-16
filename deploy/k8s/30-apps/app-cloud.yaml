@@ -37,6 +37,17 @@ spec:
       labels:
         app: app-cloud
     spec:
+      # /app/logs 为 emptyDir，镜像以非 root 用户（UID 10001）运行，且
+      # APPCLOUD__LOG__OUTPUT=both 会写入文件日志。Pod 级 fsGroup 使 kubelet 在挂载时将
+      # emptyDir 属组设为 10001 并补充组写权限（OnRootMismatch：仅当卷根目录属组不匹配时修正）；
+      # 否则属主为 root:root 的 emptyDir 对非 root 用户不可写，文件日志将报 EACCES。
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+      automountServiceAccountToken: false
       # Spread replicas across nodes (ScheduleAnyway: does not block scheduling when nodes are scarce)
       topologySpreadConstraints:
         - maxSkew: 1
@@ -55,23 +66,69 @@ spec:
         - name: app-cloud
           image: atoncooper/mind-base-app-cloud:latest
           imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
+            - name: REDIS__URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: REDIS__URL }
+            - name: MONGO__URI
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MONGO__URI }
+            - name: APISIX_CONSUMER_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: APISIX_CONSUMER_KEY }
+            - name: AI_GATEWAY__API_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: AI_GATEWAY__API_KEY, optional: true }
+            # Optional overrides (explicit env wins over mindbase-defaults):
+            # external AI gateway address and browser-reachable MinIO base.
+            - name: AI_GATEWAY__BASE_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: AI_GATEWAY__BASE_URL, optional: true }
+            - name: MINIO__PUBLIC_ENDPOINT
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MINIO__PUBLIC_ENDPOINT, optional: true }
+            - name: MINIO__PUBLIC_HOST
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MINIO__PUBLIC_HOST, optional: true }
             # DSN derived from the Secret password (envFrom values are invisible to $(VAR)).
             - name: MYSQL_PASSWORD
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: MYSQL_PASSWORD }
             - name: APPCLOUD__RDBMS__URL
               value: "mysql+aiomysql://mind_base:$(MYSQL_PASSWORD)@mysql:3306/mind_base"
-            # AI_GATEWAY__* / 凭证类经 envFrom（mindbase-defaults 兜底 + .env 覆盖）
             # app-ts cloud_doc_summary M2M key (same shared APISIX consumer key)
             - name: APPCLOUD__INTERNAL__API_KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: APISIX_CONSUMER_KEY, optional: true }
+            # K8s internal services are plain HTTP (compose topology uses HTTPS).
+            - name: APPCLOUD__APP_TS__BASE_URL
+              value: "http://app-ts:8000"
+            - name: APPCLOUD__QUOTA__MEMBERSHIP_BASE_URL
+              value: "http://apisix:9080/internal/pay"
+            # Share download attestation / admin review / MinIO event webhook tokens.
+            - name: APPCLOUD__ATTEST__SECRET
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: APP_CLOUD_ATTEST_SECRET, optional: true }
+            - name: APPCLOUD__ADMIN_REVIEW__TOKEN
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: APP_CLOUD_ADMIN_REVIEW_TOKEN, optional: true }
+            - name: MINIO__EVENT_TOKEN
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MINIO_EVENT_TOKEN, optional: true }
+            # .env uses MINIO_ACCESS_KEY/MINIO_SECRET_KEY; app-cloud reads MINIO__* names.
+            - name: MINIO__ACCESS_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MINIO_ACCESS_KEY }
+            - name: MINIO__SECRET_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MINIO_SECRET_KEY }
             - name: APPCLOUD__LOG__OUTPUT
               value: "both"
             # 提取码静态加密密钥（与 app-user 同一 Secret；密钥不进数据库）
@@ -144,4 +201,3 @@ spec:
         target:
           type: Utilization
           averageUtilization: 60
-

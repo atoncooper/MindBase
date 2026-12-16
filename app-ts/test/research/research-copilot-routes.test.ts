@@ -9,7 +9,7 @@ import {
 } from "../../src/services/research/research-copilot.js";
 
 /**
- * /academic/**\/ai/* routes (plan/1.0.27): thin HTTP layer over the read-only
+ * /academic/**\/ai/* routes: thin HTTP layer over the read-only
  * Research Copilot. Verifies the endpoint inventory, uid handling, body parsing
  * (400) and the 404/502/503 mapping delegated to the service.
  */

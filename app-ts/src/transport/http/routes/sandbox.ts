@@ -3,7 +3,7 @@ import { getRequestContext } from "../../../context/request-context.js";
 
 /**
  * /chat/sandbox/* — read-only proxy for the app-sandbox control plane
- * (docs/research-ui-api.md §7).
+ * (app-ts/README.md).
  *
  * The sandbox is an internal M2M service: the browser never talks to it
  * directly. app-ts forwards with the gateway consumer key (apikey) plus the
@@ -127,7 +127,7 @@ export function registerSandboxRoutes(app: FastifyInstance, deps: SandboxRouteDe
     if (!result.ok) return failure(reply, result);
     const executions = result.body.executions;
     if (!Array.isArray(executions)) return disabled(reply);
-    // executionPayload fields are forwarded verbatim (contract §7).
+// executionPayload fields are forwarded verbatim.
     return { enabled: true, executions };
   });
 

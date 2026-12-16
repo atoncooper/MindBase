@@ -1,5 +1,5 @@
 /**
- * Research P1/P2 review surface: multi-source literature search, saved searches,
+ * Research review surface: multi-source literature search, saved searches,
  * systematic-review screening + PRISMA, narrative review, library export and the
  * LLM autopilot suggestion mode.
  *
@@ -133,7 +133,7 @@ export function registerAcademicReviewRoutes(app: FastifyInstance, deps: Academi
     return run(reply, () => deps.savedSearch.searchProject(uid, projectId, req.query));
   });
 
-  // Project-agnostic search (the plan's literal POST contract); with
+  // Project-agnostic search (POST /academic/literature/search); with
   // projectId+save=true it also stores the expression.
   app.post("/academic/literature/search", async (req, reply) => {
     const uid = requireUid(reply);
@@ -236,7 +236,7 @@ export function registerAcademicReviewRoutes(app: FastifyInstance, deps: Academi
     );
   });
 
-  // Plan-compatible alias: POST /academic/screening/:literatureId/decision { projectId, ... }.
+  // Compatibility alias: POST /academic/screening/:literatureId/decision { projectId, ... }.
   app.post("/academic/screening/:literatureId/decision", async (req, reply) => {
     const uid = requireUid(reply);
     if (!uid) return reply;
@@ -311,7 +311,7 @@ export function registerAcademicReviewRoutes(app: FastifyInstance, deps: Academi
     return withAutopilot(reply, (service) => service.update(uid, projectId, req.body ?? {}));
   });
 
-  // POST on the collection is the plan's "tick" spelling; /tick is the explicit
+  // POST on the collection is the short "tick" spelling; /tick is the explicit
   // alias. Both generate suggestions and perform no project mutation.
   const tick = async (req: any, reply: FastifyReply) => {
     const uid = requireUid(reply);

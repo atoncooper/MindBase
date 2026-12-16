@@ -11,7 +11,7 @@ import (
 	"app-sandbox/internal/model"
 )
 
-// Admin package-layer API tests (docs/smart-sandbox.md §4): token-protected,
+// Admin package-layer API tests (app-go/app-sandbox/README.md): token-protected,
 // snake_case payloads matching frontend-admin/src/api/sandbox.ts, Chinese
 // errors and package.* audit rows.
 

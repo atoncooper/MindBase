@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// P0-2 support: the attest secret parser must accept the documented formats
+// Attest secret parsing: the parser must accept the documented formats
 // and reject everything else at startup (fail loud, never silently degrade).
 func TestAttestKeyBytes(t *testing.T) {
 	b, err := AttestConfig{Secret: ""}.KeyBytes()
@@ -32,6 +32,36 @@ func TestAttestKeyBytes(t *testing.T) {
 	b, err = nothexc.KeyBytes()
 	if err != nil || len(b) != 64 {
 		t.Fatal("non-hex 64 chars are accepted as raw key material (>= 32 bytes rule)")
+	}
+}
+
+// The shared MinIO/APISIX names (used by Compose and K8s) must override the
+// shipped HTTPS defaults, with APPCLOUD__MINIO__* taking precedence; K8s relies
+// on this to reach its plaintext MinIO service.
+func TestSharedMinioAndMembershipEnvOverrides(t *testing.T) {
+	clearOCRTestEnv(t)
+	t.Setenv("MINIO__ENDPOINT", "http://minio:9000")
+	t.Setenv("MINIO__SECURE", "false")
+	t.Setenv("APPCLOUD__QUOTA__MEMBERSHIP_BASE_URL", "http://apisix:9080/internal/pay")
+	cfg, err := Load([]byte("app:\n  name: test\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Minio.Endpoint != "http://minio:9000" || cfg.Minio.Secure {
+		t.Fatalf("shared minio env not applied: %+v", cfg.Minio)
+	}
+	if cfg.Quota.MembershipBaseURL != "http://apisix:9080/internal/pay" {
+		t.Fatalf("membership base env not applied: %q", cfg.Quota.MembershipBaseURL)
+	}
+	// APPCLOUD__-prefixed overrides win over the shared fallbacks.
+	t.Setenv("APPCLOUD__MINIO__ENDPOINT", "https://minio.internal:9000")
+	t.Setenv("APPCLOUD__MINIO__SECURE", "true")
+	cfg, err = Load([]byte("app:\n  name: test\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Minio.Endpoint != "https://minio.internal:9000" || !cfg.Minio.Secure {
+		t.Fatalf("APPCLOUD__MINIO__* override not applied: %+v", cfg.Minio)
 	}
 }
 
@@ -113,7 +143,7 @@ func TestValidateRejectsNonPositiveOCRLimits(t *testing.T) {
 	}
 }
 
-// Phase 2 HTTPS listener: APPCLOUD__SERVER__TLS__* maps onto server.tls, and
+// HTTPS listener: APPCLOUD__SERVER__TLS__* maps onto server.tls, and
 // enabling TLS without both PEM paths fails validation (fail loud at startup).
 func TestServerTLSDefaultsAndEnvOverrides(t *testing.T) {
 	for _, key := range []string{
@@ -177,15 +207,15 @@ func TestShippedDefaultYAMLCarriesContractDefaults(t *testing.T) {
 	if cfg.Internal.APIKey != "" {
 		t.Fatalf("internal api key must default empty (fail closed), got %q", cfg.Internal.APIKey)
 	}
-	// Phase 2: HTTPS listener off by default, mounted-cert paths shipped.
+	// HTTPS listener is off by default; mounted-cert paths are shipped.
 	if cfg.Server.TLS.Enabled || cfg.Server.TLS.Cert != "/app/certs/server.crt" ||
 		cfg.Server.TLS.Key != "/app/certs/server.key" {
 		t.Fatalf("server.tls defaults = %+v", cfg.Server.TLS)
 	}
-	// Outbound defaults are HTTPS (APISIX 9443 / Higress 8443 / app-ts 8000).
+	// Outbound defaults: APISIX 9443 HTTPS, local Higress 8080 HTTP, app-ts 8000 HTTPS.
 	if cfg.Quota.MembershipBaseURL != "https://apisix:9443/internal/pay" ||
-		cfg.Pipeline.Embedding.BaseURL != "https://higress:8443/v1" {
-		t.Fatalf("outbound https defaults: quota=%q embedding=%q",
+		cfg.Pipeline.Embedding.BaseURL != "http://higress:8080/v1" {
+		t.Fatalf("outbound defaults: quota=%q embedding=%q",
 			cfg.Quota.MembershipBaseURL, cfg.Pipeline.Embedding.BaseURL)
 	}
 	// app-ts AI core: internal HTTPS origin + the documented timeouts. The

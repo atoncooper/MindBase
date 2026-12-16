@@ -19,9 +19,9 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 
 /**
- * Unified entry point for channel payment notifications (shared by M1 mock / M2 Alipay callbacks and query polling).
+ * Unified entry point for channel payment notifications (shared by mock and Alipay callbacks and query polling).
  *
- * <p>Idempotency design (plan/1.0.7-Pay §4):
+ * <p>Idempotency design:
  * (1) the markPaid conditional update (WHERE status='CREATED') guarantees at the database layer that only one of
  *     several concurrent callbacks takes effect;
  * (2) every callback is written to the callback log (including idempotent hits / re-open after close branches);
@@ -187,7 +187,7 @@ public class PaymentService {
         if (status == PayOrder.OrderStatus.CLOSED) {
             // Payment arrived after close (the user paid at the instant the timeout closed the order): the channel
             // has confirmed receipt (verified notification / query), so re-open unconditionally -- the money was
-            // received; the reverse path goes through the M4 refund flow
+            // received; the reverse path goes through the refund flow
             log.warn("[PAY] paid_after_close_reopening");
             int reopened = orderMapper.markPaidAfterClose(orderNo, channelTradeNo, LocalDateTime.now(clock));
             if (reopened == 0) {

@@ -35,7 +35,7 @@ interface DocxUpload {
   kind?: string;
 }
 
-/** Raised when the multipart file exceeds MAX_DOCX_BYTES (mapped to 422, per contract §2.1). */
+/** Raised when the multipart file exceeds MAX_DOCX_BYTES (mapped to 422). */
 class DocxTooLargeError extends Error {}
 
 /**
@@ -133,7 +133,7 @@ function parseReviewItems(raw: unknown): ReviewResponseItem[] | string {
   return items;
 }
 
-/** Multipart size-limit failures (busboy/@fastify/multipart) map to 422, per contract §2.1. */
+/** Multipart size-limit failures (busboy/@fastify/multipart) map to 422. */
 function isMultipartTooLarge(err: unknown): boolean {
   if (err instanceof DocxTooLargeError) return true;
   const code = (err as { code?: unknown } | null)?.code;
@@ -147,7 +147,7 @@ function isMultipartTooLarge(err: unknown): boolean {
  * JSON bodies passed to AcademicService, domain errors mapped to
  * { status, detail }. Ownership/validation live in the service.
  *
- * Word (.docx) endpoints (contract: docs/manuscript-docx.md §2): import an
+ * Word (.docx) endpoints (contract: app-ts/src/services/research/manuscript-docx.ts): import an
  * existing manuscript, download the document as .docx and save it back to the
  * project cloud drive. They are registered only when the composition root
  * injected ManuscriptDocxService (cloud drive assembled), so an academic-only
@@ -624,8 +624,8 @@ export function registerAcademicRoutes(
     );
   });
 
-  // ---- Word import / export (docs/manuscript-docx.md §2.1-§2.3) + project
-  // ---- file list (docs/project-files.md §1) --------------------------------
+  // ---- Word import / export (app-ts/src/services/research/manuscript-docx.ts) + project
+  // ---- file list (app-ts/src/services/research/manuscript-docx.ts) --------------------------------
   // Registered only when the composition root assembled the cloud-drive-backed
   // manuscript service; an academic-only boot keeps the previous surface.
   if (deps.manuscriptDocx) {
@@ -751,7 +751,7 @@ export function registerAcademicRoutes(
       }
     });
 
-    // 2.4 Aggregated project file list (contract: docs/project-files.md §1):
+    // 2.4 Aggregated project file list (contract: app-ts/src/services/research/manuscript-docx.ts):
     // the seven workspace folders plus the manuscript document source/lastExport
     // entries. Registered with the Word surface because it is the same
     // cloud-drive-backed service; an academic-only boot keeps the old surface.

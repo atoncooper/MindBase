@@ -13,7 +13,7 @@ import {
 import { registerAcademicLibraryRoutes } from "../../src/transport/http/routes/academic-library.js";
 
 /**
- * Global literature library (research P1 item 12): BibTeX/RIS/CSL parsing,
+ * Global literature library: BibTeX/RIS/CSL parsing,
  * cross-project aggregation + dedupe, import/export and copy. Offline: the real
  * memory academic store is the repository double; no network.
  */

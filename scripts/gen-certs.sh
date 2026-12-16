@@ -413,7 +413,7 @@ ensure_pay_leaf() {
 
 # fix_postgres_permissions — PostgreSQL 以非 root（postgres，uid 999）运行，启动时校验
 # 服务器私钥必须由数据库用户持有且权限 0600（或 root:0640）。cert-gen 常以 root 在容器
-# 内运行（compose / deploy-docker），生成的 postgres 叶子默认 root:0644——这里统一改属主
+# 内运行（compose / deploy-docker），生成的 postgres 叶子默认 root:0644，此处统一修改属主
 # 与权限；非 root 直跑脚本时无法 chown，仅告警（容器模式是标准路径）。
 fix_postgres_permissions() {
 	_pg="$SERVICES_DIR/postgres"

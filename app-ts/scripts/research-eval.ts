@@ -1,5 +1,5 @@
 /**
- * 科研 P1/P2 离线评测（research eval）— plan/1.0.25 item 15。
+ * 科研离线评测（research eval）。
  *
  * 纯离线、确定性、无网络/LLM/Mongo 依赖；直接调用线上同一份纯函数：
  *  - citation-render：引用渲染（[@key] / \\cite / 旧式 [key] / 缺失键 / 代码块 / LaTeX 目标）；

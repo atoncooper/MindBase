@@ -17,13 +17,13 @@ for a in "$@"; do [ "$a" = "--pull" ] && PULL=1; done
 [ -e .env ] || ln -sf ../../.env .env
 
 docker network inspect mind-base-overlay >/dev/null 2>&1 \
-  || echo "⚠️  overlay 网络 mind-base-overlay 不存在：docker network create -d overlay --attachable mind-base-overlay"
+|| echo "[WARN] overlay 网络 mind-base-overlay 不存在：docker network create -d overlay --attachable mind-base-overlay"
 
 up() {
   if [ "$PULL" = "1" ]; then
     printf '[pull]  %s\n' "$2"
     docker compose --env-file ../../.env -f "$1" pull "$2" \
-      || echo "⚠️  $2 镜像拉取失败（Hub 不可达？）——继续使用本地镜像"
+|| echo "[WARN] $2 镜像拉取失败（镜像仓库不可达）；继续使用本地镜像"
   fi
   docker compose --env-file ../../.env -f "$1" up -d "$2"
 }
@@ -59,7 +59,7 @@ echo "==> [5/5] openresty"
 up 14-openresty.yml openresty;       wait_ready mind-base-openresty 60
 
 echo
-echo "✅ server1 边缘层完成。"
+echo "[OK] server1 边缘层启动完成。"
 echo "   浏览器不弹警告：把 secrets/certs/openresty/dev-ca.crt 导入系统/浏览器『受信任的根证书颁发机构』"
 echo "   （Subject/SAN 由 .env 的 MB_CERT_HOST / MB_CERT_EXTRA_SAN 控制）"
 docker ps --format 'table {{.Names}}	{{.Status}}	{{.Ports}}'

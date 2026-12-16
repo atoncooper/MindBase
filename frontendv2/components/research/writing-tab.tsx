@@ -122,7 +122,7 @@ export function WritingTab({ projectId }: { projectId: string }) {
     const [packageBusy, setPackageBusy] = useState(false);
     const [packageError, setPackageError] = useState<string | null>(null);
     const [packageNotice, setPackageNotice] = useState<string | null>(null);
-    // P1：引用插入器 + 光标定位（插入 [@key] / [[fig:key]] / [[table:key]]）
+    // 引用插入器 + 光标定位（插入 [@key] / [[fig:key]] / [[table:key]]）
     const [citationOpen, setCitationOpen] = useState(false);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -617,7 +617,7 @@ export function WritingTab({ projectId }: { projectId: string }) {
                 )}
             </SurfaceCard>
 
-            {/* P1 写作交付：合规检查 / 模拟审稿 / 语言检查 / 引用渲染 / PDF 导出 */}
+            {/* 写作交付：合规检查 / 模拟审稿 / 语言检查 / 引用渲染 / PDF 导出 */}
             {activeDoc ? (
                 <>
                     <DocumentChecks

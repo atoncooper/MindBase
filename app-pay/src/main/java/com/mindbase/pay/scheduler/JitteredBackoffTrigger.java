@@ -9,7 +9,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Polling trigger with random jitter and idle-adaptive backoff (plan/1.0.8 §5.4):
+ * Polling trigger with random jitter and idle-adaptive backoff:
  *   next = last completion + base × 1.5^consecutive idle rounds (capped) × (1 ± jitter)
  * - First execution fires immediately (catch-up after restart);
  * - cap == base means no backoff (e.g. missed-payment queries must be timely);

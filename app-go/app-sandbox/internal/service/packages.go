@@ -24,7 +24,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// Package-layer job engine (docs/smart-sandbox.md §3/§4/§7).
+// Package-layer job engine (app-go/app-sandbox/README.md).
 //
 // Resolve and install never run in a user sandbox: each job gets an ephemeral
 // builder sandbox from the stock builder image (pip present) with allow-all

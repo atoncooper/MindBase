@@ -35,12 +35,17 @@ spec:
         - name: frontend
           image: atoncooper/mind-base-frontend:latest
           imagePullPolicy: Always
-          envFrom:
-            - secretRef:
-                name: mindbase-env          # SHARE_DOMAIN / SHARE_PUBLIC_IP / NEXT_PUBLIC_API_URL（可选）
           env:
-            - name: NODE_ENV
-              value: production
+            # Optional runtime overrides (no whole-Secret envFrom).
+            - name: SHARE_DOMAIN
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: SHARE_DOMAIN, optional: true }
+            - name: SHARE_PUBLIC_IP
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: SHARE_PUBLIC_IP, optional: true }
+            - name: NEXT_PUBLIC_API_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: NEXT_PUBLIC_API_URL, optional: true }
             - name: NEXT_PUBLIC_APISIX_HOST
               value: nginx:80
             # MinIO same-origin proxy target — read at runtime by rewrites()

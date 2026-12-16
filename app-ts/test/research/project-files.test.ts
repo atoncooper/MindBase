@@ -13,7 +13,7 @@ import type { LiteratureClient, LiteratureHit, LiteratureSearchOptions } from ".
 
 /**
  * GET /academic/projects/:projectId/files — aggregated project file list
- * (contract: docs/project-files.md §1).
+ * (contract: app-ts/src/services/research/manuscript-docx.ts).
  *
  * Everything runs offline over memory repositories with a fake app-cloud: uid
  * comes from the gateway request context, the service owns the project gate and

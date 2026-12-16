@@ -69,7 +69,7 @@ services:
   apisix:
     <<: *defaults
     image: atoncooper/mind-base-apisix:latest
-    pull_policy: never  # 本地构建产物;绝不拉 Hub
+    pull_policy: never  # 本地构建产物；不从镜像仓库拉取
     build:
       context: ../apisix
       dockerfile: Dockerfile
@@ -103,7 +103,7 @@ services:
       - PAY_OPS_KEY=${PAY_OPS_KEY:-}
       - PAY_INTERNAL_KEY=${PAY_INTERNAL_KEY:-}
       # stock apisix-docker 入口按此变量区分 standalone：true 时只跑 apisix init，
-      # 不会连接/初始化 etcd（本镜像 entrypoint 也会兜底设为 true）。
+      # 不连接或初始化 etcd（本镜像 entrypoint 在未设置时默认设为 true）。
       - APISIX_STAND_ALONE=true
     healthcheck:
       # 9080 = 0x2378（/proc/net/tcp 的端口 hex），监听即视为就绪。

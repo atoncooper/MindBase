@@ -2,7 +2,7 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <!-- Order handwritten SQL: only statements that MyBatis-Plus BaseMapper/LambdaWrapper cannot express.
-     The state machine's conditional updates are centralized here (plan/1.0.7-Pay §4): WHERE carries the
+     The state machine's conditional updates are centralized here: WHERE carries the
      current status, and the affected row count determines whether the transition succeeded; under
      concurrency/duplicate callbacks exactly one takes effect. -->
 <mapper namespace="com.mindbase.pay.mapper.PayOrderMapper">
@@ -20,7 +20,7 @@
     </update>
 
     <!-- Payment received after the order was closed, compensation (triggered when ChannelQueryJob/a callback
-         confirms the money was collected): CLOSED -> PAID. That the money was collected is a fact; the M4
+         confirms the money was collected): CLOSED -> PAID. That the money was collected is a fact; the
          refund path handles the reversal. May be called only after channel signature verification/query confirmation -->
     <update id="markPaidAfterClose">
         UPDATE pay_order

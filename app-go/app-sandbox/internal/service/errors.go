@@ -65,7 +65,7 @@ func errValidation(format string, args ...any) error {
 }
 
 // QuotaExceededError is the structured 429 payload of a quota rejection
-// (plan §6: detail + kind + resetAt + tier + upgradeSku).
+// (detail + kind + resetAt + tier + upgradeSku).
 type QuotaExceededError struct {
 	Kind      string    `json:"kind"`
 	Tier      string    `json:"tier"`

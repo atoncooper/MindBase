@@ -8,7 +8,7 @@ import {
 import { CollabService } from "../../src/services/research/collab.js";
 
 /**
- * Research collaboration (research P2 item 14): members/roles, chapter comments,
+ * Research collaboration: members/roles, chapter comments,
  * read-only share links and the public snapshot. Offline: real memory stores.
  */
 
@@ -211,7 +211,7 @@ describe("CollabService share links", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Member permissions (plan/1.0.25 P2 item 14): reverse owner resolution
+// Member permissions: reverse owner resolution
 // ---------------------------------------------------------------------------
 
 const EDITOR = "2002";

@@ -16,7 +16,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
- * ADMIN_GRANT 日额度熔断（P0/P2 加固）：按“本地自然日”统计次数与总天数。
+ * ADMIN_GRANT 日额度熔断：按“本地自然日”统计次数与总天数。
  *
  * <p>旧实现是“事务外 SELECT COUNT/SUM，再 INSERT 事件”的 check-then-act：并发 K 个请求
  * 都读到旧值全部通过，日上限 50 次/1000 天实际可被放大 N 倍。现在：

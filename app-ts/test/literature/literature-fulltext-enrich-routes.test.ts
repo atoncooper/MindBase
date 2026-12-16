@@ -7,7 +7,7 @@ import { ResearchCopilotService } from "../../src/services/research/research-cop
 import { registerAcademicAiRoutes } from "../../src/transport/http/routes/academic-ai.js";
 
 /**
- * POST /academic/projects/:projectId/literature/:ref/fulltext (plan/1.0.29):
+ * POST /academic/projects/:projectId/literature/:ref/fulltext:
  * non-LLM open-access full-text fetch. Verifies the response contract for the
  * success and every no-op case, the write-back, ref encoding and the 404 mapping.
  */

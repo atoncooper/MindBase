@@ -76,14 +76,14 @@ chatTurns:
 
 minio:
   # 技能 zip 存储（skills/{uid}/{skill_id}.zip；空 endpoint = skills 关闭）
-  endpoint: http://minio:9000
+  endpoint: https://minio:9000
   # 聊天图片展示 URL 的前缀 base（/minio-proxy/ 由 nginx 代理到 minio:9000 并
   # 回写 Host，签名按内网 endpoint 计算）；空 = 同源相对路径（生产 nginx 即同源）
   publicEndpoint: ""
   accessKey: ${MINIO__ACCESS_KEY:}
   secretKey: ${MINIO__SECRET_KEY:}
   bucket: ${MINIO__BUCKET:drive-videos}
-  secure: false
+  secure: true
 
 skills:
   enabled: true
@@ -95,7 +95,7 @@ aiGateway:
   # OpenAI 兼容面（LLM / embedding）；nativeBaseURL 由 baseUrl 派生（去尾 /v1 加 /api/v1）
   # 内部全链路 HTTPS：higress 8443 TLS（阶段二 TLS 前置/自身 TLS）。保留环境变量
   # 占位逻辑：AI_GATEWAY__BASE_URL 覆盖（loader 亦按同名 env 覆盖该叶子）
-  baseUrl: ${AI_GATEWAY__BASE_URL:https://higress:8443/v1}
+  baseUrl: ${AI_GATEWAY__BASE_URL:http://higress:8080/v1}
   apiKey: ${AI_GATEWAY__API_KEY}
 
 llm:
@@ -214,7 +214,7 @@ appQuiz:
   timeoutMs: 15000
 
 contentMcp:
-  # 内容域 MCP 合并服务 app-content-mcp（plan/1.0.20）：board 6 + note 4 + quiz 2
+  # 内容域 MCP 合并服务 app-content-mcp：board 6 + note 4 + quiz 2
   # 共 12 个工具走同一个 /mcp 端点（单 module / 单镜像 / 单容器 / 单端口 8019）。
   # false = 三域工具全部不注册（app-content-mcp 未部署时优雅降级：笔记保存、
   # quiz 落库、board 工具均不可用；无直连回落）。
@@ -267,13 +267,13 @@ externalMcp:
   #   discoveryUid: "1"
 
 sandbox:
-  # 代码执行沙箱控制层（app-sandbox，plan/1.0.18 §十）。false = run_code 使用
+  # 代码执行沙箱控制层（app-sandbox）。false = run_code 使用
   # NoopCodeExecution 诚实降级（不联网，明确告知代码未实际运行）。
   # 环境变量覆盖（loader 的 SECTION__KEY 机制）：SANDBOX__ENABLED /
   # SANDBOX__BASE_URL / SANDBOX__API_KEY / SANDBOX__TIMEOUT_MS / SANDBOX__POLL_INTERVAL_MS
   enabled: false
   # app-sandbox 控制层基址：经 APISIX key-auth 内部路由 /internal/sandbox/*（网关重写
-  # 为 /* 后到达 app-sandbox:8017，见 plan §四）
+  # 为 /* 后到达 app-sandbox:8017）
   # 内部全链路 HTTPS：经 APISIX 9443 TLS 监听
   baseUrl: https://apisix:9443/internal/sandbox
   # M2M 共享 key：apikey 供 APISIX key-auth、X-API-Key 供 app-sandbox 自校验
@@ -475,10 +475,10 @@ officeRender:
   # 渲染后端：
   #  - http：远程转换服务（默认部署用 Gotenberg 侧车，compose 已注入 env）；PDF->PNG 由 npm PDFium 完成，无系统依赖；
   #  - soffice：本机/自定义镜像内有 LibreOffice 时使用。
-  backend: soffice
+  backend: http
   http:
     # Gotenberg 地址，例如 http://gotenberg:3000（docker compose --profile office up -d gotenberg）
-    url: ""
+    url: http://gotenberg:3000
     endpoint: /forms/libreoffice/convert
     timeoutMs: 120000
   # Office 版面渲染（PDF → 逐页 PNG），供「视觉方案」复核生成/上传的 docx/xlsx/pptx。
@@ -593,13 +593,13 @@ quota:
   gatewayUsageToken: ${QUOTA__GATEWAY_USAGE_TOKEN:}
 
 academic:
-  # 学术/科研能力（plan/1.0.17）：academic 子 agent + 项目/文献/稿件工具。
+  # 学术/科研能力：academic 子 agent + 项目/文献/稿件工具。
   # false = 工具与 agent 均不注册（graceful degradation）
   enabled: true
   # 临时实验数据/代码/结果保留天数；论文/文献永久保留
   retentionTempDays: 180
   retentionSweepMs: 21600000
-  # 后台科研实验执行器（plan/1.0.21 W6）：并发/排队/去重/自动回调上限。
+  # 后台科研实验执行器：并发/排队/去重/自动回调上限。
   # 项目自动推进：仅做门禁同步/自动推进/建议通知，不调用 LLM。
   autopilot:
     enabled: true
@@ -616,7 +616,7 @@ academic:
     crossrefBaseUrl: https://api.crossref.org
     openalexBaseUrl: https://api.openalex.org
     arxivBaseUrl: https://export.arxiv.org
-    # research P1（plan/1.0.25 item 8）：新增检索源
+    # 补充文献检索源（PubMed / Europe PMC / Semantic Scholar）
     pubmedBaseUrl: https://eutils.ncbi.nlm.nih.gov
     europePmcBaseUrl: https://www.ebi.ac.uk/europepmc/webservices/rest
     semanticScholarBaseUrl: https://api.semanticscholar.org
@@ -630,7 +630,7 @@ academic:
     maxResults: 10
     # 项目级多源检索未显式传 sources 时的默认源
     defaultSources: [crossref, openalex]
-  # research P1/P2（plan/1.0.25）：新能力开关；关闭只影响新增端点，不影响 P0 工作台
+  # 科研新能力开关；关闭只影响新增端点，不影响基础科研工作台
   p1p2:
     # 多源文献检索默认源（GET /academic/projects/:id/literature/search 未带 sources 时）
     sources: [crossref, openalex]
@@ -649,7 +649,7 @@ academic:
       budget: 10
       # 单次 tick 最多建议条数（1-5）
       maxSuggestions: 5
-    # Research Copilot（plan/1.0.27）：只读 AI 副驾驶（检索式/文献速读/筛选建议/
+    # Research Copilot：只读 AI 副驾驶（检索式/文献速读/筛选建议/
     # 章节审阅/引用推荐）。false = /academic/**/ai/* 不注册；网关缺失时端点返回 503。
     aiCopilot:
       enabled: true

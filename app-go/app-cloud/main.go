@@ -240,10 +240,10 @@ func main() {
 	// Redis status and any still-valid playback tokens.
 	purgeSvc.SetHLS(hlsSvc)
 	shareSvc := service.NewShareService(db.DB, mc, cfg.Minio.PresignExpire)
-	// 1.0.16 — "save to my drive" references (ledger rows over the original
+	// "save to my drive" references (ledger rows over the original
 	// objects; reuses the share service's resolve + presign policy).
 	refSvc := service.NewRefService(db.DB, shareSvc)
-	// Attestation HMAC key — MUST be identical across replicas (P0-2 fix):
+	// Attestation HMAC key — MUST be identical across replicas:
 	// the share challenge/ticket chain is stateless and nginx round-robins
 	// /cloud/s/*, so a per-process random key breaks cross-replica verification.
 	// Invalid shapes were already rejected by config.Validate.
@@ -298,7 +298,7 @@ func main() {
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	srv := &http.Server{Addr: addr, Handler: handler}
 	if cfg.Server.TLS.Enabled {
-		// HTTPS listener (phase 2): PEM cert/key from secrets/certs/app-cloud.
+		// HTTPS listener: PEM cert/key from secrets/certs/app-cloud.
 		// Outbound clients trust the dev CA via SSL_CERT_FILE, not this config.
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}

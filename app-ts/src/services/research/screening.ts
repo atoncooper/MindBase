@@ -1,5 +1,5 @@
 /**
- * Systematic-review screening (research P1 item 10): inclusion/exclusion
+ * Systematic-review screening: inclusion/exclusion
  * criteria, dual-reviewer decisions, exclusion reasons, quality appraisal and
  * PRISMA flow counts.
  *

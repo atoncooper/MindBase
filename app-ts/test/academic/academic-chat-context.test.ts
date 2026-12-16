@@ -16,7 +16,7 @@ import type { ChatService as ChatServiceType } from "../../src/services/chat.js"
 import type { SseFrame } from "../../src/transport/sse.js";
 
 /**
- * Academic-project chat context (P0): /research sends academic_project_id with
+ * Academic-project chat context: /research sends academic_project_id with
  * the turn → route parses it → ChatService resolves the project through a
  * controlled section → extraSystem reaches the agent. Unknown projects degrade
  * to "no context" instead of failing the turn.

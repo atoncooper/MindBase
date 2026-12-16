@@ -84,7 +84,7 @@ import {
 } from "./research-ui";
 import { GoogleResearchTheme } from "./google-theme";
 
-// P1/P2 新 Tab 按需加载：减小科研工作台首屏 bundle，未点开不拉取综述/协作代码。
+// 新 Tab 按需加载：减小科研工作台首屏 bundle，未点开不拉取综述/协作代码。
 const NarrativeReviewTab = dynamic(
     () => import("./narrative-review-tab").then((mod) => mod.NarrativeReviewTab),
     {

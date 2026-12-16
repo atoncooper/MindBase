@@ -45,10 +45,10 @@ import static com.mindbase.pay.dto.PayDtos.ProductView;
 
 /**
  * Local test entry points (/test/pay/*): the entry point for exercising the full payment flow
- * locally before the M3 frontend is ready, including the browser console
+ * locally before the frontend is ready, including the browser console
  * /test/pay/console.html (static page).
  *
- * Triple isolation (all three are required, see plan/1.0.7-Pay appendix B):
+ * Triple isolation (all three are required):
  * (1) pay.test.enabled defaults to false (all endpoints 404/stealth when off); (2) the token must match;
  * (3) structural: APISIX does not route /test/*, and the app-pay port binds only to 127.0.0.1, so it is
  * unreachable from the public internet. Production/external environments must keep enabled=false.
@@ -83,7 +83,7 @@ public class PayTestController {
         return orderService.createOrder(req.uid(), req.skuCode(), req.channel(), null);
     }
 
-    /** Simulate a successful payment (equivalent to the M1 mock channel; used to complete the loop quickly without scanning the sandbox QR code). */
+    /** Simulate a successful payment (equivalent to the mock channel; used to complete the loop quickly without scanning the sandbox QR code). */
     @PostMapping("/mock-pay")
     public OrderView mockPay(@Valid @RequestBody PayDtos.TestMockPayRequest req,
                              @RequestHeader(value = "X-Test-Token", required = false) String headerToken,

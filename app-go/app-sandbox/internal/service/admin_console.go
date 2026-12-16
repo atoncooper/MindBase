@@ -20,7 +20,7 @@ import (
 // shell command at a time inside its runtime sandbox. There is no PTY — the
 // browser sends one command per request and renders the captured output.
 //
-// Contract (docs/smart-sandbox.md §4):
+// Contract (app-go/app-sandbox/README.md):
 //   - only active leases with a persisted runtime sandbox id are connectable;
 //   - command is trimmed to 1..8192 bytes, timeout defaults to 15s (1..30s);
 //   - stdout/stderr are capped at 64 KiB each (Truncated reports a cut);

@@ -55,13 +55,13 @@ func TestSchemaDDLHasNoMutatingStatements(t *testing.T) {
 	}
 }
 
-// Guard (plan/1.0.16 §3.1, Lead-approved): the ONLY mutating DDL app-cloud may
+// Guard: the ONLY mutating DDL app-cloud may
 // ever issue is this exact pinned ALTER whitelist — share contract/disclosure
 // columns + one index
 // on app-cloud's own cloud_shares table, each applied idempotently via
 // ensureShareColumns (probe information_schema, add only when missing).
 // Adding/removing one entry here is a contract event: update this literal, the
-// mirrored CREATE-TABLE DDL in db.go, and the plan in lockstep. NOTHING ELSE
+// mirrored CREATE-TABLE DDL in db.go in lockstep. NOTHING ELSE
 // may ever ALTER a shared table — not for other tables, not for other columns.
 var pinnedShareAlterWhitelist = []string{
 	"alter table cloud_shares add column target_type varchar(10) not null default 'file'",

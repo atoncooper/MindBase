@@ -4,7 +4,7 @@
  * The editor components are ported from mind-base-desktop with minimal
  * changes; these stand-ins keep their imports compiling with web semantics:
  *   - navigate: external links open a new tab; internal hashes are no-ops.
- *   - confirm: window.confirm (styling parity is a P3 nicety, not a blocker).
+ *   - confirm: window.confirm (styling parity is a minor nicety, not a blocker).
  */
 
 /** Desktop hash constants — kept for import compatibility. */

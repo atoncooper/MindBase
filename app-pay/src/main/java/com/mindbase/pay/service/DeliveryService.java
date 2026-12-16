@@ -22,7 +22,7 @@ import lombok.extern.slf4j.Slf4j;
  * Kept as a separate bean rather than a method inside PaymentService so the transaction proxy stays effective
  * (self-invocation would bypass @Transactional).
  *
- * <p><b>第二道墙的唯一入口（P1 修复）</b>：重复购买/降档拦截此前只写在
+ * <p><b>第二道墙的唯一入口</b>：重复购买/降档拦截此前只写在
  * PaymentService.handleChannelPaid 的首次接受路径，重复回调自愈、DeliveryRetryJob 补偿等
  * “已 PAID”路径可以绕过它，导致重复订单既被退款又保留会员。现在档位判定下沉到本方法：
  * 所有交付（回调、自愈、补偿、重试）都必须先通过这里，违规订单直接冻结为 REFUND_HOLD 并返回

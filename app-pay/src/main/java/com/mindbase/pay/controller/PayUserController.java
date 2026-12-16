@@ -181,7 +181,7 @@ public class PayUserController {
         return OrderView.from(order);
     }
 
-    /** The M1 channel is mock; from M2 the channel returns a WeChat codeUrl / Alipay redirect string. */
+    /** The mock channel returns a confirm endpoint; real channels return a WeChat codeUrl / Alipay redirect string. */
     private long resolveUid(String xUid) {
         if (xUid == null || xUid.isBlank()) {
             throw ApiException.unauthorized("UNAUTHORIZED", "Missing X-Uid header (must be accessed via gateway auth)");

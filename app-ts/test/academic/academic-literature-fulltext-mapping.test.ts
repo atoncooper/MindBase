@@ -7,7 +7,7 @@ import {
 import { MemoryAcademicStore } from "../../src/repository/memory/academic.js";
 
 /**
- * Plan/1.0.29 data layer: the fullText body is persisted (clamped at 200k), and
+ * Data layer: the fullText body is persisted (clamped at 200k), and
  * list rows are the lightweight projection (no body, hasFullText/fullTextChars).
  */
 

@@ -4,7 +4,7 @@
 #   kubectl -n mind-base delete job sandbox-smoke --ignore-not-found
 #   kubectl apply -f deploy/k8s/40-sandbox/manifests/smoke-test-job.yaml
 #   kubectl -n mind-base logs job/sandbox-smoke
-# Requires: mindbase-env Secret with APISIX_CONSUMER_KEY.
+# Requires: mindbase-env Secret with APISIX_SANDBOX_KEY (matches app-sandbox SANDBOX__AUTH__API_KEY).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -29,7 +29,7 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: mindbase-env
-                  key: APISIX_CONSUMER_KEY
+                  key: APISIX_SANDBOX_KEY
             - name: BASE_URL
               value: http://app-sandbox:8017
           command: ["python", "-c"]

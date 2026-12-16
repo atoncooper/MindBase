@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// RefService — "save to my drive" references (plan/1.0.16 §4-refs). A ref is
+// RefService — "save to my drive" references. A ref is
 // a ledger row pointing at the ORIGINAL file: it never copies the MinIO
 // object and never counts toward quota. Reads re-validate the source chain
 // (ref alive → source file alive → source share not revoked / not banned /

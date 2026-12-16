@@ -26,7 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Missed-payment compensation (M2 main path): callbacks may be lost due to network issues/restarts, and local deployments
+ * Missed-payment compensation: callbacks may be lost due to network issues/restarts, and local deployments
  * often have no public callback address, so CREATED orders still within the payment window (past the 60s order buffer)
  * are periodically polled against the channel.
  * Found paid -> goes through the unified handleChannelPaid entry point (idempotent, including late payment after closing);

@@ -5,7 +5,7 @@ import {
 } from "../../src/clients/literature-client.js";
 
 /**
- * DOI → abstract enrichment (plan/1.0.28): Crossref → OpenAlex → Europe PMC →
+ * DOI → abstract enrichment: Crossref → OpenAlex → Europe PMC →
  * Semantic Scholar, with JATS/HTML cleaning, per-source failure isolation and a
  * null answer when every source misses. Fully offline: the transport is stubbed
  * and every upstream failure is simulated with a non-2xx / thrown fetch.

@@ -41,7 +41,7 @@ export interface PlanRunRecord {
   endedAt?: number;
 }
 
-/** Default page size for listByUid (docs/research-ui-api.md §6). */
+/** Default page size for listByUid (app-ts/README.md). */
 export const PLAN_RUN_LIST_DEFAULT_LIMIT = 20;
 /** Upper bound for a single listByUid page (out-of-range values are clamped). */
 export const PLAN_RUN_LIST_MAX_LIMIT = 100;

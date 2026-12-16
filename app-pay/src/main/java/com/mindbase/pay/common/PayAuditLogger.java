@@ -44,7 +44,7 @@ public class PayAuditLogger {
     /**
      * 链头旁路文件：每次写审计后原子落当前 hash。logback 按大小/日期转动会把
      * pay-audit.jsonl 改名成 .gz，重启时若只看基文件会从 GENESIS 重开导致“断链”；
-     * 旁路文件让跨转动/重启的续链仍然成立（P2）。
+     * 旁路文件让跨转动/重启的续链仍然成立。
      */
     private static final String AUDIT_HEAD_FILE = "logs/pay-audit.head";
     private static final String GENESIS = "GENESIS";

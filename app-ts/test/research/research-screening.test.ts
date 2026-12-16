@@ -14,7 +14,7 @@ import {
 import type { ScreeningDecision } from "../../src/repository/research-screening.js";
 
 /**
- * Systematic-review screening (research P1 item 10): criteria, reviewer
+ * Systematic-review screening: criteria, reviewer
  * authorization, exclusion reasons, quality appraisal and PRISMA counting.
  * Offline: memory academic store + memory screening store as repository doubles.
  */

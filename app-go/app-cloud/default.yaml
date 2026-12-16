@@ -24,7 +24,7 @@ server:
   host: 0.0.0.0
   port: 8007
   tls:
-    # HTTPS listener (phase 2). Disabled keeps plain HTTP for local runs.
+    # HTTPS listener. Disabled keeps plain HTTP for local runs.
     # serve with http.Server.TLSConfig + ListenAndServeTLS (TLS 1.2+).
     # cert/key are PEM paths mounted read-only from secrets/certs/app-cloud
     # (compose mounts /app/certs:ro); outbound trust comes from SSL_CERT_FILE
@@ -51,10 +51,10 @@ mongo:
 
 minio:
   enabled: true
-  endpoint: https://minio:9000
+  endpoint: https://minio:9000  # env: MINIO__ENDPOINT / APPCLOUD__MINIO__ENDPOINT
   region: us-east-1
   bucket: drive-videos       # same bucket as the Python backend — zero data migration
-  secure: true
+  secure: true               # env: MINIO__SECURE / APPCLOUD__MINIO__SECURE
   presign_expire: 3600       # seconds; upload/preview presigned URL lifetime
   access_key: ""             # inject via MINIO__ACCESS_KEY (.env)
   secret_key: ""             # inject via MINIO__SECRET_KEY (.env)
@@ -162,7 +162,7 @@ quota:
   promax: 2199023255552      # 2 TiB
   # HTTPS: APISIX service-to-service TLS listener (9443); the leaf SAN covers
   # the apisix alias and SSL_CERT_FILE trusts the dev CA.
-  membership_base_url: https://apisix:9443/internal/pay  # key-auth protected
+  membership_base_url: https://apisix:9443/internal/pay  # env: APPCLOUD__QUOTA__MEMBERSHIP_BASE_URL
   membership_api_key: ""     # inject via APISIX_CONSUMER_KEY (.env)
   membership_cache_ttl: 60   # seconds
 
@@ -221,7 +221,7 @@ pipeline:
     # Shared outbound AI gateway connection (Higress, OpenAI-compatible HTTPS;
     # trusted via SSL_CERT_FILE). Only the L1 summary stage and vision OCR
     # call it now — chunking/embedding/vectors belong to app-ts, see app_ts.*.
-    base_url: https://higress:8443/v1  # override via AI_GATEWAY__BASE_URL
+    base_url: http://higress:8080/v1   # override via AI_GATEWAY__BASE_URL
     api_key: ""              # inject via AI_GATEWAY__API_KEY (.env)
   summary:
     # L1 routing payload: a small-model structured summary

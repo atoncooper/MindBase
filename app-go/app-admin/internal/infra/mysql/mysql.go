@@ -7,7 +7,7 @@
 //     pay_rdbms.url is unset or unreachable, main() leaves PayDB nil and every
 //     /api/pay/** route answers 503 while the rest of the console keeps working.
 //
-// Infra layout (docs/app-admin.md): middleware clients live under
+// Infra layout (app-go/app-admin/README.md): middleware clients live under
 // internal/infra/<middleware> — mysql today; a future redis / rabbitmq client
 // would join this directory as internal/infra/redis / internal/infra/rabbitmq.
 // Infra depends only on leaf packages (model / logger) and must NEVER import

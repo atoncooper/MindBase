@@ -1,11 +1,11 @@
 "use client";
 
 /**
- * simple-mind-map 的只读 React 封装（P1：仅渲染 + 缩放/平移）。
+ * simple-mind-map 的只读 React 封装（仅渲染 + 缩放/平移）。
  *
  * 库是命令式的：构造即渲染、自持 SVG 画布。StrictMode 双挂载下 init/destroy
  * 必须严格成对（destroy + 清空容器），否则画布会叠两层（对齐桌面端实现）。
- * 只读模式不注册任何插件（拖拽/富文本等编辑插件留待 P2 编辑器移植）。
+ * 只读模式不注册任何插件（拖拽/富文本等编辑插件留待后续移植）。
  *
  * 本组件直接操作 DOM，必须经 next/dynamic({ ssr: false }) 加载。
  */

@@ -1,13 +1,13 @@
 /**
- * Research Copilot (plan/1.0.27): read-only AI assistance for the research
+ * Research Copilot: read-only AI assistance for the research
  * workbench.
  *
  * Five structured-output operations share one safety contract:
  * - ADVISORY: suggestions are never applied automatically — no draft is written,
  *   no screening decision is recorded, no project/manuscript state changes. The
  *   workbench applies an accepted suggestion through the existing,
- *   explicitly-confirmed endpoints. The opt-in writes are plan/1.0.28
- *   literature-summary bookkeeping (single endpoint persists only when
+ *   explicitly-confirmed endpoints. The opt-in writes are literature-summary
+ *   bookkeeping (single endpoint persists only when
  *   body.persist=true; the batch endpoint stores every generated card on its
  *   entry as aiSummary/aiSummaryAt) and the abstract auto-complete performed
  *   before summarizing (a blank entry.abstract with a DOI is filled from an
@@ -60,7 +60,7 @@ const log = createLogger("COPILOT");
 // Result contracts (the UI types mirror these shapes)
 // ---------------------------------------------------------------------------
 
-/** One executable literature query (plan 1.0.27 item 1). */
+/** One executable literature query. */
 export interface CopilotSearchQuery {
   /** short purpose label shown in the UI (e.g. "核心概念组合") */
   label: string;
@@ -81,7 +81,7 @@ export interface SearchStrategyResult {
 }
 
 /**
- * How much source text the summary card was actually based on (plan/1.0.28):
+ * How much source text the summary card was actually based on:
  * "abstract" = the entry had (or just auto-completed) an abstract, "metadata" =
  * title/venue/notes only. The UI must flag the latter as less reliable.
  */
@@ -109,7 +109,7 @@ export interface LiteratureSummaryResult {
    */
   abstractSource?: LiteratureAbstractSource;
   /**
-   * Open-access source of the full text this card was based on (plan/1.0.29);
+   * Open-access source of the full text this card was based on;
    * present only with informationLevel="full_text".
    */
   fullTextSource?: string;
@@ -119,7 +119,7 @@ export interface LiteratureSummaryResult {
 }
 
 /**
- * One row of the batch summary (plan/1.0.28): the single-paper result plus
+ * One row of the batch summary: the single-paper result plus
  * `cached`, which is true when the entry already carried a persisted aiSummary
  * and was returned without an LLM call (force=true always regenerates).
  */
@@ -149,7 +149,7 @@ export interface LiteratureBatchSummaryResult {
 
 /**
  * POST /academic/projects/:projectId/literature/:ref/enrich result
- * (plan/1.0.28, no LLM): the entry after a best-effort abstract completion.
+ * (no LLM): the entry after a best-effort abstract completion.
  *
  * - enriched=true: an external source answered and the abstract was written
  *   back to the library (abstract/source present);
@@ -174,7 +174,7 @@ export interface LiteratureAbstractEnrichResult {
 
 /**
  * POST /academic/projects/:projectId/literature/:ref/fulltext result
- * (plan/1.0.29, no LLM): the entry after a best-effort open-access full-text
+ * (no LLM): the entry after a best-effort open-access full-text
  * fetch.
  *
  * - enriched=true: an OA source answered and the text was written back to the
@@ -432,8 +432,8 @@ export interface ResearchCopilotDeps {
   /** optional read-only screening criteria (criteria are read, never written) */
   screening?: Pick<ScreeningRepository, "getCriteria">;
   /**
-   * Literature network client used for open-access full-text fetch (plan/1.0.29)
-   * and abstract auto-completion (plan/1.0.28). Optional so summary-only test
+   * Literature network client used for open-access full-text fetch and abstract
+   * auto-completion. Optional so summary-only test
    * doubles stay valid; without it the summary path degrades to the stored
    * abstract, then metadata (no lookup, no write).
    */
@@ -460,9 +460,9 @@ const MAX_STRATEGY_LITERATURE = 30;
 const MAX_CITATION_LITERATURE = 40;
 /** Default (and max) literature entries scored in one screening batch. */
 export const MAX_SCREENING_ITEMS = 20;
-/** Maximum literature entries summarized in one batch request (plan/1.0.28). */
+/** Maximum literature entries summarized in one batch request. */
 export const MAX_LITERATURE_SUMMARY_ITEMS = 10;
-/** Batch size assumed when the caller omits limit (plan/1.0.28: 5, range 1-10). */
+/** Batch size assumed when the caller omits limit (5, range 1-10). */
 export const DEFAULT_LITERATURE_SUMMARY_LIMIT = 5;
 /** Persisted aiSummary length cap (product rule: <= 8000 chars). */
 export const MAX_PERSISTED_SUMMARY_CHARS = 8000;
@@ -472,7 +472,7 @@ const MAX_REVIEW_TOTAL_CHARS = 24000;
 /** Abstract budget inside prompts (chars). */
 const ABSTRACT_STRATEGY_CHARS = 200;
 const ABSTRACT_SUMMARY_CHARS = 2000;
-/** Full-text budget inside the summary prompt (plan/1.0.29: max 40000 chars). */
+/** Full-text budget inside the summary prompt (max 40000 chars). */
 const FULL_TEXT_SUMMARY_CHARS = 40_000;
 const ABSTRACT_SCREENING_CHARS = 700;
 const ABSTRACT_CITATION_CHARS = 300;
@@ -658,9 +658,9 @@ export function buildSearchStrategyPrompt(
 
 /**
  * Builds the single-paper structured summary prompt. Stored open-access full text
- * takes priority (plan/1.0.29): it is clipped to FULL_TEXT_SUMMARY_CHARS and the
+ * takes priority: it is clipped to FULL_TEXT_SUMMARY_CHARS and the
  * task explicitly asks for a full-text-grounded card; otherwise the prompt keeps
- * the plan/1.0.28 abstract/metadata shape.
+ * the abstract/metadata shape.
  */
 export function buildLiteratureSummaryPrompt(
   project: AcademicProject,
@@ -926,7 +926,7 @@ export function normalizeCitationSuggestionsOutput(
 }
 
 // ---------------------------------------------------------------------------
-// Persisted literature summary text (entry.aiSummary, plan/1.0.28)
+// Persisted literature summary text (entry.aiSummary)
 // ---------------------------------------------------------------------------
 
 /** One structured summary field of the persisted card. */
@@ -1037,8 +1037,8 @@ function hasAbstractText(entry: Pick<AcademicLiteratureEntry, "abstract">): bool
 }
 
 /**
- * True when a stored entry (fullText body) or a list row (hasFullText flag, plan
- * 1.0.29 list projection omits the body) carries an open-access full text.
+ * True when a stored entry (fullText body) or a list row (hasFullText flag; the
+ * list projection omits the body) carries an open-access full text.
  */
 function hasFullText(entry: { fullText?: string; hasFullText?: boolean }): boolean {
   if (typeof entry.fullText === "string" && entry.fullText.trim() !== "") return true;
@@ -1125,7 +1125,7 @@ interface PreparedLiteratureEntry {
  * project/literature/document ports. Every method loads stored data first
  * (404), then checks the LLM availability (503), then validates the request
  * semantics (400), then calls the model (502 on failure/empty output). The only
- * writes are the opt-in literature-summary persistence (plan/1.0.28).
+ * writes are the opt-in literature-summary persistence.
  */
 export class ResearchCopilotService {
   constructor(private readonly deps: ResearchCopilotDeps) {}
@@ -1165,7 +1165,7 @@ export class ResearchCopilotService {
    * Options.persist defaults to false, keeping the original read-only behaviour:
    * with persist=true the card is written back as entry.aiSummary/aiSummaryAt.
    * Before generating, an entry with no abstract but with a DOI gets one
-   * best-effort abstract lookup (plan/1.0.28) — a successful hit is written to
+   * best-effort abstract lookup — a successful hit is written to
    * the library and the result reports abstractSource/informationLevel.
    */
   async literatureSummary(
@@ -1187,7 +1187,7 @@ export class ResearchCopilotService {
   }
 
   /**
-   * POST /academic/projects/:projectId/literature/:ref/enrich (plan/1.0.28)
+   * POST /academic/projects/:projectId/literature/:ref/enrich
    *
    * Non-LLM abstract completion. Only an entry with a blank abstract AND a DOI
    * is looked up; a hit is written back to the library (entry.abstract) and
@@ -1232,7 +1232,7 @@ export class ResearchCopilotService {
   }
 
   /**
-   * POST /academic/projects/:projectId/literature/:ref/fulltext (plan/1.0.29)
+   * POST /academic/projects/:projectId/literature/:ref/fulltext
    *
    * Non-LLM open-access full-text fetch. An entry that already carries full text
    * answers enriched=false ("该文献已有全文") with its chars/source; otherwise a
@@ -1288,7 +1288,7 @@ export class ResearchCopilotService {
   }
 
   /**
-   * POST /academic/projects/:projectId/ai/literature-summaries (plan/1.0.28)
+   * POST /academic/projects/:projectId/ai/literature-summaries
    *
    * Batch over the project library. Selection:
    * - explicit literatureIds (max 10, unknown -> 404) keep their order; entries
@@ -1502,11 +1502,11 @@ export class ResearchCopilotService {
   /**
    * Best-effort source-material preparation for one library entry.
    *
-   * Layering (plan/1.0.29 + 1.0.28):
+   * Layering:
    * - stored open-access full text wins (informationLevel="full_text");
    * - otherwise a DOI triggers an OA full-text fetch; a hit is written back to the
    *   library so later summaries/batches reuse it;
-   * - otherwise an abstract is auto-completed (plan/1.0.28) and written back;
+   * - otherwise an abstract is auto-completed and written back;
    * - otherwise the entry is summarized at informationLevel="metadata".
    *
    * Failures (network, write, no source) NEVER abort the summary: the next layer
@@ -1521,7 +1521,7 @@ export class ResearchCopilotService {
     entry: AcademicLiteratureEntry,
   ): Promise<PreparedLiteratureEntry> {
     let current = entry;
-    // List rows omit the fullText body (plan/1.0.29 projection) and only carry
+    // List rows omit the fullText body (list projection) and only carry
     // hasFullText/fullTextChars; load the single entry when the prompt needs the
     // actual text. A failed load falls through to the DOI/abstract layers.
     if (hasFullText(entry) && fullTextBodyOf(entry) === "") {
@@ -1578,7 +1578,7 @@ export class ResearchCopilotService {
   }
 
   /**
-   * Persists a fetched open-access full text on the entry (plan/1.0.29) and
+   * Persists a fetched open-access full text on the entry and
    * returns the prepared entry. A failed write still uses the fetched text for
    * this summary (the next call retries the write) — same rule as abstracts.
    */
@@ -1775,7 +1775,7 @@ export class ResearchCopilotService {
     const entries = await this.deps.literature.list(uid, projectId);
     const entry = findEntryIn(entries, reference);
     if (!entry) throw new AcademicError(404, "文献不存在或无权访问");
-    // List rows omit the fullText body (plan/1.0.29 projection); the single-entry
+    // List rows omit the fullText body (list projection); the single-entry
     // path needs it for "already has full text" checks and the summary prompt.
     const full = await this.deps.literature.get(uid, projectId, entry.id);
     return full ?? entry;

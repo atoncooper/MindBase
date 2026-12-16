@@ -1,4 +1,4 @@
-// 沙箱「依赖管理」Tab（smart sandbox，docs/smart-sandbox.md §4/§5）。
+// 沙箱「依赖管理」Tab（smart sandbox，app-go/app-sandbox/README.md
 //
 // 页面只消费 app-admin 代理的 /api/sandbox/packages*：active 包层、已安装包、
 // 缺失依赖榜单、解析预览（依赖树/冲突/体积）、一键安装（进度轮询 + 构建日志）、
@@ -7,7 +7,7 @@
 // 日志统一用 PackageLogView（ANSI 清洗 / 自动滚动 / 复制 / .log 下载）。
 //
 // viewer 只读：解析/安装/回滚/加入安装都包在 AdminGate 内禁用（后端 403 兜底）。
-// app-sandbox 尚未实现 /packages 路由时（本仓库首次落地阶段的真实状态），代理
+// app-sandbox 尚未实现 /packages 路由时，代理
 // 返回 404/502/503，页面降级为「功能未启用」空态而不是报错白屏。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";

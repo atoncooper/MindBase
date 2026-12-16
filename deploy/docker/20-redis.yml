@@ -14,13 +14,16 @@ services:
     cpus: 1.0
     environment:
       - REDIS_CONF=/usr/local/etc/redis/redis.conf
+      # entrypoint 强制要求口令；不接受 mind-base 等弱默认值。
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?set_REDIS_PASSWORD_in_.env}
     volumes:
       - redis_data:/data
       - ../../deploy/config/redis/redis.plain.conf:/usr/local/etc/redis/redis.conf:ro
       - ../../deploy/config/redis/entrypoint-autosize.sh:/opt/mindbase/entrypoint-autosize.sh:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-mind-base}", "ping"]
+      # 使用容器内环境变量，避免将宿主 .env 中的密码渲染进 compose 配置或进程参数。
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -34,4 +37,3 @@ networks:
   mind-base-overlay:
     external: true
     name: mind-base-overlay
-

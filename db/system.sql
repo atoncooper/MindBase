@@ -432,8 +432,6 @@ create table cloud_upload_sessions
 create index ix_cloud_upload_sessions_uid
     on cloud_upload_sessions (uid);
 
--- Plan 0023: Workspaces
-
 create table workspaces
 (
     id          int auto_increment primary key,
@@ -454,8 +452,6 @@ create index ix_workspaces_uid
     on workspaces (uid);
 create index ix_workspaces_active
     on workspaces (uid, deleted_at);
-
--- Plan 0023: Workspace bindings
 
 create table workspace_bindings
 (

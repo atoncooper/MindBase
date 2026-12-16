@@ -2,7 +2,7 @@ import JSZip from "jszip";
 
 /**
  * Word (.docx) package authoring + the document theme system used by
- * office_export (contract: docs/office-export.md) and the manuscript exporter.
+ * office_export (contract: app-ts/src/services/office/) and the manuscript exporter.
  *
  * Layer: service-domain pure module; no HTTP, no repositories, no cloud calls.
  * READ half (docx bytes -> text / layout / blocks) lives in src/doc-parser/docx*.ts.

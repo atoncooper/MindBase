@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 保存检索式面板（plan/1.0.25 P1）：每项目可保存 query + sources，
+ * 保存检索式面板：每项目可保存 query + sources，
  * 支持列表 / 重跑（写回 resultCount+lastRunAt）/ 删除。
  *
  * 后端：GET/POST /academic/projects/:id/saved-searches、

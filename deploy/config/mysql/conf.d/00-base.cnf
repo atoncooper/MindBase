@@ -12,7 +12,7 @@ bind-address                     = 0.0.0.0
 skip-name-resolve                = ON
 # 8.4 默认已启用 mysqlx，业务不用，关闭以少开一个端口与线程。
 mysqlx                           = OFF
-# 连接层防打满：单连接错误超过阈值直接拒绝，避免半开连接耗尽内存。
+# 连接层保护：单连接错误超过阈值即拒绝，避免半开连接耗尽内存。
 max-connect-errors               = 100000
 connect-timeout                  = 10
 wait-timeout                     = 600
@@ -31,7 +31,7 @@ default-time-zone                = '+00:00'
 sql_mode = ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
 
 # --- 包体 / 临时表 / 连接级 buffer -------------------------------------------
-# 业务最大报文：笔记 256KB、board 8MB、JSON API <1MB；64MB 留足余量且防滥用。
+# 业务最大报文：笔记 256KB、board 8MB、JSON API <1MB；设置为 64MB 以预留余量并限制滥用。
 max-allowed-packet               = 64M
 tmp-table-size                   = 32M
 max-heap-table-size              = 32M
@@ -70,5 +70,5 @@ log-queries-not-using-indexes    = OFF
 log-error-verbosity              = 2
 # 性能指标：生产开启；dev/低配 profile（90 号）会关闭 performance_schema。
 performance-schema               = ON
-# 容量类参数（buffer pool/redo/connections/IO/thread cache）不写死：
+# 容量类参数（buffer pool、redo、connections、IO、thread cache）不在本文件固定：
 # entrypoint-autosize.sh 按容器 cgroup 内存上限与 CPU 核数生成 99-auto-sizing.cnf。

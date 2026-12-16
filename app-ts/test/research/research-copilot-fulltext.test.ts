@@ -7,12 +7,12 @@ import {
 } from "../../src/services/research/research-copilot.js";
 
 /**
- * Full-text aware literature summaries (plan/1.0.29):
+ * Full-text aware literature summaries:
  * - stored full text is used directly (informationLevel="full_text",
  *   basedOnAbstracts=false, fullTextSource/fullTextChars);
  * - otherwise a DOI triggers an open-access fetch whose result is written back
  *   before the prompt is built;
- * - a fetch miss/failure falls back to the plan/1.0.28 abstract path, then metadata;
+ * - a fetch miss/failure falls back to the abstract path, then metadata;
  * - the prompt clips full text to 40000 chars and explicitly forbids fabrication;
  * - batch calls reuse the same layering and persist the card; cached rows derive
  *   full_text from the persisted entry flags even though list rows omit the body.
@@ -241,7 +241,7 @@ describe("literature summary full-text layering", () => {
   it("batch summaries load the full-text body from the list projection and persist the card", async () => {
     const { service, project, store, stored, abstractOnly } = await setup();
 
-    // Repository list rows are the lightweight projection (plan/1.0.29).
+    // Repository list rows are the lightweight projection.
     const rows = await store.list(UID, project.id);
     const storedRow = rows.find((row) => row.id === stored.id);
     expect(storedRow).toBeDefined();

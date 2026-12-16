@@ -41,39 +41,78 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
-            - name: SERVER__HOST
-              value: "0.0.0.0"
-            - name: APP_CLOUD_BASE_URL
-              value: "http://app-cloud:8007"
-            - name: APP_AUTH_BASE_URL
-              value: "http://app-user:8006"
-            # .env 覆盖 AI_GATEWAY__BASE_URL 需 patch 此处（显式 env 优先于 envFrom）
+            # Required secrets: explicit refs (no whole-Secret envFrom).
+            - name: POSTGRES__PASSWORD
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: POSTGRES__PASSWORD }
+            - name: MONGO__URI
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MONGO__URI }
+            - name: REDIS__URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: REDIS__URL }
+            - name: AI_GATEWAY__API_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: AI_GATEWAY__API_KEY, optional: true }
+            # 可选：与 app-cloud 共用同一 AI_GATEWAY__BASE_URL 覆盖；缺省走 mindbase-defaults。
             - name: AI_GATEWAY__BASE_URL
-              value: "http://higress:8080/v1"
-            - name: OCR__ENABLED
-              value: "true"
-            # GLM-5.3-flash vision-capable（qwen3-max 已被上游下线，勿改回）
-            - name: OCR__MODEL
-              value: "z-ai/glm-5.3-flash"
-            - name: APP_PAY_BASE_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: AI_GATEWAY__BASE_URL, optional: true }
+            - name: LANGSMITH_API_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: LANGSMITH_API_KEY, optional: true }
+            - name: SKILL_STORE_API_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: SKILL_STORE_API_KEY, optional: true }
+            # app-ts 配置加载器将 appCloud.baseUrl 映射为 APP_CLOUD__BASE_URL 等
+            # （双下划线为 YAML 嵌套分隔符；显式 env 优先于 envFrom）。
+            - name: APP_CLOUD__BASE_URL
+              value: "http://app-cloud:8007"
+            - name: APP_AUTH__BASE_URL
+              value: "http://app-user:8006"
+            - name: APP_USER_SETTINGS__BASE_URL
+              value: "http://app-user:8006"
+            - name: APP_PAY__BASE_URL
               value: "http://apisix:9080/internal/pay"
-            - name: APP_QUIZ_BASE_URL
+            - name: APP_QUIZ__BASE_URL
               value: "http://apisix:9080/internal/quiz"
-            # stdout-only：镜像 /app/logs 属主未修复前文件日志 EACCES 会崩进程
-            - name: LOG__FILEENABLED
+            # 代码执行沙箱：经 APISIX 内部 HTTP 路由转发至 app-sandbox:8017。
+            # SANDBOX__API_KEY 为 APISIX internal_sandbox consumer key，同时作为
+            # app-sandbox 的 SANDBOX__AUTH__API_KEY（X-API-Key），必须与 APISIX_SANDBOX_KEY
+            # 一致。未部署 app-sandbox/OpenSandbox 时，应将 SANDBOX__ENABLED 设为 false。
+            - name: SANDBOX__ENABLED
+              value: "true"
+            - name: SANDBOX__BASE_URL
+              value: "http://apisix:9080/internal/sandbox"
+            - name: SANDBOX__API_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: APISIX_SANDBOX_KEY }
+            # 仅输出至 stdout：app-ts 配置加载器将 log.fileEnabled 映射为 LOG__FILE_ENABLED
+            # （旧键名 LOG__FILEENABLED 拼写错误，已被静默忽略）。关闭文件日志：
+            # /app/logs 为 emptyDir，且未配置 Pod 级 fsGroup。
+            - name: LOG__FILE_ENABLED
               value: "false"
-            # MCP 桥（board/note/quiz 三域已合并为 app-content-mcp 单服务，单端口 8019）：
-            # 凭证走服务模式 X-Api-Key（= APISIX_CONSUMER_KEY）
+            # 共享 M2M key 仍为必需项：app-ts 使用该 key 调用 APISIX /internal/pay
+            # （会员查询）、/internal/quiz 及 app-user 内部路由。
             - name: APISIX_CONSUMER_KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: APISIX_CONSUMER_KEY }
+            # MCP 桥（board/note/quiz 三域已合并为 app-content-mcp 单服务，单端口 8019）：
+            # 凭证使用服务模式 X-Api-Key，对应 internal_mcp consumer 的 APISIX_MCP_KEY，
+            # 与 app-content-mcp 的 CONTENTMCP__SERVER__SERVICE_API_KEY 保持一致。
             - name: CONTENT_MCP__URL
               value: "http://app-content-mcp:8019/mcp"
             - name: CONTENT_MCP__API_KEY
-              value: "$(APISIX_CONSUMER_KEY)"
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: APISIX_MCP_KEY }
+            # .env 使用 MINIO_ACCESS_KEY/MINIO_SECRET_KEY；服务读取 MINIO__* 变量。
+            - name: MINIO__ACCESS_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MINIO_ACCESS_KEY }
+            - name: MINIO__SECRET_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MINIO_SECRET_KEY }
           ports:
             - containerPort: 8000
           volumeMounts:
@@ -115,4 +154,3 @@ spec:
             items:
               - key: dev-ca.crt
                 path: dev-ca.crt
-

@@ -1,6 +1,6 @@
 // Package router wires the Gin engine and HTTP handlers for the unified admin
 // console: share moderation + payment operations + console
-// account management (docs/app-admin.md). No SSR pages:
+// account management (app-go/app-admin/README.md). No SSR pages:
 // JSON API only + /health, matches the frontend-admin SPA contract.
 //
 // File layout (one concern per file):

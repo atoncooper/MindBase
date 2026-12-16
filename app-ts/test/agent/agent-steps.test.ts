@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { maxStepsFor } from "../../src/agent/react.js";
 import { config } from "../../src/config/index.js";
 
-/** Per-agent ReAct budgets (P0): writing-heavy agents need more than the global Q&A budget. */
+/** Per-agent ReAct budgets: writing-heavy agents need more than the global Q&A budget. */
 describe("maxStepsFor", () => {
  it("uses per-agent overrides from config", () => {
     // academic 能力已并入 main agent（无 academic 子 agent），不再有专用步数预算。

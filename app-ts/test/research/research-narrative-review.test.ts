@@ -8,7 +8,7 @@ import {
 } from "../../src/services/research/narrative-review.js";
 
 /**
- * Narrative review generation (research P1 item 11): themed Markdown from the
+ * Narrative review generation: themed Markdown from the
  * project library with [@citeKey] citations, library-validated citations,
  * explicit "基于摘要" warnings and bounded length. LLM is a fake.
  */

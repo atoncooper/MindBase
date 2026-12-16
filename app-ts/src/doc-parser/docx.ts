@@ -7,7 +7,7 @@
  *    quiz-from-document). Uses mammoth's DEFAULT style map: the manuscript map
  *    below would retag Title-styled paragraphs and change this flat output.
  *  - `parseDocxSections` → title + sections for the academic manuscript model
- *    (contract: docs/manuscript-docx.md §2.1): a Title-styled paragraph is the
+ *    (contract: app-ts/src/services/research/manuscript-docx.ts): a Title-styled paragraph is the
  *    document title, h1/h2/h3 (and conservative Chinese/numbered plain-text
  *    headings) are section boundaries, everything else is section body.
  *

@@ -1,0 +1,59 @@
+# app-user（用户/认证/设置）部署
+
+> 清单：[`deploy/k8s/30-apps/app-user.yaml`](../../../deploy/k8s/30-apps/app-user.yaml)。实现：[app-go/app-user/README.md](../../../app-go/app-user/README.md)。
+
+## 1. 作用与依赖
+
+用户域服务：认证/注册/登录/会话、APISIX forward-auth 校验、用户偏好/头像/MCP/API Key 设置与 Coding Plan。单进程**单监听 8006**：auth 与 settings 两组路由在同一端口按路径分发（没有独立的设置端口）。依赖主 MySQL、Redis（会话/token/限流）、MinIO（仅 app-cloud 代管头像）、app-cloud（头像/默认目录）、app-pay（会员档位校验）。
+
+## 2. 清单与资源
+
+- Service `app-user`：ClusterIP，仅 8006（auth/forward-auth + settings 路由）；Deployment `app-user`：1 副本；镜像 `atoncooper/mind-base-app-user:latest`（`Always`）。
+- initContainer `wait-deps`（busybox）：等 `mysql:3306`、`redis:6379`、`minio:9000`。
+- envFrom 仅 `mindbase-defaults`；Secret 键均显式 `secretKeyRef`：
+- 显式 env：
+  - `MYSQL_PASSWORD`（secretKeyRef）→ 派生 `APPAUTH__RDBMS__URL`/`APPSETTINGS__RDBMS__URL`（`mind_base`）；
+  - `APPAUTH__APP_PAY__BASE_URL=http://apisix:9080`、`APPSETTINGS__APP_CLOUD__BASE_URL=http://app-cloud:8007`（K8s 内网 HTTP；覆盖镜像默认 HTTPS）；
+  - `SECURITY__API_KEY_ENCRYPTION_KEY_FILE=/run/secrets/api_key_encryption_key`；
+  - `APPAUTH__LOG__OUTPUT=both`、`APPSETTINGS__LOG__OUTPUT=both`；
+  - `APISIX_CONSUMER_KEY`（Secret）与 `APPAUTH__INTERNAL__API_KEY=$(APISIX_CONSUMER_KEY)`；
+  - Secret 显式映射：`REDIS__URL`、`MONGO__URI`、`EMAIL__API_KEY`、`EMAIL__FROM_EMAIL`、`EMAIL__FRONTEND_URL`、`GOOGLE__CLIENT_ID`/`GOOGLE__CLIENT_SECRET`/`GOOGLE__ENABLED`/`GOOGLE__REDIRECT_URI`、`AI_GATEWAY__API_KEY`（以上可选键均为 optional）。
+- 挂载：`logs` emptyDir→`/app/logs`；`enc-key`（Secret `api-key-encryption-key`）→`/run/secrets`（只读）。
+- 安全上下文：Pod 级 `runAsNonRoot: true`、`runAsUser/runAsGroup: 65532`、`fsGroup: 65532`、`fsGroupChangePolicy: OnRootMismatch`、`automountServiceAccountToken: false`；容器 `allowPrivilegeEscalation: false`、`capabilities.drop: ["ALL"]`（与 distroless nonroot 镜像一致）。
+- 日志：`/app/logs` 为 emptyDir，`APPAUTH__LOG__OUTPUT=both` 让单进程 logger 同时写 stdout 与文件（清单同时保留 `APPSETTINGS__LOG__OUTPUT=both` 以保持 env 兼容）；fsGroup 65532 让 kubelet 把 emptyDir 属组改为 65532 并补组写权限，避免非 root 写文件日志 EACCES。emptyDir 随 Pod 重建丢失，生产请接外部日志采集/持久化（见 [../04-operations.md](../04-operations.md) §7）。
+- 探针：startup/readiness/liveness `GET /health`（8006；5s×12 / 10s / 30s）；唯一监听口 8006 上 auth 与 settings 同进程提供。
+- 资源：requests 100m/192Mi，limits 1 CPU/1Gi。
+
+## 3. 部署步骤
+
+```bash
+# 前置：mindbase-env（含 MYSQL_PASSWORD/REDIS__URL/MONGO__URI/APISIX_CONSUMER_KEY，
+# 登录所需 EMAIL__API_KEY / GOOGLE__*）、api-key-encryption-key Secret
+kubectl apply -k deploy/k8s
+kubectl -n mind-base rollout status deploy/app-user --timeout=180s
+```
+
+## 4. 登录配置（邮箱 / Google）
+
+- **邮箱验证码/注册**：在 `mindbase-env` 配置 `EMAIL__API_KEY`（Resend）→ 重建 Secret 并重启 app-user。发件人/回调默认在 `app-go/app-user/default.yaml` 的 `auth.email.from_email`（默认 `onboarding@resend.dev` 仅测试）；生产需改该 YAML 并重建镜像，或在 `mindbase-env` 中显式添加 `EMAIL__FROM_EMAIL=<已验证域名>` 后重启（env 直接覆盖，K8s 可用 Secret 作为临时/部署覆盖）。**同时设置 `EMAIL__FRONTEND_URL=https://<域名>`**（清单已映射为 optional Secret 键），否则邮件里的验证/重置链接可能指向镜像默认 `http://localhost:3000`。
+- **Google OAuth**：在 `mindbase-env` 填 `GOOGLE__CLIENT_ID`、`GOOGLE__CLIENT_SECRET`；启用开关与回调地址：改 `app-go/app-user/default.yaml` 的 `auth.google.enabled: true` / `auth.google.redirect_uri: https://<域名>/oauth/google/callback` 并重建镜像；或不重建镜像，在 `mindbase-env` 中加 `GOOGLE__ENABLED=true`、`GOOGLE__REDIRECT_URI=https://<域名>/oauth/google/callback`（直接 env 覆盖）后重启。回调地址必须与 Google Console 配置完全一致。
+- **主密钥**：`api-key-encryption-key` 用于 API Key/敏感设置加密；与 app-cloud 共用。必须与 `SECURITY__API_KEY_ENCRYPTION_KEY_FILE` 指向的挂载一致；不要删除/随意轮换。
+
+## 5. 验证
+
+```bash
+kubectl -n mind-base get deploy,pod -l app=app-user -o wide
+kubectl -n mind-base logs deploy/app-user --tail=120
+kubectl -n mind-base port-forward svc/app-user 8006:8006 &
+curl -fsS http://127.0.0.1:8006/health
+# 通过入口：注册/登录（邮箱或 Google）；刷新后会话保持；设置页读取偏好
+```
+
+## 6. 运维与排障
+
+- **改配**：Secret 更新后重启 app-user；改镜像内 YAML 需重建镜像。`APPAUTH__APP_PAY__BASE_URL`/`APPSETTINGS__APP_CLOUD__BASE_URL` 不要删（否则回落到 HTTPS 默认值，在 K8s HTTP 拓扑下失败）。
+- **认证/会员校验失败**：检查 `APISIX_CONSUMER_KEY` 与 APISIX 一致、app-pay 可达；`APPAUTH__APP_PAY__KEY` 默认回落 `APISIX_CONSUMER_KEY`；看日志。
+- **头像/默认目录失败**：app-cloud 必须 Ready 且 `APPSETTINGS__APP_CLOUD__BASE_URL=http://app-cloud:8007`；`APPSETTINGS__APP_CLOUD__API_KEY` 回落 `APISIX_CONSUMER_KEY`。
+- **加密/设置读取失败**：检查 `api-key-encryption-key` Secret 挂载与 key 权限；主密钥更换需重加密，不能只换 Secret。
+- **扩缩容**：多副本时 `APPAUTH__WORKER_ID` 必须互异（默认 2；K8s 单副本可忽略；扩副本请为每个副本设置不同 worker id，避免 snowflake uid 冲突）；无状态认证/设置 API 可水平扩，注意 DB/Redis 连接。
+- **升级/回滚**：固定镜像 tag；先备份 MySQL；变更登录/主密钥相关配置前备份 Secret；回滚注意数据库 schema 兼容（app-user 启动迁移）。

@@ -128,7 +128,7 @@ export const EVENT_LABELS: Record<string, string> = {
     "manuscript.outline_updated": "调整章节结构",
 };
 
-/** 文献来源中文标签（含 P1 新增六源）。 */
+/** 文献来源中文标签（含新增六源）。 */
 export const LITERATURE_SOURCE_LABELS: Record<string, string> = {
     crossref: "Crossref",
     openalex: "OpenAlex",

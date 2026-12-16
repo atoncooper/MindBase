@@ -2,8 +2,8 @@
 # =============================================================================
 # MySQL 8.4 — container entrypoint: derive capacity from cgroup maxMem / CPU
 # =============================================================================
-# 生产标准：不写死 buffer pool/连接数，按容器内存上限与 CPU 核数推导，写
-# /etc/mysql/conf.d/99-auto-sizing.cnf（覆盖 base 的任何容量默认），再交给官方
+# 生产标准：不固定 buffer pool 与连接数，按容器内存上限和 CPU 核数推导，写入
+# /etc/mysql/conf.d/99-auto-sizing.cnf（覆盖 base 中的容量默认值），再交给官方
 # docker-entrypoint.sh（init、初始化 SQL、gosu 降权、exec mysqld）。
 #
 # 公式（专用 DB 容器；上限可被环境变量覆盖）：

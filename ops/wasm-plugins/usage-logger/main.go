@@ -1,4 +1,4 @@
-// usage-logger — Higress Wasm 插件（plan/1.0.11 M4 自研样板）
+// usage-logger — Higress Wasm 插件（自研样板）
 //
 // 职责：在 AI 路由上把请求归因元数据（x-uid / X-Request-Id / path / model）
 // 异步 POST 给主 app 的 /internal/ai-usage，落 ai_gateway_usage 表，

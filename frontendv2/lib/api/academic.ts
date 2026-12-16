@@ -1,5 +1,5 @@
 /**
- * 学术科研 API - 科研工作台（plan/1.0.17 Phase 2）.
+ * 学术科研 API - 科研工作台.
  *
  * 后端契约：app-ts src/transport/http/routes/academic.ts（经 APISIX → app-ts）。
  * 鉴权由网关注入 X-Uid，前端只带 session_token 的 Bearer 头；所有 JSON 均为
@@ -213,12 +213,12 @@ export interface AcademicLiteratureEntry {
     abstract?: string;
     tags?: string[];
     notes?: string;
-    /** AI 生成并持久化的总结文本（plan/1.0.28；缺省 = 尚未总结） */
+    /** AI 生成并持久化的总结文本（缺省 = 尚未总结） */
     aiSummary?: string;
     /** AI 总结的保存时间（毫秒）；存在即表示已持久化 */
     aiSummaryAt?: number;
     /**
-     * 开放获取全文正文（plan/1.0.29；最长约 200000 字符）。列表接口可能原样带回，
+     * 开放获取全文正文（最长约 200000 字符）。列表接口可能原样带回，
      * 仅供判断「是否已有全文」，UI 不得把整段全文渲染进行内/弹窗。
      */
     fullText?: string;
@@ -254,7 +254,7 @@ export interface AcademicLiteratureHit {
 
 export interface AcademicLiteraturePage {
     /**
-     * 列表行（plan/1.0.29 起为轻量投影）：不含 fullText 正文，仅带
+     * 列表行（轻量投影）：不含 fullText 正文，仅带
      * hasFullText / fullTextChars（以及 fullTextAt/fullTextSource 元数据）；
      * 「抓取全文」入口用 hasLiteratureFullText() 判断。
      */
@@ -524,7 +524,7 @@ export interface AcademicWorkspaceFilePage {
 }
 
 // ---------------------------------------------------------------------------
-// 项目文件聚合（project files，契约 docs/project-files.md §1）
+// 项目文件聚合（project files，契约 app-ts/src/services/research/manuscript-docx.ts
 // ---------------------------------------------------------------------------
 
 /** 文件来源：学术空间目录 / 写作文档原始上传稿 / 写作文档回存稿。 */
@@ -774,7 +774,7 @@ export interface AcademicNotification {
 }
 
 // ---------------------------------------------------------------------------
-// 科研 P1/P2 扩展（plan/1.0.25）：文献多源 / 系统综述 / 写作交付 / 协作 / LLM Autopilot
+// 科研扩展：文献多源 / 系统综述 / 写作交付 / 协作 / LLM Autopilot
 // ---------------------------------------------------------------------------
 
 /** 文献检索源（六源；后端部分源失败时可能只返回成功源）。 */
@@ -801,7 +801,7 @@ export interface AcademicSearchHit extends AcademicLiteratureHit {
     citationCount?: number;
 }
 
-/** OpenAlex 引用图（plan/1.0.25 文献 P1 item 8）：被引 / 参考文献 / 相关工作。 */
+/** OpenAlex 引用图：被引 / 参考文献 / 相关工作。 */
 export interface AcademicCitationGraph {
     /** 规范化 DOI（输入为 DOI 时） */
     doi?: string;
@@ -1164,7 +1164,7 @@ export interface AcademicLlmAutopilotAction {
     at?: number;
 }
 
-/** LLM Autopilot 设置（P2；与确定性 autopilot 并行，不自动提交实验/不自动 approved）。 */
+/** LLM Autopilot 设置（与确定性 autopilot 并行，不自动提交实验/不自动 approved）。 */
 export interface AcademicLlmAutopilotSetting {
     projectId?: string;
     /** LLM/网关是否可用（false 时 tick 会 skipped） */
@@ -1206,7 +1206,7 @@ export interface AcademicLlmAutopilotTickResult {
 }
 
 // ---------------------------------------------------------------------------
-// 收尾前端 S（plan/1.0.25 收尾）：公开分享快照 / 质量评价 / 全局文献库
+// 公开分享快照 / 质量评价 / 全局文献库
 // ---------------------------------------------------------------------------
 
 /** 公开只读分享快照里的项目信息（后端白名单字段，不含 uid/事件/计划）。 */
@@ -1319,7 +1319,7 @@ export interface AcademicGlobalLibraryImportResult {
 }
 
 // ---------------------------------------------------------------------------
-// AI 科研助手（plan/1.0.27 Research Copilot）
+// AI 科研助手（Research Copilot）
 //
 // AI 输出一律只读：检索式/总结/筛选建议/审阅/引用推荐都不会自动落库或改稿；
 // 涉及写操作必须由用户点击（筛选建议「采纳」复用原 screening 端点，引用推荐
@@ -1363,8 +1363,8 @@ export interface AcademicAiLiteratureSummary {
     /** true = 仅基于标题/摘要（未读取全文），UI 必须显式提示；full_text 时为 false */
     basedOnAbstracts: boolean;
     /**
-     * 信息充分度（plan/1.0.28 / 1.0.29；后端必返，旧后端缺省）：
-     * - full_text = 依据开放获取全文（plan/1.0.29）生成；
+     * 信息充分度（后端必返，旧后端缺省）：
+     * - full_text = 依据开放获取全文生成；
      * - abstract = 依据摘要（可能为本次自动补全）生成；
      * - metadata = 无摘要/全文，仅题录信息，结论可靠性较低，UI 必须提示并给补全入口。
      */
@@ -1375,7 +1375,7 @@ export interface AcademicAiLiteratureSummary {
      */
     abstractSource?: string;
     /**
-     * 本次生成时采用的全文来源（plan/1.0.29；informationLevel="full_text" 时出现，
+     * 本次生成时采用的全文来源（informationLevel="full_text" 时出现，
      * 小写 source id：unpaywall / openalex / semantic_scholar / europepmc / arxiv）。
      */
     fullTextSource?: string;
@@ -1416,7 +1416,7 @@ export interface AcademicAiLiteratureSummaryBatch {
 }
 
 /**
- * POST /academic/projects/:projectId/literature/:ref/enrich 的返回（plan/1.0.28）。
+ * POST /academic/projects/:projectId/literature/:ref/enrich 的返回。
  *
  * 三种 200 情况：补全成功（enriched=true + abstract/source）；文献已有摘要
  * （enriched=false + reason）；未找到摘要（enriched=false + reason，如缺 DOI /
@@ -1437,7 +1437,7 @@ export interface AcademicLiteratureEnrichResult {
 }
 
 /**
- * POST /academic/projects/:projectId/literature/:ref/fulltext 的返回（plan/1.0.29）。
+ * POST /academic/projects/:projectId/literature/:ref/fulltext 的返回。
  *
  * 三种 200 情况：抓取成功（enriched=true + source/url/chars，并已写回文献）；
  * 已有全文（enriched=false + reason + 可能带 source/chars）；未找到（enriched=false
@@ -1461,7 +1461,7 @@ export interface AcademicLiteratureFullTextResult {
 }
 
 /**
- * 文献是否已有可用的开放获取全文（plan/1.0.29）。
+ * 文献是否已有可用的开放获取全文。
  *
  * 列表接口返回轻量投影 hasFullText / fullTextChars，优先用这两个字段判断；
  * 单篇读取（verify/update 返回的 entry）或旧后端只带 fullText 正文时，才按
@@ -1561,7 +1561,7 @@ const JSON_HEADERS = { "Content-Type": "application/json" } as const;
 
 /**
  * 兼容后端两种列表返回形状：`{ key: T[] }` 或裸数组。
- * P1/P2 新端点早期实现可能直接返回数组；统一在此收敛，组件只处理数组。
+ * 新端点早期实现可能直接返回数组；统一在此收敛，组件只处理数组。
  */
 function unwrapList<T>(value: unknown, key: string): T[] {
     if (Array.isArray(value)) return value as T[];
@@ -1611,7 +1611,7 @@ function genericStatusMessage(message: string): boolean {
 /**
  * AI 助手不可用时返回给 UI 的提示；null = 普通业务错误，调用方展示 error.message。
  *
- * 后端契约（plan/1.0.27）：AI 网关未配置 → 503；项目/文档不存在 → 404（带业务
+ * 后端契约：AI 网关未配置 → 503；项目/文档不存在 → 404（带业务
  * detail）。因此 404 只有落到通用文案（路由不存在，即后端未部署）时才视为
  * 「AI 未启用」，带业务 detail 的 404 仍按真实错误展示，避免掩盖权限问题。
  */
@@ -1665,7 +1665,7 @@ function normalizeAiLiteratureSummary(
         relevance: typeof record.relevance === "string" ? record.relevance : "",
         basedOnAbstracts: Boolean(record.basedOnAbstracts ?? record.basedOnAbstract ?? false),
     };
-    // plan/1.0.28/1.0.29：信息充分度 + 摘要/全文来源（兼容 snake_case）。
+    // 信息充分度 + 摘要/全文来源（兼容 snake_case）。
     const level = record.informationLevel ?? record.information_level;
     if (level === "abstract" || level === "metadata" || level === "full_text") {
         result.informationLevel = level;
@@ -2023,7 +2023,7 @@ export const academicApi = {
         ),
 
     /**
-     * 单篇文献详情（plan/1.0.29）：GET /academic/projects/:projectId/literature/:ref。
+     * 单篇文献详情：GET /academic/projects/:projectId/literature/:ref。
      * 与列表的轻量投影不同，本条读到的是完整 entry（含 fullText 正文），供阅读弹窗
      * 只读展示；ref = literatureId / citeKey / DOI。项目/文献不存在 → 404。
      */
@@ -2362,7 +2362,7 @@ export const academicApi = {
         }),
 
     // ------------------------------------------------------------------
-    // 科研 P1/P2（plan/1.0.25）：文献多源 / 系统综述 / 写作交付 / 协作 / LLM Autopilot
+    // 科研扩展：文献多源 / 系统综述 / 写作交付 / 协作 / LLM Autopilot
     // ------------------------------------------------------------------
 
     // ---- 文献多源检索（六源合并去重；旧 GET searchLiterature 保留） ----
@@ -2671,7 +2671,7 @@ export const academicApi = {
     },
 
     /**
-     * 投稿合规检查（先 POST；若后端只提供 plan 里写的 GET，则 404/405 时自动回退 GET）。
+     * 投稿合规检查（先 POST；若后端只提供 GET，则 404/405 时自动回退 GET）。
      */
     checkCompliance: async (documentId: string): Promise<AcademicComplianceReport> => {
         let raw: Record<string, unknown>;
@@ -2832,7 +2832,7 @@ export const academicApi = {
             message: "导出文献库失败",
         }),
 
-    // ---- 全局文献库（plan/1.0.25 文献 P1 item 12：跨项目复用 / 导入导出） ----
+    // ---- 全局文献库（跨项目复用 / 导入导出） ----
     // 端点约定（后端未部署时 404/405，UI 用 isEndpointUnavailable 提示「未启用」）：
     //   GET  /academic/library?q=&projectId=&limit=&offset=
     //   GET  /academic/library/export?format=bibtex|ris|csl
@@ -3132,7 +3132,7 @@ export const academicApi = {
         return result;
     },
 
-    // ---- AI 科研助手（plan/1.0.27 Research Copilot；输出只读，写操作走原端点） ----
+    // ---- AI 科研助手（Research Copilot；输出只读，写操作走原端点） ----
     /**
      * 生成 3-5 条可执行检索式（依据项目研究问题/关键词/目标期刊）。
      * 只读建议：调用方把 query/sources 填入检索框，由用户点「检索」执行。
@@ -3162,7 +3162,7 @@ export const academicApi = {
     /**
      * 单篇文献 AI 总结（有全文时优先基于全文，否则标题/摘要/notes/标签；
      * basedOnAbstracts=true 时 UI 必须提示「基于摘要」）。默认只生成不落库；
-     * persist=true 时后端把总结写回文献的 aiSummary/aiSummaryAt（plan/1.0.28）。
+     * persist=true 时后端把总结写回文献的 aiSummary/aiSummaryAt。
      */
     summarizeLiterature: async (
         projectId: string,
@@ -3184,14 +3184,14 @@ export const academicApi = {
         const inner = unwrapItem<Record<string, unknown>>(raw, "summary");
         const result = normalizeAiLiteratureSummary(inner, reference);
         if (options.persist && result.persisted === undefined) {
-            // 后端未显式声明 persisted 时，HTTP 成功即视为已保存（plan 契约）。
+            // 后端未显式声明 persisted 时，HTTP 成功即视为已保存。
             result.persisted = true;
         }
         return result;
     },
 
     /**
-     * 批量生成并持久化文献总结（plan/1.0.28）。
+     * 批量生成并持久化文献总结。
      * - 默认选取项目内尚未总结的文献，最多 limit 篇（后端默认 5，1-10）；
      * - literatureIds 指定时最多 10 篇；force=true 时重新生成已有总结；
      * - 单篇失败不拖垮批次，失败项在 failed 中返回（调用方可重试）；
@@ -3266,7 +3266,7 @@ export const academicApi = {
     },
 
     /**
-     * 补全文献摘要（plan/1.0.28）：按 literatureId / citeKey / DOI 从外部来源
+     * 补全文献摘要：按 literatureId / citeKey / DOI 从外部来源
      * （Crossref / OpenAlex / Europe PMC / Semantic Scholar）抓取摘要并写回文献。
      *
      * 后端 200 恒返回 enriched 标志：true = 本次补全成功；false = 未补全（已有摘要 /
@@ -3303,7 +3303,7 @@ export const academicApi = {
     },
 
     /**
-     * 抓取开放获取全文（plan/1.0.29）：按 DOI 依次尝试 Unpaywall / OpenAlex /
+     * 抓取开放获取全文：按 DOI 依次尝试 Unpaywall / OpenAlex /
      * Semantic Scholar / Europe PMC / arXiv，PDF 解析为文本后写回文献（不绕过
      * 付费墙，只抓 https 开放获取来源）。
      *

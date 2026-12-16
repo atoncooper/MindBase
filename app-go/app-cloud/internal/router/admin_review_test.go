@@ -1,6 +1,6 @@
-// Guard tests for the app-admin-only content preview endpoint (plan/1.0.16
-// disclosure follow-up): the shared-secret gate must fail closed when the
-// token is unset and reject wrong tokens — both BEFORE any service/DB touch.
+// Guard tests for the app-admin-only content preview endpoint: the
+// shared-secret gate must fail closed when the token is unset and reject
+// wrong tokens — both BEFORE any service/DB touch.
 package router
 
 import (

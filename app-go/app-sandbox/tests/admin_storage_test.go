@@ -9,7 +9,7 @@ import (
 	"app-sandbox/internal/config"
 )
 
-// Admin storage API tests (contract §4): /internal/admin/storage/* is
+// Admin storage API tests: /internal/admin/storage/* is
 // token-protected, snake_case and audited as storage.*.
 
 func enableAdminStorage(cfg *config.Config) {

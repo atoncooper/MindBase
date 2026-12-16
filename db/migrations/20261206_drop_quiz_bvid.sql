@@ -2,7 +2,7 @@
 -- 20261206_drop_quiz_bvid -- drop the Bilibili-era bvid columns from quiz.
 -- =============================================================================
 --
--- The Bilibili domain is gone (plan/1.0.23-DropBilibili): quiz questions can no
+-- The Bilibili domain is gone: quiz questions can no
 -- longer be sourced from a video page, so the historical provenance columns are
 -- dead weight. This migration is idempotent and drop-only:
 --

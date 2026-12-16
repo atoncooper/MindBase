@@ -35,7 +35,7 @@ import { ResearchStageGateService } from "../../src/services/research/research-s
 import type { ResearchValidationReport } from "../../src/services/research/research-validation.js";
 
 /**
- * Academic tools (plan/1.0.17 Phase 1): local fakes only — no Mongo, no network.
+ * Academic tools: local fakes only — no Mongo, no network.
  * The memory/Mongo adapters are implemented in parallel, so the repositories here
  * are deliberately self-contained doubles of repository/academic.ts.
  */

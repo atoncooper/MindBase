@@ -16,7 +16,7 @@ import (
 	. "app-sandbox/internal/service"
 )
 
-// Package-layer tests (docs/smart-sandbox.md §3/§4/§7): spec validation, the
+// Package-layer tests (app-go/app-sandbox/README.md): spec validation, the
 // resolve/install job lifecycle against a scripted fake runtime, layer
 // activation/rollback and the lease spec-hash coupling. No external network.
 

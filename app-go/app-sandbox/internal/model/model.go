@@ -81,7 +81,7 @@ const (
 	AuditPackageInstall        = "package.install"
 	AuditPackageRollback       = "package.rollback"
 	// AuditConsoleExec is the admin ops terminal: one shell command executed in a
-	// live lease's runtime sandbox (docs/smart-sandbox.md §4).
+	// live lease's runtime sandbox (app-go/app-sandbox/README.md).
 	AuditConsoleExec = "console.exec"
 )
 
@@ -208,7 +208,8 @@ type SandboxAudit struct {
 	Detail      string `gorm:"column:detail;type:varchar(512);not null;default:''" json:"detail"`
 	RequestID   string `gorm:"column:request_id;type:varchar(64);not null;default:''" json:"requestId"`
 	// Actor is "agent" | "user" | "system" | "admin" — who caused the audited
-	// action (admin writes always record "admin"; pre-1.0.19 rows are "").
+	// action (admin writes always record "admin"; rows from before the column
+	// existed are "").
 	Actor     string    `gorm:"column:actor;type:varchar(16);not null;default:''" json:"actor"`
 	CreatedAt time.Time `gorm:"column:created_at;index:idx_audit_uid_created,priority:2;index:idx_audit_created_at" json:"createdAt"`
 }

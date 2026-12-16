@@ -1,5 +1,5 @@
 /**
- * Narrative literature review generation (research P1 item 11).
+ * Narrative literature review generation.
  *
  * Builds a themed Markdown review from the project literature library
  * (title/authors/year/venue/abstract/notes/tags/keywords) with [@citeKey]

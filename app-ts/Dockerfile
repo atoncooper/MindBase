@@ -13,6 +13,7 @@ RUN npm ci --registry=$NPM_REGISTRY
 
 ENV NODE_ENV=production
 ENV LANG=C.UTF-8
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
 # 源码（无 gRPC：app-kg/proto/kg 已随 2026-12 B 站域移除）
 COPY app-ts/ ./

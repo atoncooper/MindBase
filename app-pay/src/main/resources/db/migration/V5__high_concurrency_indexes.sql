@@ -1,4 +1,4 @@
--- V5: 高并发索引（SQL 审计 P2 优化包，2026-10）
+-- V5: 高并发索引（2026-10）
 -- 1) 建单频次检查：uid + status IN + paid_at >= 走 ICP，paid_at 在索引层过滤，
 --    历史支付多的用户不再每次建单回表全部历史（原 (uid,status) 索引无 paid_at）
 ALTER TABLE pay_order

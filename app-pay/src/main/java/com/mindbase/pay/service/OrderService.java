@@ -44,7 +44,7 @@ import java.util.function.Supplier;
  * private method of the same class lets self-invocation bypass the @Transactional proxy, which programmatic
  * transactions avoid.
  *
- * <p><b>P0/P1 加固（2026-11）</b>：
+ * <p><b>并发加固（2026-11）</b>：
  * <ul>
  *   <li>未支付订单上限改由数据库唯一槽位（pay_order.open_slot）保证，并发建单不能再用
  *       “先 count 再 insert”的竞态绕过 max-open-per-user；</li>
@@ -90,7 +90,7 @@ public class OrderService {
     private static final long PAY_PARAMS_TTL_MS = 5 * 60_000L;
     private static final int PAY_PARAMS_MAX_ENTRIES = 4096;
 
-    /** 全局下单闸门的固定窗口状态（单实例内有效；多实例各自计数，见 docs/app-pay.md）。 */
+    /** 全局下单闸门的固定窗口状态（单实例内有效；多实例各自计数，见 app-pay/README.md）。 */
     private final AtomicInteger gateCount = new AtomicInteger();
     private volatile long gateWindowStart;
     private final Object gateLock = new Object();
@@ -429,7 +429,7 @@ public class OrderService {
     /**
      * 全局下单闸门：单实例每分钟建单上限的固定窗口计数。Sybil 洪水（大量账号 × 10 单/uid）
      * 的第一道闸 —— 不开事务直接拒绝，攻击者烧不到渠道配额。多实例各自计数（强度 = limit × N），
-     * 集中化需引入 Redis，评估结论见 docs/app-pay.md。0 = 关闭。
+     * 集中化需引入 Redis，评估结论见 app-pay/README.md。0 = 关闭。
      */
     private void enforceGlobalOrderGate() {
         PayProperties.Risk risk = payProperties.risk();
@@ -525,7 +525,7 @@ public class OrderService {
     }
 
     /**
-     * Re-fetches the order's payment params (M2 Alipay: scan QR). precreate is idempotent (same order number,
+     * Re-fetches the order's payment params (Alipay: scan QR). precreate is idempotent (same order number,
      * same QR) and backs both refreshing the payment code of a pending order and the frontend QR image endpoint.
      * 结果按订单短缓存 5 分钟：二维码刷新不再放大渠道调用（渠道配额保护）。
      */

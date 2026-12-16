@@ -55,7 +55,7 @@ type ServerConfig struct {
 }
 
 // TLSConfig — optional HTTPS listener for the Gin server. enabled=false keeps
-// the plain-HTTP listener (phase 1 deployment); when enabled, cert/key are PEM
+// the plain-HTTP listener; when enabled, cert/key are PEM
 // paths mounted read-only from secrets/certs/app-cloud (compose mounts them at
 // /app/certs:ro). Outbound trust is handled by SSL_CERT_FILE (ca-bundle.crt),
 // not here.
@@ -517,6 +517,12 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	// compose shares these under the bare MINIO__ names; APPCLOUD__-prefixed
 	// overrides below take precedence.
+	if v := get("MINIO__ENDPOINT"); v != "" {
+		cfg.Minio.Endpoint = v
+	}
+	if b, ok := getBool("MINIO__SECURE"); ok {
+		cfg.Minio.Secure = b
+	}
 	if v := get("MINIO__PUBLIC_ENDPOINT"); v != "" {
 		cfg.Minio.PublicEndpoint = v
 	}
@@ -559,7 +565,7 @@ func applyEnvOverrides(cfg *Config) {
 	if b, ok := getBool("APPCLOUD__ORPHAN__AUTO_DELETE"); ok {
 		cfg.Orphan.AutoDelete = b
 	}
-	// HTTPS listener (phase 2): enabled + PEM paths, mounted from
+	// HTTPS listener: enabled + PEM paths, mounted from
 	// secrets/certs/app-cloud at /app/certs (compose). Disabled keeps plain HTTP.
 	if b, ok := getBool("APPCLOUD__SERVER__TLS__ENABLED"); ok {
 		cfg.Server.TLS.Enabled = b
@@ -575,6 +581,12 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := get("APPCLOUD__MINIO__PUBLIC_ENDPOINT"); v != "" {
 		cfg.Minio.PublicEndpoint = v
+	}
+	if v := get("APPCLOUD__MINIO__ENDPOINT"); v != "" {
+		cfg.Minio.Endpoint = v
+	}
+	if b, ok := getBool("APPCLOUD__MINIO__SECURE"); ok {
+		cfg.Minio.Secure = b
 	}
 	if v := get("APPCLOUD__MINIO__PUBLIC_HOST"); v != "" {
 		cfg.Minio.PublicHost = v
@@ -611,6 +623,9 @@ func applyEnvOverrides(cfg *Config) {
 	atoi("APPCLOUD__PIPELINE__OCR__TIMEOUT_SECONDS", &cfg.Pipeline.OCR.TimeoutSecs)
 	if v := get("APPCLOUD__APP_TS__BASE_URL"); v != "" {
 		cfg.AppTS.BaseURL = v
+	}
+	if v := get("APPCLOUD__QUOTA__MEMBERSHIP_BASE_URL"); v != "" {
+		cfg.Quota.MembershipBaseURL = v
 	}
 	if v := get("APPCLOUD__APP_TS__API_KEY"); v != "" {
 		cfg.AppTS.APIKey = v

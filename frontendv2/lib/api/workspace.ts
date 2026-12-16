@@ -1,5 +1,5 @@
 /**
- * Workspace API - Plan 0023 工作区（绑定收藏夹/文件，聚合成检索范围）.
+ * Workspace API - 工作区（绑定收藏夹/文件，聚合成检索范围）.
  */
 import { request } from "./client";
 

@@ -15,7 +15,7 @@
     <artifactId>app-pay</artifactId>
     <version>0.1.0</version>
     <name>app-pay</name>
-    <description>MindBase transaction/membership service (plan/1.0.7-Pay)</description>
+    <description>MindBase transaction/membership service</description>
 
     <properties>
         <java.version>21</java.version>
@@ -52,7 +52,7 @@
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
-        <!-- Versioned database migration (M4): replaces raw schema.sql; column additions / index creation are traceable and repeatably deployable -->
+        <!-- Versioned database migration: replaces raw schema.sql; column additions / index creation are traceable and repeatably deployable -->
         <dependency>
             <groupId>org.flywaydb</groupId>
             <artifactId>flyway-core</artifactId>

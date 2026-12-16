@@ -9,7 +9,7 @@
 // from day one, incl. cloud_shares / cloud_refs). Indexes are declared
 // inline (MySQL 8 has no CREATE INDEX IF NOT EXISTS).
 //
-// 1.0.16 exception (Lead-approved): cloud_shares is app-cloud's OWN table,
+// Exception: cloud_shares is app-cloud's OWN table,
 // so a PINNED idempotent ALTER set is allowed for exactly the seven
 // moderation/target columns + one index below — each statement runs only
 // when information_schema proves the column/index is missing
@@ -94,10 +94,10 @@ type shareColumnAlter struct {
 	ddl    string
 }
 
-// shareColumnAlters is THE pinned ALTER set for cloud_shares (plan/1.0.16
-// §3.1 — Lead-approved). The guard test in this package compares it against
-// an exact literal whitelist: any addition/removal here MUST also update
-// that whitelist and the contract. Nothing else in the codebase may ALTER.
+// shareColumnAlters is THE pinned ALTER set for cloud_shares. The guard test
+// in this package compares it against an exact literal whitelist: any
+// addition/removal here MUST also update that whitelist and the contract.
+// Nothing else in the codebase may ALTER.
 func shareColumnAlters() []shareColumnAlter {
 	return []shareColumnAlter{
 		{column: "target_type", ddl: "alter table cloud_shares add column target_type varchar(10) not null default 'file'"},
@@ -210,10 +210,10 @@ func schemaDDL() []string {
 			constraint cloud_files_ibfk_2 foreign key (folder_id) references cloud_folders (id)
 		)`,
 		// New table — app-cloud owned from day one (Baidu-style shares).
-		// The 1.0.16 columns + idx_cloud_shares_moderation are mirrored here
+		// The share-contract columns + idx_cloud_shares_moderation are mirrored here
 		// verbatim so FRESH deployments are born complete; the pinned idempotent
 		// ALTER set (ensureShareColumns) covers live deployments created before
-		// 1.0.16. Keep both in lockstep — guard_test.go pins both.
+		// those columns existed. Keep both in lockstep — guard_test.go pins both.
 		`create table if not exists cloud_shares (
 			id             int auto_increment primary key,
 			share_token    varchar(64) not null,
@@ -242,7 +242,7 @@ func schemaDDL() []string {
 			index idx_cloud_shares_moderation (moderation_status, id),
 			constraint uq_cloud_shares_token unique (share_token)
 		)`,
-		// "Save to my drive" references (1.0.16 §3.2) — no object copy, no
+		// "Save to my drive" references — no object copy, no
 		// quota. app-cloud owned from day one; refs resolve against the
 		// ORIGINAL cloud_files row at read time.
 		`create table if not exists cloud_refs (
@@ -265,8 +265,8 @@ func schemaDDL() []string {
 			index ix_cloud_refs_source (source_file_id),
 			index ix_cloud_refs_folder (uid, folder_id)
 		)`,
-		// Durable outbox for the vectorize pipeline (multi-replica hardening
-		// step ②): one row per upload_uuid, claimed FOR UPDATE SKIP LOCKED,
+		// Durable outbox for the vectorize pipeline (multi-replica hardening):
+		// one row per upload_uuid, claimed FOR UPDATE SKIP LOCKED,
 		// stale claims requeued by the janitor. Created once, never ALTERed.
 		`create table if not exists cloud_vector_tasks (
 			id          bigint auto_increment primary key,
@@ -282,7 +282,7 @@ func schemaDDL() []string {
 			constraint uq_cloud_vector_tasks_uuid unique (upload_uuid),
 			index ix_cvt_status (status, id)
 		)`,
-		// Maintained usage counter (multi-replica hardening step ③): O(1)
+		// Maintained usage counter (multi-replica hardening): O(1)
 		// quota reads instead of a per-request SUM over cloud_files. Every
 		// FileRepo mutation adjusts it in the same transaction; the daily
 		// reconciler heals drift — the SUM stays the accounting authority.

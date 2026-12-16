@@ -8,7 +8,7 @@ export interface AiTaskRouteDeps {
   runner: Pick<AiTaskRunner, "run" | "cancel">;
 }
 
-/** /ai-tasks — user-scoped scheduled AI tasks (P0-P2 surface). */
+/** /ai-tasks — user-scoped scheduled AI tasks. */
 export function registerAiTaskRoutes(app: FastifyInstance, deps: AiTaskRouteDeps): void {
   const uidOf = (): string | undefined => {
     const uid = getRequestContext()?.uid;

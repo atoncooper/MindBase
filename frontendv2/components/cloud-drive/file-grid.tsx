@@ -6,7 +6,7 @@
  * A responsive grid of tiles: large icon, 2-line-clipped name, size + status
  * dot beneath. Active tile = accent-soft surface + accent ring.
  *
- * cloud_refs 引用条目可与 files 混排（plan/1.0.16 §6）：带「引用」徽章、可删除；
+ * cloud_refs 引用条目可与 files 混排：带「引用」徽章、可删除；
  * dead → 「已失效」置灰，无预览活动入口。
  */
 import { Loader2, ChevronDown, Pencil, Trash2 } from "lucide-react";

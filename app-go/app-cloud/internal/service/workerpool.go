@@ -1,5 +1,5 @@
 // Bounded worker pool + durable outbox for the vectorize pipeline (multi-
-// replica hardening, step ②).
+// replica hardening).
 //
 // Before: every upload completion spawned an unbounded goroutine — a burst of
 // N uploads meant N concurrent MinIO downloads + embedding batches with no

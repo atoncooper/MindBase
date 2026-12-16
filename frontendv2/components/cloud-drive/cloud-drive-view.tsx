@@ -102,7 +102,7 @@ export function CloudDriveView() {
     const [renameBusy, setRenameBusy] = useState(false);
     const [renameError, setRenameError] = useState<string | null>(null);
     const [loadingDetail, setLoadingDetail] = useState(false);
-    // ── cloud_refs 引用（保存到我的云盘，非复制；plan/1.0.16 §6）──
+    // ── cloud_refs 引用（保存到我的云盘，非复制）──
     const [refs, setRefs] = useState<RefItem[]>([]);
     const [selectedRefId, setSelectedRefId] = useState<number | null>(null);
     const [deleteRefTarget, setDeleteRefTarget] = useState<RefItem | null>(null);

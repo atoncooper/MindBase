@@ -362,7 +362,7 @@ export interface CloudShareInfoResponse {
     expiresAt: string | null;
     /** 浏览器设备证明挑战（签名 + token 绑定 + 10 分钟时效） */
     challenge?: string;
-    /** "file" | "folder"（文件夹分享公开面，plan/1.0.16 §4） */
+    /** "file" | "folder"（文件夹分享公开面） */
     targetType?: "file" | "folder";
     /** folder 分享：共享文件夹名 */
     folderName?: string;
@@ -396,7 +396,7 @@ export interface CloudShareAccessResponse {
     expiresIn: number;
 }
 
-// ── cloud_refs 引用（保存到我的云盘，非复制；plan/1.0.16 §4 引用面） ──
+// ── cloud_refs 引用（保存到我的云盘，非复制） ──
 
 export interface RefItem {
     id: number;
@@ -811,7 +811,7 @@ export const cloudApi = {
             body: JSON.stringify({ code }),
         }),
 
-    // ── Folder share（plan/1.0.16 §4 Owner 面）──
+    // ── Folder share（属主侧）──
     /** 对文件夹创建分享（合规警告前置：data.legalAck 必须 true，否则 422） */
     createFolderShare: async (folderId: number, data: CloudShareCreateParams) => {
         const raw = await request<Record<string, unknown>>(`/cloud/folders/${folderId}/share`, {

@@ -54,7 +54,7 @@ type ServerConfig struct {
 }
 
 // TLSConfig — optional HTTPS listener for the admin API. enabled=false keeps
-// the plain-HTTP listener (phase 1: loopback behind the admin SPA proxy); when
+// the plain-HTTP listener (loopback behind the admin SPA proxy); when
 // enabled, cert/key are PEM paths mounted read-only from
 // secrets/certs/app-admin at /app/certs:ro. Outbound trust is handled by
 // SSL_CERT_FILE (ca-bundle.crt), not here.
@@ -193,9 +193,32 @@ type PayOpsConfig struct {
 // SeedConfig: default admin account inserted on first boot (missing username
 // only; never overwrites an existing row). must_change_password is forced to 1
 // so the first login must POST /api/me/password.
+//
+// SECURITY: default.yaml ships NO seed password (password: ""). A deployment
+// MUST inject APPADMIN__SEED__PASSWORD explicitly; Validate treats a missing,
+// blank, whitespace-only or known-weak value as a fatal startup error (fail
+// closed) so the console can never boot with a guessable default credential.
 type SeedConfig struct {
 	Username string `yaml:"username"`
 	Password string `yaml:"password"`
+}
+
+// weakSeedPasswords lists shipped/known-default seed passwords that Validate
+// always rejects, even when supplied explicitly through APPADMIN__SEED__PASSWORD
+// or a -config overlay. Keep in sync with the placeholder removed from
+// default.yaml: the console must never boot with a guessable credential.
+var weakSeedPasswords = []string{"app-admin"}
+
+// isWeakSeedPassword reports whether password equals a known weak default
+// (case-insensitive, surrounding whitespace ignored).
+func isWeakSeedPassword(password string) bool {
+	pw := strings.TrimSpace(password)
+	for _, weak := range weakSeedPasswords {
+		if strings.EqualFold(pw, weak) {
+			return true
+		}
+	}
+	return false
 }
 
 type LogConfig struct {
@@ -290,7 +313,7 @@ func applyEnvOverrides(cfg *Config) {
 		cfg.Server.Host = v
 	}
 	atoi("APPADMIN__SERVER__PORT", &cfg.Server.Port)
-	// HTTPS listener (phase 2): enabled + PEM paths mounted from
+	// HTTPS listener: enabled + PEM paths mounted from
 	// secrets/certs/app-admin at /app/certs; disabled keeps plain HTTP.
 	boolVar("APPADMIN__SERVER__TLS__ENABLED", &cfg.Server.TLS.Enabled)
 	if v := get("APPADMIN__SERVER__TLS__CERT"); v != "" {
@@ -358,6 +381,9 @@ func applyEnvOverrides(cfg *Config) {
 	if v := get("APPADMIN__SEED__USERNAME"); v != "" {
 		cfg.Seed.Username = v
 	}
+	// Empty/whitespace-only env values are ignored by get(); since default.yaml
+	// ships password: "" that leaves Seed.Password blank and Validate fails
+	// closed. An explicit weak value ("app-admin") is rejected by Validate.
 	if v := get("APPADMIN__SEED__PASSWORD"); v != "" {
 		cfg.Seed.Password = v
 	}
@@ -388,8 +414,14 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("rdbms.url is empty: run 'go run .' inside app-go/app-admin/ " +
 			"(reads the project-root .env), or docker compose injects APPADMIN__RDBMS__URL")
 	}
-	if strings.TrimSpace(cfg.Seed.Username) == "" || strings.TrimSpace(cfg.Seed.Password) == "" {
-		return fmt.Errorf("seed.username/password must not be blank (env APPADMIN__SEED__USERNAME/PASSWORD)")
+	seedUsername, seedPassword := strings.TrimSpace(cfg.Seed.Username), strings.TrimSpace(cfg.Seed.Password)
+	if seedUsername == "" || seedPassword == "" {
+		return fmt.Errorf("seed.username/password must not be blank: no default password is shipped; " +
+			"inject a unique strong APPADMIN__SEED__PASSWORD (optional APPADMIN__SEED__USERNAME)")
+	}
+	if isWeakSeedPassword(seedPassword) {
+		return fmt.Errorf("seed.password must not be the known weak default %q: "+
+			"inject a unique strong APPADMIN__SEED__PASSWORD", seedPassword)
 	}
 	for _, entry := range cfg.Security.IPAllowlist {
 		if err := validateIPOrCIDR(entry); err != nil {

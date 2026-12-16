@@ -74,7 +74,7 @@ pay:
     # 超饱和由 connection-timeout 5s fail-fast 兜底；executor-workers(8) <= pool-2 有启动断言
     pool-size: 20
   mock:
-    # enabled by default for local development (closes the M1 mock channel loop); the container shape tightens this in application-docker/test.yaml
+    # enabled by default for local development (closes the mock channel loop); the container shape tightens this in application-docker/test.yaml
     enabled: true
   order:
     # payment deadline for CREATED orders (minutes); on timeout OrderTimeoutJob closes the order
@@ -107,7 +107,7 @@ pay:
     # 默认回落到共享内部 key；docker profile 启动自检要求非空（fail-closed）。
     api-key: ${PAY_INTERNAL_KEY:${APISIX_CONSUMER_KEY:}}
   refund:
-    # M4 refund reversal: controlled by the internal endpoint (key-auth); maxDaysBack limits the refund window
+    # Refund reversal: controlled by the internal endpoint (key-auth); maxDaysBack limits the refund window
     enabled: true
     max-days-back: 365
     # Maker-checker: true = the first refund call only records a PENDING request, a second operator

@@ -1,6 +1,8 @@
 # deploy/sandbox — hardened Python runtime + package layer
 
-智能沙箱（[docs/smart-sandbox.md](../../docs/smart-sandbox.md) §7）的运行镜像与构建脚本。
+> 部署文档包入口：[docs/deploy/README.md](../../docs/deploy/README.md) · 沙箱运行时包说明：[docs/deploy/packages.md](../../docs/deploy/packages.md) · 生产部署：[docs/deploy/standard.md](../../docs/deploy/standard.md)。
+
+运行镜像与构建脚本（控制层与依赖治理实现见 `app-go/app-sandbox/`）。
 用户沙箱**禁止运行期安装依赖**：镜像没有 pip/ensurepip，包层只由管理员在管理台一键构建并被
 只读挂载。构建包层用 stock `python:3.12`（含 pip），因此运行镜像与构建镜像必须分开。
 镜像内置 **numpy / pandas / matplotlib** 基线（构建期安装，运行期不可装），常用 2D 绘图/数据分析开箱可用；
@@ -41,17 +43,19 @@ docker run --rm --tmpfs /workspace:rw,mode=1777 mindbase-sandbox-python:3.12-har
 
 ## 与 compose / 运行时的接线
 
-`compose/apps.yml` 的 `app-sandbox` 服务通过环境变量选择镜像与包层行为（全部可覆盖）：
+app-sandbox 的镜像、包层与 pip guard 默认值写在 `app-go/app-sandbox/default.yaml`（不再由 compose 注入这些非密钥环境变量）：
 
-| 环境变量 | 默认 | 说明 |
+| 配置项（`default.yaml`） | 默认 | 说明 |
 |---|---|---|
-| `SANDBOX_RUNTIME_IMAGE` | `mindbase-sandbox-python:3.12-hardened` | 用户沙箱镜像（`SANDBOX__RUNTIME__IMAGE`） |
-| `SANDBOX_PACKAGES_ENABLED` | `true` | 包层总开关；`false` = 不挂载包层、resolve/install 返回 503 |
-| `SANDBOX_PACKAGES_LAYER_VOLUME` | `sandbox-packages` | 共享包层卷名（Docker named volume / K8s PVC） |
-| `SANDBOX_PACKAGES_BUILDER_IMAGE` | `python:3.12` | 构建沙箱镜像（**必须含 pip**，不能是 hardened 镜像） |
-| `SANDBOX_PACKAGES_PIP_INDEX_URL` | 清华镜像 | 构建沙箱的 pip `--index-url` |
-| `SANDBOX_PIP_GUARD_ENABLED` | `true` | 安装尝试/导入缺失埋点 |
-| `SANDBOX_PIP_GUARD_BLOCK_EGRESS` | `true` | 用户沙箱 egress 追加 deny：`pypi.org` / `files.pythonhosted.org` / `registry.npmjs.org`（构建沙箱不受限） |
+| `runtime.image` | `mindbase-sandbox-python:3.12-hardened` | 用户沙箱镜像（临时覆盖：`SANDBOX__RUNTIME__IMAGE`） |
+| `packages.enabled` | `true` | 包层总开关；`false` = 不挂载包层、resolve/install 返回 503 |
+| `packages.layerVolume` | `sandbox-packages` | 共享包层卷名（Docker named volume / K8s PVC） |
+| `packages.builderImage` | `python:3.12` | 构建沙箱镜像（**必须含 pip**，不能是 hardened 镜像） |
+| `packages.pipIndexUrl` | `https://mirrors.aliyun.com/pypi/simple` | 构建沙箱的 pip `--index-url` |
+| `pipGuard.enabled` | `true` | 安装尝试/导入缺失埋点 |
+| `pipGuard.blockPackageIndexEgress` | `true` | 用户沙箱 egress 追加 deny：`pypi.org` / `files.pythonhosted.org` / `registry.npmjs.org`（构建沙箱不受限） |
+
+需要临时覆盖时用 compose override / 环境变量（对应 `SANDBOX__...` 名）。
 
 包层卷由 OpenSandbox 在首次 install 时通过 `createIfNotExists` 创建；用户沙箱以
 `subPath=v-<buildId>` **只读**挂载到 `/opt/sandbox-packages` 并注入

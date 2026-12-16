@@ -1,11 +1,11 @@
 "use client";
 
 /**
- * AI 科研助手弹窗（文献库，plan/1.0.27 Research Copilot）：
+ * AI 科研助手弹窗（文献库，Research Copilot）：
  * - AiSearchStrategyDialog：AI 生成检索式 → 一键填入在线检索框（不自动检索）；
  * - AiLiteratureSummaryDialog：单篇文献结构化总结（显式标注「基于全文 / 摘要 /
  *   题录」；可「保存摘要到文献」，即用户点击后以 persist=true 写回 aiSummary；
- *   未基于全文时可「抓取全文」，成功后自动重新生成总结，plan/1.0.29）；
+ *   未基于全文时可「抓取全文」，成功后自动重新生成总结）；
  * - AiSavedLiteratureSummaryDialog：查看已保存到文献库的 AI 总结（行内摘要预览点击打开）；
  * - AiScreeningSuggestionsDialog：批量筛选建议，逐条「采纳」时调用原 screening
  *   判定端点落库（AI 本身不写库）。
@@ -223,7 +223,7 @@ export function abstractSourceLabel(source: string | undefined | null): string {
 }
 
 /**
- * 开放获取全文来源展示名（plan/1.0.29）：后端返回小写 source id（unpaywall /
+ * 开放获取全文来源展示名：后端返回小写 source id（unpaywall /
  * openalex / semantic_scholar / europepmc / arxiv），未知值原样展示。
  * 与摘要来源共用六源标签，额外补 Unpaywall（摘要来源不使用，只在全文链路出现）。
  */
@@ -273,11 +273,11 @@ export function AiLiteratureSummaryDialog({
     const [saved, setSaved] = useState(false);
     const [saveHint, setSaveHint] = useState<string | null>(null);
     const [saveError, setSaveError] = useState<string | null>(null);
-    // 「尝试补全摘要」（plan/1.0.28）：enrich 端点 + 自动重新生成总结
+    // 「尝试补全摘要」：enrich 端点 + 自动重新生成总结
     const [enriching, setEnriching] = useState(false);
     const [enrichError, setEnrichError] = useState<string | null>(null);
     const [enrichHint, setEnrichHint] = useState<string | null>(null);
-    // 「抓取全文」（plan/1.0.29）：开放获取全文端点 + 成功后自动重新生成总结
+    // 「抓取全文」：开放获取全文端点 + 成功后自动重新生成总结
     const [fetchingFullText, setFetchingFullText] = useState(false);
     const [fullTextError, setFullTextError] = useState<string | null>(null);
     const [fullTextHint, setFullTextHint] = useState<string | null>(null);
@@ -351,7 +351,7 @@ export function AiLiteratureSummaryDialog({
 
     /** metadata = 无摘要/全文，总结结论可靠性低，需要提供「尝试补全摘要」入口。 */
     const metadataOnly = summary?.informationLevel === "metadata";
-    /** 列表带回的全文状态（plan/1.0.29）：已有全文时不再显示「抓取全文」入口。 */
+    /** 列表带回的全文状态：已有全文时不再显示「抓取全文」入口。 */
     const hasFullText = hasLiteratureFullText(entry);
     /** 总结未基于全文（abstract/metadata）且条目还没有全文：提供「抓取全文」入口。 */
     const canFetchFullText =
@@ -407,7 +407,7 @@ export function AiLiteratureSummaryDialog({
     }
 
     /**
-     * 「抓取全文」（plan/1.0.29）：调 fulltext 端点按 DOI 从开放获取来源抓取
+     * 「抓取全文」：调 fulltext 端点按 DOI 从开放获取来源抓取
      * PDF/XML 并解析为文本写回文献；成功后自动重新生成总结（后端会优先用全文）。
      * enriched=false 或请求失败只展示原因（无开放获取全文 / 无 DOI / 解析失败），
      * 绝不假装成功。
@@ -812,7 +812,7 @@ export function AiLiteratureSummaryDialog({
 }
 
 /**
- * 已保存到文献库的 AI 总结（plan/1.0.28）。
+ * 已保存到文献库的 AI 总结。
  * 行内摘要预览点击后打开：完整展示 entry.aiSummary 与保存时间；只读。
  */
 export function AiSavedLiteratureSummaryDialog({

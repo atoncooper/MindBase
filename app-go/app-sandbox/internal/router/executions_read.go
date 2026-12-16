@@ -11,7 +11,7 @@ import (
 )
 
 // Public list limit contract: ?limit= is optional, defaults to 20 and is
-// clamped to [1, 50] (docs/research-ui-api.md §7).
+// clamped to [1, 50] (app-ts/README.md).
 const (
 	defaultListLimit = 20
 	maxListLimit     = 50

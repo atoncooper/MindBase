@@ -1,5 +1,5 @@
 /**
- * Pay API - 会员/支付：商品目录 / 下单 / 订单查询 / 会员态 / M1 模拟支付.
+ * Pay API - 会员/支付：商品目录 / 下单 / 订单查询 / 会员态 / 模拟支付.
  *
  * Backend: app-pay (Java, §2.8). All user endpoints live under /pay/* and are
  * routed through APISIX with session_token Bearer auth; the caller does NOT
@@ -25,8 +25,8 @@ export type OrderStatus =
     | "PAID"
     | "DELIVERED"
     | "CLOSED"
-    | "REFUNDING" // M4-reserved
-    | "REFUNDED"; // M4-reserved
+    | "REFUNDING" // refund in progress
+    | "REFUNDED"; // refund completed
 
 export interface PayProduct {
     code: string;            // e.g. VIP_MONTHLY / SVIP_YEARLY
@@ -43,7 +43,7 @@ export interface PayProduct {
 }
 
 export interface PayParams {
-    type: string;            // "mock" | "alipay_qr" | (M2.5) "wechat_native"
+    type: string;            // "mock" | "alipay_qr" | "wechat_native"
     orderNo?: string;
     confirmEndpoint?: string; // MOCK only
     qrCode?: string;          // ALIPAY only — raw alipay QR payload
@@ -190,7 +190,7 @@ export const payApi = {
         throw lastErr instanceof Error ? lastErr : new Error("二维码获取失败");
     },
 
-    /** 创建订单（M1 仅 channel="MOCK"；支持幂等键，重复提交返回同一订单） */
+/** 创建订单（支持幂等键，重复提交返回同一订单） */
     createOrder(body: CreateOrderRequest): Promise<CreateOrderResponse> {
         return request<CreateOrderResponse>("/pay/orders", {
             method: "POST",
@@ -222,7 +222,7 @@ export const payApi = {
         return request<PayComparisonRow[]>("/pay/comparison");
     },
 
-    /** M1 限定：模拟支付成功（走完整的 PAID → DELIVERED 交付链路） */
+/** 模拟支付成功（走完整的 PAID → DELIVERED 交付链路） */
     mockConfirm(orderNo: string): Promise<PayOrder> {
         return request<PayOrder>("/pay/mock/confirm", {
             method: "POST",

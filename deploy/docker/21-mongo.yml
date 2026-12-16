@@ -10,19 +10,21 @@ services:
       - "127.0.0.1:${MONGO_PORT:-27017}:27017"
     environment:
       - MONGO_INITDB_ROOT_USERNAME=${MONGO_USER:-admin}
-      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD:-mind-base}
-      - MONGO_TLS=0
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD:?set_MONGO_PASSWORD_in_.env}
+      # 与 .env 的 MONGO__URI（tls=true）及根 Compose 保持一致：启用 requireTLS。
+      - MONGO_TLS=1
     # 生产标准：auth 开启；entrypoint 渲染模板并按 cgroup 内存计算 WiredTiger cache。
     entrypoint: ["/bin/sh", "/opt/mindbase/entrypoint-autosize.sh"]
     mem_limit: 512m
     cpus: 1.0
     volumes:
       - mongo_data:/data/db
+      - ../../secrets/certs/mongo:/tls:ro
       - ../../deploy/config/mongodb/mongod.tmpl.conf:/opt/mindbase/mongod.tmpl.conf:ro
       - ../../deploy/config/mongodb/entrypoint-autosize.sh:/opt/mindbase/entrypoint-autosize.sh:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      test: ["CMD-SHELL", "mongosh --quiet --tls --tlsAllowInvalidCertificates --eval \"db.adminCommand('ping')\""]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -36,4 +38,3 @@ networks:
   mind-base-overlay:
     external: true
     name: mind-base-overlay
-

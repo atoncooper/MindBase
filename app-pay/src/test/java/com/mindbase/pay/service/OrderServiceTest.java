@@ -585,7 +585,7 @@ class OrderServiceTest {
         verify(orderMapper, never()).closeOrder(anyString(), any(), anyString());
     }
 
-    // ── P0/P1 回归：槽位重试、precreate 缓存、渠道并发闸门 ──
+    // ── 回归：槽位重试、precreate 缓存、渠道并发闸门 ──
 
     @Test
     void slotConflictFallsThroughToNextOpenSlot() {

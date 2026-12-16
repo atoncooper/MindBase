@@ -138,7 +138,7 @@ export interface BuildServerOptions {
   skills?: { manager: SkillManager; store: SkillStoreClient };
   /** academic workspace; absent = /academic/* not registered */
   academic?: import("../../services/research/academic.js").AcademicService;
-  /** research P1/P2 review surface (multi-source search/saved searches/screening/
+  /** research review surface (multi-source search/saved searches/screening/
    * PRISMA/narrative review/library export/LLM autopilot); absent = not registered */
   academicReview?: AcademicReviewRouteDeps;
   /** collaboration surface (members/comments/shares + public snapshot); absent = not registered */
@@ -154,7 +154,7 @@ export interface BuildServerOptions {
   /** read-only Research Copilot suggestions (search strategy/summary/screening/review/
    * citations); absent = /academic/**\/ai/* not registered */
   academicAi?: AcademicAiRouteDeps;
-  /** Word import/export (docs/manuscript-docx.md); absent = those routes are not registered */
+  /** Word import/export (app-ts/src/services/research/manuscript-docx.ts); absent = those routes are not registered */
   manuscriptDocx?: import("../../services/research/manuscript-docx.js").ManuscriptDocxService;
   approvals?: import("../../services/research/research-approval.js").ResearchApprovalService;
   /** stage gates + controlled autoMode; absent = gates endpoints return 503 */
@@ -177,7 +177,7 @@ export interface BuildServerOptions {
   reviewResponse?: import("../../services/research/review-response.js").ReviewResponseService;
   /**
    * research workbench REST extension (experiments/evidence/validation/analysis/
-   * workspace; docs/research-ui-api.md §1–§5). Needs `academic` for project
+   * workspace; app-ts/README.md). Needs `academic` for project
    * ownership/title; absent = those routes are not registered.
    */
   research?: Omit<ResearchRouteDeps, "academic">;
@@ -355,7 +355,7 @@ export async function buildServer(opts: BuildServerOptions) {
         quota: opts.quota,
         metrics: opts.researchMetrics,
       });
-    // research P1/P2 (plan/1.0.25): literature/screening/narrative/autopilot-LLM
+    // Research review layer: literature/screening/narrative/autopilot-LLM
     // review endpoints and the collaboration surface. Registered only when the
     // composition root assembled the services (academic on, config switches).
     if (opts.academicReview) registerAcademicReviewRoutes(app, opts.academicReview);
@@ -363,7 +363,7 @@ export async function buildServer(opts: BuildServerOptions) {
     if (opts.academicLibrary) registerAcademicLibraryRoutes(app, opts.academicLibrary);
     if (opts.academicWriting) registerAcademicWritingRoutes(app, opts.academicWriting);
     if (opts.academicAdvice) registerAcademicAdviceRoutes(app, opts.academicAdvice);
-    // Research Copilot (plan/1.0.27): read-only AI suggestions; the service
+    // Research Copilot: read-only AI suggestions; the service
     // answers 503 itself when the AI gateway is not configured.
     if (opts.academicAi) registerAcademicAiRoutes(app, opts.academicAi);
     if (opts.notifications) registerNotificationRoutes(app, { notifications: opts.notifications });

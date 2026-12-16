@@ -53,6 +53,7 @@ ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV HOSTNAME=0.0.0.0
 ENV PORT=3000
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
 # Run as a non-root user.
 RUN addgroup -g 1001 -S appgroup && adduser -S appuser -u 1001 -G appgroup

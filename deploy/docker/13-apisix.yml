@@ -15,8 +15,8 @@ services:
       - ../../apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
       - ../../apisix/apisix.yaml.template:/usr/local/apisix/conf/apisix.yaml.template:ro
       - ../../apisix/render-config.sh:/usr/local/apisix/conf/render-config.sh:ro
-      # app-content board 域 dev-CA（apisix 信任 server2 上 app-content:8004 的 HTTPS upstream；
-      # 宿主统一在 secrets/certs/app-content，容器内路径仍叫 certs/board）
+      # app-content board 域开发 CA（供 APISIX cosocket 信任存储使用；当前上游证书校验关闭）。
+      # 宿主路径统一为 secrets/certs/app-content，容器内路径为 certs/board。
       - ../../secrets/certs/app-content:/usr/local/apisix/conf/certs/board:ro
       # 9443 监听证书（render-config.sh 渲染进运行时配置的 ssls 资源）
       - ../../secrets/certs/apisix:/usr/local/apisix/conf/certs/apisix:ro
@@ -28,14 +28,20 @@ services:
       - NO_PROXY=app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,app-user,app-cloud,app-ts,app-pay,app-content-mcp,localhost,127.0.0.1
       - no_proxy=app-content,minio,mysql,mongo,redis,apisix,frontend,nginx,higress,app-user,app-cloud,app-ts,app-pay,app-content-mcp,localhost,127.0.0.1
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
+      # 分域 consumer key（MCP/沙箱）：与 app-content-mcp、app-ts 使用的值保持一致；
+      # 留空时 render-config 回落到共享 key（旧 .env 兼容，会产生重复 key 告警）。
+      - APISIX_MCP_KEY=${APISIX_MCP_KEY:-}
+      - APISIX_SANDBOX_KEY=${APISIX_SANDBOX_KEY:-}
+      # /internal/pay/* 的 X-Internal-Key；留空时两侧回落到 APISIX_CONSUMER_KEY。
+      - PAY_INTERNAL_KEY=${PAY_INTERNAL_KEY:-}
       - PAY_READONLY_KEY=${PAY_READONLY_KEY:-}
       - PAY_OPS_KEY=${PAY_OPS_KEY:-}
-      # stock apisix-docker 入口按此变量区分 standalone：true 时只跑 apisix init，
-      # 不会连接/初始化 etcd（镜像 entrypoint 也会兜底设为 true）。
+      # stock apisix-docker 入口依据此变量区分 standalone 模式：为 true 时仅执行 apisix init，
+      # 不连接或初始化 etcd（镜像 entrypoint 在未设置时默认设为 true）。
       - APISIX_STAND_ALONE=true
     restart: unless-stopped
     healthcheck:
-      # 9080 = 0x2378（/proc/net/tcp 的端口 hex），监听即视为就绪。
+      # 9080 对应 /proc/net/tcp 中的端口十六进制值 0x2378；端口监听即视为就绪。
       test: ["CMD-SHELL", "grep -q ':2378 .* 0A ' /proc/net/tcp || exit 1"]
       interval: 15s
       timeout: 5s

@@ -3,7 +3,7 @@ import { MemoryChatTurnRepository } from "../../src/repository/memory/chat-turns
 import { splitChatTurnPatch, type ChatTurn } from "../../src/repository/chat-turns.js";
 
 /**
- * ChatTurn checkpoint persistence contract (part B of the crash-recovery plan).
+ * ChatTurn checkpoint persistence contract.
  *
  * The checkpoint is opaque JSON-safe state written by ChatTurnManager after every
  * completed ReAct step. Both adapters share the same patch semantics via

@@ -22,7 +22,7 @@ import { registerAcademicReviewRoutes } from "../../src/transport/http/routes/ac
 import { registerResearchCollabRoutes } from "../../src/transport/http/routes/research-collab.js";
 
 /**
- * HTTP contract of the research P1/P2 routes (auth, {detail} errors, payload
+ * HTTP contract of the research review routes (auth, {detail} errors, payload
  * shapes). Uses a bare Fastify instance + the real route modules and memory
  * stores; the request context (gateway X-Uid) is injected by an onRequest hook,
  * mirroring server.ts.

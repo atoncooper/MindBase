@@ -1,6 +1,6 @@
 package service
 
-// Admin "安装依赖" PyPI search (docs/smart-sandbox.md §4/§11).
+// Admin "安装依赖" PyPI search (app-go/app-sandbox/README.md).
 //
 // The admin console must not make users type raw requirements: it searches the
 // PyPI project names, lets the operator pick a distribution, then a version.

@@ -8,7 +8,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// RefRepo — cloud_refs access (plan/1.0.16 §3.2). Refs are reference rows:
+// RefRepo — cloud_refs access. Refs are reference rows:
 // they never copy objects and never touch quota. Read paths re-validate the
 // source side and flip dead refs via MarkDead.
 type RefRepo struct{}

@@ -1,4 +1,4 @@
-// 沙箱「存储管理」Tab（smart sandbox，docs/smart-sandbox.md §4/§5）。
+// 沙箱「存储管理」Tab（smart sandbox，app-go/app-sandbox/README.md
 //
 // 页面消费 app-admin 代理的 /api/sandbox/storage*：
 //   · 工作区：每 uid 用量 / 最后访问 / 过期时间，按 uid 清空（admin）；

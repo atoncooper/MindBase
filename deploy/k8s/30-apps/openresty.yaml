@@ -3,7 +3,7 @@
 # - Service 名称保留历史名 `nginx`：集群内既有引用/README/metallb 说明都按这个名字指入口；
 #   实际 workload 是 Deployment/openresty，镜像必须是 openresty/openresty（stock nginx
 #   无法加载配置里的 lua_shared_dict / access_by_lua_file / more_set_headers）。
-# - 配置来自两个 ConfigMap（openresty-conf / openresty-lua，见 deploy/k8s/README.md §1b），
+# - 配置来自两个 ConfigMap（openresty-conf / openresty-lua，见 docs/kubernetes/02-secrets-and-configmaps.md），
 #   TLS 来自 Secret openresty-tls（fullchain.pem / privkey.pem / dev-ca.crt）。
 # - 视频/媒体缓存是 per-pod emptyDir（可重建）。
 apiVersion: v1
@@ -63,13 +63,13 @@ spec:
             - name: HLS_REDIS_HOST
               value: redis
             - name: HLS_REDIS_PORT
-              value: "6380"
+              value: "6379"   # K8s Redis 为单端口明文 6379（compose 另有 6380 明文口）
             - name: HLS_REDIS_DB
               value: "1"
             - name: HLS_REDIS_PASSWORD
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: REDIS_PASSWORD, optional: true }
-          # nginx.conf 的 resolver 写死 Docker 内嵌 DNS 127.0.0.11（compose 专用）。K8s 下启动时
+          # nginx.conf 的 resolver 固定为 Docker 内嵌 DNS 127.0.0.11（Compose 专用）。K8s 下启动时
           # 改写为本 Pod resolv.conf 的集群 DNS，再以改写后的副本启动——变量 proxy_pass
           # ($apisix_upstream/$frontend_upstream/$minio_upstream) 才能解析。
           command: ["/bin/sh", "-c"]

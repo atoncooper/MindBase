@@ -32,13 +32,13 @@ import type { ResearchFolderKind, ResearchWorkspaceService } from "./research-wo
 
 const log = createLogger("MANUSCRIPT-DOCX");
 
-/** Upload cap for an existing manuscript (contract: docs/manuscript-docx.md §2.1). */
+/** Upload cap for an existing manuscript (contract: app-ts/src/services/research/manuscript-docx.ts). */
 export const MAX_DOCX_BYTES = 20 * 1024 * 1024;
 
 /** Sections are clamped to the same ceiling the section-save endpoint enforces. */
 const MAX_SECTION_CHARS = 200_000;
 
-/** Uniform message for every cloud-drive failure (contract §2.1/§2.2/§2.3: 503). */
+/** Uniform message for every cloud-drive failure (HTTP 503). */
 const CLOUD_UNAVAILABLE = "云盘服务暂不可用，无法保存 Word 文件";
 
 export interface ImportDocxInput {
@@ -65,7 +65,7 @@ export interface ImportDocxFromCloudInput {
   kind?: string;
 }
 
-/** Wire payload of POST /academic/documents/:documentId/export/docx (§2.3). */
+/** Wire payload of POST /academic/documents/:documentId/export/docx. */
 export interface ManuscriptDocxSaveResult {
   uploadUuid: string;
   fileName: string;
@@ -75,7 +75,7 @@ export interface ManuscriptDocxSaveResult {
 
 /**
  * Ordered project folders of the academic workspace (contract:
- * docs/project-files.md §1). The labels are product strings (Chinese) and the
+ * app-ts/src/services/research/manuscript-docx.ts). The labels are product strings (Chinese) and the
  * order is the list order the UI relies on.
  */
 const PROJECT_FILE_FOLDERS: ReadonlyArray<{ kind: ResearchFolderKind; label: string }> = [
@@ -91,7 +91,7 @@ const PROJECT_FILE_FOLDERS: ReadonlyArray<{ kind: ResearchFolderKind; label: str
 /** Fixed read-path message when the cloud drive cannot answer for a project with a workspace. */
 const CLOUD_UNAVAILABLE_READ = "云盘服务暂不可用，无法读取项目文件";
 
-/** Where one aggregated project file entry came from (contract: docs/project-files.md §1). */
+/** Where one aggregated project file entry came from (contract: app-ts/src/services/research/manuscript-docx.ts). */
 export type ProjectFileOrigin = "workspace" | "document-source" | "document-export";
 
 /** One row of the aggregated project file list. */
@@ -122,7 +122,7 @@ export type ProjectWorkspaceInfo =
   | { exists: false }
   | { exists: true; workspaceId: string; title: string; folders: ProjectWorkspaceFolder[] };
 
-/** Wire payload of GET /academic/projects/:projectId/files (§1). */
+/** Wire payload of GET /academic/projects/:projectId/files. */
 export interface ProjectFilesResult {
   workspace: ProjectWorkspaceInfo;
   files: ProjectFileEntry[];
@@ -210,7 +210,7 @@ function parseDocumentKind(value: string | undefined): AcademicDocumentKind {
 /**
  * Word (.docx) import / export for the academic manuscript workspace.
  *
- * Layer: service orchestration (contract: docs/manuscript-docx.md). It owns the
+ * Layer: service orchestration (contract: app-ts/src/services/research/manuscript-docx.ts). It owns the
  * cloud-drive mapping (05_论文 via ResearchWorkspaceService), the template
  * round-trip (an imported document keeps its own .docx package as the export
  * template) and the document/source/lastExport bookkeeping; OOXML authoring stays
@@ -231,7 +231,7 @@ export class ManuscriptDocxService {
   constructor(private readonly deps: ManuscriptDocxServiceDeps) {}
 
   /**
-   * Imports an existing .docx user manuscript (§2.1): ensure the project folder
+   * Imports an existing .docx user manuscript: ensure the project folder
    * tree -> upload the original into 05_论文 -> parse sections -> create the
    * document with its source record. The order follows the contract: the cloud
    * copy exists even if parsing surprises us, and the source byte stream is the
@@ -401,7 +401,7 @@ export class ManuscriptDocxService {
   }
 
   /**
-   * Renders the document as a .docx (§2.2). When the document came from an
+   * Renders the document as a .docx. When the document came from an
    * uploaded Word file, that original is downloaded and reused as the template,
    * so styles/page setup survive; a missing/unreachable template degrades to the
    * standard package instead of failing the download (read paths stay usable
@@ -427,8 +427,8 @@ export class ManuscriptDocxService {
   }
 
   /**
-   * Renders the document and stores it back into the project 05_论文 folder
-   * (§2.3), then records lastExport. The file name is
+   * Renders the document and stores it back into the project 05_论文 folder,
+   * then records lastExport. The file name is
    * title_yyyyMMddHHmm.docx with a numeric suffix on collision.
    */
   async exportDocxToCloud(
@@ -489,7 +489,7 @@ export class ManuscriptDocxService {
   }
 
   /**
-   * Aggregated project file list (contract: docs/project-files.md §1): the seven
+   * Aggregated project file list (contract: app-ts/src/services/research/manuscript-docx.ts): the seven
    * cloud-drive folders of the project workspace plus the manuscript documents'
    * source/lastExport uploads.
    *

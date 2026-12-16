@@ -11,8 +11,8 @@ import org.springframework.stereotype.Service;
 import java.util.UUID;
 
 /**
- * M1 mock payment channel: reuses the full PaymentService.handleChannelPaid path (callback log / idempotency /
- * delivery). Once real M2 channels are wired in, it only takes pay.mock.enabled=false plus a new channel adapter;
+ * Mock payment channel: reuses the full PaymentService.handleChannelPaid path (callback log / idempotency /
+ * delivery). Once real channels are wired in, it only takes pay.mock.enabled=false plus a new channel adapter;
  * nothing else changes.
  */
 @Slf4j

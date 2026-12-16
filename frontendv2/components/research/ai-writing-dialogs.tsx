@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * AI 写作助手弹窗（写作 Tab / document-checks，plan/1.0.27 Research Copilot）：
+ * AI 写作助手弹窗（写作 Tab / document-checks，Research Copilot）：
  * - AiDocumentReviewDialog：AI 章节审阅（summary / issues / citationGaps），只读不改稿；
  * - AiDocumentCitationDialog：AI 引用推荐，点「插入」把 [@citeKey] 交给父组件写入
  *   当前章节光标处（复用现有插入引用逻辑，不直接改库）。

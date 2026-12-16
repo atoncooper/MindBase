@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// MySQL package-layer stores (sandbox_package*, docs/smart-sandbox.md §3).
+// MySQL package-layer stores (sandbox_package*, app-go/app-sandbox/README.md).
 
 func (m *MySQL) GetActiveLayer(ctx context.Context) (*model.SandboxPackageLayer, error) {
 	var row model.SandboxPackageLayer

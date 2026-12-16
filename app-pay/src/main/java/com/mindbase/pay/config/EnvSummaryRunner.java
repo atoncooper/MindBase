@@ -46,7 +46,7 @@ public record EnvSummaryRunner(PayProperties props, Environment env) implements 
             requireTlsMaterial(key, "server.ssl.certificate-private-key", "PAY_TLS_KEY");
         }
 
-        // ── 生产形态（docker profile）强制项（P0/P2）──────────────────────────────
+        // ── 生产形态（docker profile）强制项 ──────────────────────────────────────
         // 资金服务“配置错了就拒绝启动”，而不是带着弱配置上线。
         if (env.acceptsProfiles(Profiles.of("docker"))) {
             if (!tlsEnabled) {

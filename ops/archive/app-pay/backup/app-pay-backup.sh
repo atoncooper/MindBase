@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# app-pay 备份脚本（P2-14）：MySQL 全量 dump + 审计 JSONL 拷贝，按天轮转保留。
+# app-pay 备份脚本：MySQL 全量 dump + 审计 JSONL 拷贝，按天轮转保留。
 # 用法: ./app-pay-backup.sh [BACKUP_DIR]   （默认 ./backups，保留 30 天）
 # 调度: crontab -> 30 2 * * * /path/to/app-pay-backup.sh >> /var/log/app-pay-backup.log 2>&1
 set -euo pipefail

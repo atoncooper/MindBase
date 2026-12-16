@@ -16,7 +16,7 @@ import {
 import { MemoryAcademicStore } from "../../src/repository/memory/academic.js";
 
 /**
- * Academic repository contract tests (plan/1.0.17 Phase 1).
+ * Academic repository contract tests.
  *
  * Memory implementation runs the full suite offline. The Mongo adapter is
  * exercised when a local MongoDB (docker compose) is listening — same pattern as

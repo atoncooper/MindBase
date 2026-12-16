@@ -17,7 +17,7 @@ import { AppCloudError, type AppCloudClient } from "../../src/clients/app-cloud-
 import type { LiteratureClient, LiteratureHit, LiteratureSearchOptions } from "../../src/clients/literature-client.js";
 
 /**
- * Word round-trip tests (contract: docs/manuscript-docx.md).
+ * Word round-trip tests (contract: app-ts/src/services/research/manuscript-docx.ts).
  *
  * Covers the OOXML module in isolation (generate -> unzip -> inspect; template
  * reuse keeps styles.xml byte-identical and carries the page setup;

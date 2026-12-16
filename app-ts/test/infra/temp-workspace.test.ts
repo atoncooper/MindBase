@@ -12,7 +12,7 @@ import { runWithRequestContext, getRequestContext } from "../../src/context/requ
 import { TempWorkspaceManager, type TempWorkspaceOptions } from "../../src/context/temp-workspace.js";
 
 /**
- * TempWorkspaceManager lifecycle/security tests (docs/temp-files.md):
+ * TempWorkspaceManager lifecycle/security tests (app-ts/README.md):
  * per-(hashed uid, turn) isolation, path-traversal-proof file names, per-turn and
  * global budgets, the write semaphore, disposeRequest idempotency, suspicious
  * residue sweep and the ChatService lifecycle hook (dispose only after the whole

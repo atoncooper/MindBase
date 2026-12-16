@@ -183,7 +183,7 @@ func (c *Client) ConsoleExec(ctx context.Context, leaseID, command, cwd string, 
 // ── package layer (依赖管理) ──────────────────────────────────────────
 //
 // The admin surface below proxies app-sandbox's package supply-chain endpoints
-// (docs/smart-sandbox.md §4). Request bodies keep the upstream contract
+// (app-go/app-sandbox/README.md). Request bodies keep the upstream contract
 // ({specs, python?, note?, buildId?}) and responses are passed through
 // unchanged: the control plane owns the resolved tree/conflict/log shapes, so
 // a field added upstream needs no app-admin change.

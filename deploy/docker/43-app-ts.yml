@@ -13,23 +13,23 @@ services:
       - ../../.env
     environment:
       - SERVER__HOST=0.0.0.0
-      - REDIS__URL=${REDIS__URL:-redis://:mind-base@redis:6379/1}
+      - REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
       # 云盘 summary M2M (app-cloud /internal/cloud/*)、auth 内部邮箱查询
       # （B 站 acquisition/ASR/task-quiz 已随 B 站域移除）
       # 内部 M2M 经 server1 的 APISIX
       - MINIO__ENDPOINT=${MINIO__ENDPOINT:-http://minio:9000}
-      - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:-minioadmin}
-      - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin}
+      - MINIO__ACCESS_KEY=${MINIO_ACCESS_KEY:?set_MINIO_ACCESS_KEY_in_.env}
+      - MINIO__SECRET_KEY=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
       - MINIO__BUCKET=${MINIO_BUCKET:-drive-videos}
-      - MONGO__URI=${MONGO__URI:-mongodb://admin:mind-base@mongo:27017/?authSource=admin}
+      - MONGO__URI=${MONGO__URI:?set_MONGO_URI_in_.env}
       # PostgreSQL/pgvector 向量库（服务端仅 hostssl；CA = /app/certs/dev-ca.crt）
       - POSTGRES__PASSWORD=${POSTGRES__PASSWORD:?err_POSTGRES__PASSWORD_not_set_in_.env}
       # AI 网关：.env 配置了则以 .env 为准
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - LLM__QUIZ_MODEL=z-ai/glm-5.3-flash
-      - CONTENT_MCP__API_KEY=${APISIX_CONSUMER_KEY}
-      # 镜像 /app/logs 属主未修复前文件日志会因 EACCES 崩进程，先走 stdout
-      - LOG__FILEENABLED=false
+      - CONTENT_MCP__API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
+      # 文件日志会因 /app/logs 权限不足（EACCES）导致进程异常，当前仅输出至 stdout。
+      - LOG__FILE_ENABLED=false
     ports:
       - "127.0.0.1:${APP_TS_PORT:-8000}:8000"
     volumes:
@@ -49,4 +49,3 @@ networks:
   mind-base-overlay:
     external: true
     name: mind-base-overlay
-

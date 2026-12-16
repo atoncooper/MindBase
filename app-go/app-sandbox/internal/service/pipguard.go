@@ -14,7 +14,7 @@ import (
 	"app-sandbox/internal/runtime"
 )
 
-// Pip-guard telemetry (docs/smart-sandbox.md §6).
+// Pip-guard telemetry (app-go/app-sandbox/README.md).
 //
 // The hardened runtime image has no installer: pip/pip3 are shims that append
 // their argv to BlockedInstallLogPath and exit 1. app-sandbox observes every
@@ -223,7 +223,7 @@ func NormalizeDistribution(token string, aliases map[string]string) string {
 
 // moduleDistribution resolves an import module to its distribution name via
 // the alias map (docx -> python-docx, PIL -> pillow, ...); unknown modules map
-// to themselves, per contract §6.
+// to themselves.
 func moduleDistribution(module string, aliases map[string]string) string {
 	module = strings.TrimSpace(module)
 	if module == "" {

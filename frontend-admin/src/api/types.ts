@@ -5,7 +5,7 @@ export type AdminRole = "admin" | "viewer";
 // 注意：uid 为 bigint（如 233830818118639616 > 2^53）。client.ts 会在 JSON.parse
 // 前把 ≥16 位的 uid/ownerUid 数字字面量保留为字符串，故该字段运行时可能为
 // string —— 仅用于展示与 URL 拼接，勿做数值运算。契约侧建议后端序列化为
-// string（已报 Lead 转 admin-back）。
+// string。
 export type Uid = number | string;
 
 /** GET /api/login、GET /api/me 共同 shape */

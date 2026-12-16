@@ -8,7 +8,7 @@ import {
 import { config } from "../../src/config/index.js";
 
 /**
- * Multi-source literature search (research P1 item 8): PubMed / Europe PMC /
+ * Multi-source literature search: PubMed / Europe PMC /
  * Semantic Scholar mapping, cross-source merge+dedupe, per-source degradation
  * and the OpenAlex citation graph. Offline: injectable fetch only.
  */

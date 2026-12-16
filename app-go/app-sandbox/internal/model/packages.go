@@ -1,4 +1,4 @@
-// Package-level models for the smart-sandbox package layer (docs/smart-sandbox.md §3).
+// Package-level models for the smart-sandbox package layer (app-go/app-sandbox/README.md).
 //
 // The admin one-click install pipeline persists four tables:
 //

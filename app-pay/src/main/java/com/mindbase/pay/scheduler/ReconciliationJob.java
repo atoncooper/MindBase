@@ -25,14 +25,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Reconciliation (M4): proactively re-checks with the channel the locally paid orders (PAID/DELIVERED) within the recent
+ * Reconciliation: proactively re-checks with the channel the locally paid orders (PAID/DELIVERED) within the recent
  * window; when "locally paid but channel unpaid/closed" or an amount mismatch is found, writes an audit record + metric
  * for operations follow-up.
  *
  * <p>Read-only reconciliation, no automatic order changes (to avoid collateral damage); window/batch limit controlled by pay.job.recon-*.
  * Multiple instances are mutually excluded via {@link JobLease}.
  *
- * <p>P1 加固：本任务原先在调度线程里串行处理 200 单 × 5s 渠道超时 ≈ 最长 16 分钟（超过 lease TTL 15 分钟），
+ * <p>加固：本任务原先在调度线程里串行处理 200 单 × 5s 渠道超时 ≈ 最长 16 分钟（超过 lease TTL 15 分钟），
  * 会长时间占用调度线程并可能被其他实例抢租约重复执行。现在改为与查单/关单任务共用 payJobQueryExecutor
  * 并行执行，并按 last_checked_at 轮转，避免永远只对账最新 200 单。
  */

@@ -42,11 +42,9 @@ spec:
           envFrom:
             - configMapRef:
                 name: mindbase-defaults
-            - secretRef:
-                name: mindbase-env
           env:
             # 镜像只认 MINIO_ROOT_*；.env 用 MINIO_ACCESS_KEY/SECRET_KEY 命名，
-            # 这里映射一次（凭据只存在 Secret，不进 ConfigMap）。
+          # 在此映射一次（凭据仅存于 Secret，不写入 ConfigMap）。
             - name: MINIO_ROOT_USER
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: MINIO_ACCESS_KEY }
@@ -97,7 +95,7 @@ spec:
     - metadata:
         name: data
       spec:
-        # storageClassName: local-path   # ← 运维按需指定；缺省用集群默认 SC
+        # storageClassName: local-path   # 可选：指定 StorageClass；未设置时使用集群默认 StorageClass
         accessModes: ["ReadWriteOnce"]
         resources:
           requests:

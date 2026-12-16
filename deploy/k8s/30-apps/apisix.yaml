@@ -1,16 +1,17 @@
-# APISIX 3.20 — standalone（data_plane + yaml provider），无 etcd / Admin API / Dashboard。
+# APISIX 3.20 — standalone 模式（data_plane + yaml provider），不依赖 etcd、Admin API 与 Dashboard。
 #
-# 配置真值 = 每个 Pod 启动时由镜像 entrypoint 渲染出的 /usr/local/apisix/conf/apisix.yaml：
-# apisix-config ConfigMap 提供 config.yaml + apisix.yaml.template + render-config.sh，密钥来自
-# mindbase-env Secret。APISIX 每秒轮询该文件并热加载；改路由 = 改 apisix.yaml.template →
-# 重建 ConfigMap → 滚动重启 Deployment。没有 etcd、没有 Admin API（9180）、没有 Dashboard，
-# 因此也没有 apisix-admin Service / 管理端口。
+# 运行时配置以每个 Pod 启动时由镜像 entrypoint 渲染出的 /usr/local/apisix/conf/apisix.yaml 为准：
+# apisix-config ConfigMap 提供 config.yaml、apisix.yaml.template 与 render-config.sh，密钥来自
+# mindbase-env Secret。APISIX 每秒轮询该文件并热加载；修改路由时需修改 apisix.yaml.template，
+# 重建 ConfigMap，并滚动重启 Deployment。本模式无 etcd、Admin API（9180）与 Dashboard，
+# 因此不包含 apisix-admin Service 或管理端口。
 #
-# Prerequisites (see deploy/k8s/README.md):
-#   secret mindbase-env   : APISIX_CONSUMER_KEY, PAY_* optional
-#   secret apisix-tls     : server.crt, server.key（9443 监听证书，渲染进 ssls 资源）
-#   secret app-board-certs: dev-ca.crt（上游 app-content HTTPS 的信任锚，entrypoint 并入 CA bundle）
-#   configmap apisix-config: config.yaml / apisix.yaml.template / render-config.sh（见 README §1b）
+# 前置条件（见 docs/kubernetes/02-secrets-and-configmaps.md）：
+#   Secret mindbase-env：APISIX_CONSUMER_KEY、APISIX_MCP_KEY、APISIX_SANDBOX_KEY；PAY_* 为可选。
+#   Secret apisix-tls：server.crt、server.key（9443 监听证书，渲染到 ssls 资源）。
+#   Secret app-board-certs：dev-ca.crt（entrypoint 将其并入 /tmp/ca-bundle.crt，作为 APISIX cosocket
+#     信任存储；当前 APISIX 至 app-content/app-pay 的上游 HTTPS 仅加密、不校验证书，待 APISIX 升级后启用校验）。
+#   ConfigMap apisix-config：config.yaml、apisix.yaml.template、render-config.sh（见 docs/kubernetes/02-secrets-and-configmaps.md）。
 apiVersion: v1
 kind: Service
 metadata:
@@ -59,14 +60,31 @@ spec:
             - name: APISIX_CONSUMER_KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: APISIX_CONSUMER_KEY }
+            # 分域 M2M consumer key（internal_mcp / internal_sandbox），必须与以下组件保持一致：
+            # app-content-mcp（CONTENTMCP__UPSTREAM__API_KEY / SERVICE_API_KEY）、
+            # app-ts（CONTENT_MCP__API_KEY / SANDBOX__API_KEY）、
+            # app-sandbox（SANDBOX__AUTH__API_KEY）。使用必需 secretKeyRef：Secret 缺键时
+            # Pod 报 CreateContainerConfigError，避免静默回落共享 key 导致重复 key 覆盖。
+            # 三个 key 必须互不相同（render-config.sh 会输出告警）。
+            - name: APISIX_MCP_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: APISIX_MCP_KEY }
+            - name: APISIX_SANDBOX_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: APISIX_SANDBOX_KEY }
             - name: PAY_READONLY_KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: PAY_READONLY_KEY, optional: true }
             - name: PAY_OPS_KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: PAY_OPS_KEY, optional: true }
-            # stock apisix-docker 入口按此变量区分 standalone：true 时只跑 apisix init，
-            # 不会连接/初始化 etcd（镜像 entrypoint 也会兜底设为 true）。
+            # 渲染为 /internal/pay/* 路由的 X-Internal-Key；必须与 app-pay 的 PAY_INTERNAL_KEY
+            # 一致（留空时两侧均回落到 APISIX_CONSUMER_KEY）。
+            - name: PAY_INTERNAL_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: PAY_INTERNAL_KEY, optional: true }
+            # stock apisix-docker 入口依据此变量区分 standalone 模式：为 true 时仅执行
+            # apisix init，不连接或初始化 etcd（镜像 entrypoint 在未设置时默认设为 true）。
             - name: APISIX_STAND_ALONE
               value: "true"
             - name: HTTP_PROXY

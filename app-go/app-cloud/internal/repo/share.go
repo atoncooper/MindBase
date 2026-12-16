@@ -47,7 +47,7 @@ func (r *ShareRepo) ListByFile(db *gorm.DB, uid, fileID int64) ([]model.CloudSha
 	return rows, err
 }
 
-// ListByFolder returns the owner's active shares for one folder (1.0.16).
+// ListByFolder returns the owner's active shares for one folder.
 func (r *ShareRepo) ListByFolder(db *gorm.DB, uid, folderID int64) ([]model.CloudShare, error) {
 	var rows []model.CloudShare
 	err := db.Where("uid = ? AND folder_id = ? AND is_revoked = 0", uid, folderID).
@@ -141,7 +141,7 @@ func (r *ShareRepo) RevokeAllForFile(db *gorm.DB, fileID int64) error {
 }
 
 // RevokeAllForFolders revokes every active folder share whose folder_id hits
-// the given subtree (plan/1.0.16 §4 — force folder delete drops its shares;
+// the given subtree (force folder delete drops its shares;
 // the ids cover the whole subtree so shares pointing at a child folder die
 // together with the top-level one). Soft (non-force) folder deletes stay
 // restorable and therefore NOT revoked — a share of a trashed folder simply

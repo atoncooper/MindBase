@@ -21,7 +21,7 @@
 #
 # Prerequisites: docker compose stack for the data layer is running; run from the
 # repository root. Credentials are read from the containers' own env (never
-# printed). Use --dry-run to print the plan; --yes to actually execute.
+# printed). Use --dry-run to print the actions; --yes to actually execute.
 #
 # Usage:
 #   scripts/drop-bilibili-data.sh --dry-run

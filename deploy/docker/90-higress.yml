@@ -2,7 +2,7 @@
 # 仅当 .env 的 AI_GATEWAY__BASE_URL 指向 http://higress:8080/... 时才需要启动：
 #   docker compose --env-file ../../.env -f 90-higress.yml up -d
 # .env 已指向外部网关则跳过本文件。供应商 key 在控制台(18081)配置，持久化于 ../../data/higress
-# ⚠️ 18081 控制台公网可达，安全组务必限源 IP
+# 控制台仅绑定回环地址；远程管理通过 SSH 隧道（ssh -L 18081:127.0.0.1:18081 <host>）。
 name: mb-higress
 
 services:
@@ -18,7 +18,7 @@ services:
     ports:
       - "127.0.0.1:18080:8080"
       - "127.0.0.1:18443:8443"
-      - "18081:8001"
+      - "127.0.0.1:${HIGRESS_CONSOLE_PORT:-18081}:8001"
     volumes:
       - ../../data/higress:/data
       - ../../data/higress/logs:/var/log/proxy
@@ -36,4 +36,3 @@ networks:
   mind-base-overlay:
     external: true
     name: mind-base-overlay
-

@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 引用图弹窗（plan/1.0.25 文献 P1 item 8）：按 DOI 查询 OpenAlex 的
+ * 引用图弹窗：按 DOI 查询 OpenAlex 的
  * 被引（citedBy）/ 参考文献（references）/ 相关工作（related）。
  *
  * 后端：GET /academic/literature/citation-graph?doi=&limit=（可选能力；

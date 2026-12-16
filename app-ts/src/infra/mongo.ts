@@ -1,5 +1,5 @@
 /**
- * MongoDB connection lifecycle (plan/1.0.26 InfraDI).
+ * MongoDB connection lifecycle.
  *
  * The single place that reads `config.mongo`, creates the driver client, verifies
  * connectivity and closes it. Repositories receive the resulting MongoConnection

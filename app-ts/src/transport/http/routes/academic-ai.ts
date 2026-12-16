@@ -1,5 +1,5 @@
 /**
- * /academic/**\/ai/* Research Copilot REST surface (plan/1.0.27).
+ * /academic/**\/ai/* Research Copilot REST surface.
  *
  * Registered by the composition root only. The route layer stays thin: uid comes
  * from the gateway request context (X-Uid), request bodies are structurally
@@ -14,9 +14,9 @@
  * - POST /academic/projects/:projectId/ai/screening-suggestions {literatureIds?}
  * - POST /academic/documents/:documentId/ai/review {sectionKey?}
  * - POST /academic/documents/:documentId/ai/citation-suggestions {sectionKey?}
- * - POST /academic/projects/:projectId/literature/:ref/enrich (plan/1.0.28, no LLM:
+ * - POST /academic/projects/:projectId/literature/:ref/enrich (no LLM:
  *   best-effort DOI → abstract completion; writes entry.abstract on success)
- * - POST /academic/projects/:projectId/literature/:ref/fulltext (plan/1.0.29, no
+ * - POST /academic/projects/:projectId/literature/:ref/fulltext (no
  *   LLM: best-effort open-access full-text fetch; writes fullText/fullTextAt/
  *   fullTextSource/fullTextUrl on success)
  */
@@ -165,7 +165,7 @@ export function registerAcademicAiRoutes(app: FastifyInstance, deps: AcademicAiR
     });
   });
 
-  // ---- 2a-bis) non-LLM abstract completion (plan/1.0.28) -----------------
+  // ---- 2a-bis) non-LLM abstract completion -------------------------------
   // Best-effort: only an entry with a blank abstract + a DOI is looked up. A
   // miss/already-present answer is still 200 (enriched=false + reason), so the
   // UI never has to distinguish "no work" from an error.
@@ -177,7 +177,7 @@ export function registerAcademicAiRoutes(app: FastifyInstance, deps: AcademicAiR
     return run(reply, () => deps.copilot.enrichLiteratureAbstract(uid, projectId, ref));
   });
 
-  // ---- 2a-ter) non-LLM open-access full-text fetch (plan/1.0.29) ---------
+  // ---- 2a-ter) non-LLM open-access full-text fetch -----------------------
   // Best-effort: only an entry without full text + a DOI is fetched from the
   // layered OA sources. An already-present full text or a miss is still 200
   // (enriched=false + reason), so the UI never has to distinguish no-work from
@@ -190,7 +190,7 @@ export function registerAcademicAiRoutes(app: FastifyInstance, deps: AcademicAiR
     return run(reply, () => deps.copilot.enrichLiteratureFullText(uid, projectId, ref));
   });
 
-  // ---- 2b) AI batch literature summaries (plan/1.0.28) --------------------
+  // ---- 2b) AI batch literature summaries ---------------------------------
 
   app.post("/academic/projects/:projectId/ai/literature-summaries", async (req, reply) => {
     const uid = requireUid(reply);

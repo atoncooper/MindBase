@@ -1,5 +1,5 @@
 /**
- * Office export content model (contract: docs/office-export.md).
+ * Office export content model (contract: app-ts/src/services/office/).
  *
  * One shared, deliberately small model per format — the agent fills it, the
  * builders turn it into OOXML. Everything is plain data: no functions, no

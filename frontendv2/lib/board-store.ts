@@ -34,7 +34,7 @@ export interface MindMapDoc {
     view?: unknown;
 }
 
-/** 白板文档：Excalidraw 场景（P3 白板编辑器使用）。 */
+/** 白板文档：Excalidraw 场景（供白板编辑器使用）。 */
 export interface WhiteboardScene {
     type: "excalidraw";
     version: 1;

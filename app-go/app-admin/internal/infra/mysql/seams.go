@@ -1,7 +1,7 @@
 // Black-box test seams.
 //
 // Project convention keeps ALL test files in the top-level tests/ package
-// (docs/app-admin.md §测试), so the migration/DSN guards can no longer call the
+// (app-go/app-admin/README.md), so the migration/DSN guards can no longer call the
 // package-private helpers directly. These thin aliases exist ONLY for those
 // guards — no logic, no behavior change, and production call sites keep using
 // the lowercase helpers.

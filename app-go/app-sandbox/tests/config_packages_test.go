@@ -7,7 +7,7 @@ import (
 	"app-sandbox/internal/config"
 )
 
-// Package-layer config tests (docs/smart-sandbox.md §7): shipped defaults, the
+// Package-layer config tests (app-go/app-sandbox/README.md): shipped defaults, the
 // SANDBOX__ env mechanism and Validate's additive defaults. Disabled behavior
 // stays non-breaking.
 
@@ -36,7 +36,7 @@ func TestPackagesConfigDefaults(t *testing.T) {
 	if cfg.Packages.ModuleAliases["docx"] != "python-docx" || cfg.Packages.ModuleAliases["PIL"] != "pillow" {
 		t.Fatalf("moduleAliases = %+v", cfg.Packages.ModuleAliases)
 	}
-	// Admin "安装依赖" search defaults (docs/smart-sandbox.md §4/§11).
+	// Admin "安装依赖" search defaults (app-go/app-sandbox/README.md).
 	if cfg.Packages.SearchIndexURL != "https://pypi.org/simple/" || cfg.Packages.SearchCachePath != "/tmp/mindbase-pypi-index.txt" {
 		t.Fatalf("search index defaults = %+v", cfg.Packages)
 	}
