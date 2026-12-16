@@ -78,13 +78,17 @@ describe("PromptRegistry", () => {
     const rendered = r.render("agents/main", {
       TODAY: "2026-10-03",
       KNOWLEDGE_STATUS: "可用",
-      SCOPE_LINE: "检索范围：用户云盘文档",
+      SCOPE_LINE: "未限定云盘文件（通用助手模式）：按用户问题选择合适工具",
       CONVERSATION_SECTION: "",
       SESSION_DOCS_SECTION: "",
       MEMORY_SECTION: "",
       SKILLS_SECTION: "", // injected only when the skills subsystem is wired
     });
     expect(rendered).not.toMatch(/\{\{\w+\}\}/);
+    // 主 agent 是通用助手，默认不把对话框成「仅云盘检索」
+    expect(rendered).toContain("MindBase 通用助手");
+    expect(rendered).not.toContain("知识库助手");
+    expect(rendered).not.toContain("检索范围：");
     // chat/compress 是静态模板（无占位符）
     expect(r.render("chat/compress", {})).toContain("压缩");
   });

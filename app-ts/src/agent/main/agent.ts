@@ -14,22 +14,28 @@ import { config } from "../../config/index.js";
 import { today } from "../../utils/datetime.js";
 import { isMathIntent, isThreeDIntent } from "./math-intent.js";
 
-/** Scope description for the prompt's "current state" section. */
-function buildScopeLine(scope: SearchScope): string {
+/**
+ * Scope description for the prompt's "current state" section.
+ *
+ * Default chat is a general-purpose agent: the absence of a file restriction
+ * must not be described as "search scope = all cloud files", otherwise the
+ * model tends to treat every question as cloud-drive RAG.
+ */
+export function buildScopeLine(scope: SearchScope): string {
   if (scope.uploadUuids && scope.uploadUuids.length > 0) {
     // Include the UUIDs (bounded) so file-scoped chats can call cloud_doc_summary
     // directly instead of asking the user for an opaque identifier.
     const shown = scope.uploadUuids.slice(0, 5).join("、");
     const suffix = scope.uploadUuids.length > 5 ? " 等" : "";
-    return `限定云盘文档范围：${scope.uploadUuids.length} 个（upload_uuid：${shown}${suffix}；涉及具体文件时可调用 cloud_doc_summary）`;
+    return `当前文件限定：仅云盘检索限定在 ${scope.uploadUuids.length} 个文件（upload_uuid：${shown}${suffix}；其他工具不受限；涉及具体文件时可调用 cloud_doc_summary）`;
   }
-  return "检索范围：用户云盘文档（vector_search 按用户隔离；如涉及具体文件，可先让用户选择/打开文件以缩小范围）";
+  return "未限定云盘文件（通用助手模式）：按用户问题选择合适工具（云盘检索、联网搜索、笔记/白板、代码/沙箱、科研与可视化等），不要假定只能检索云盘或必须引用云盘来源";
 }
 
 /**
- * Main agent: cloud-drive knowledge Q&A (the only orchestrator route target).
- * The loop is handled by the generic ReactAgent factory; tools = cloud RAG retrieval +
- * save_memory + cloud/notes/office/academic tools.
+ * Main agent: general-purpose assistant (the only orchestrator route target).
+ * Cloud-drive RAG is one knowledge source among many; the loop is handled by
+ * the generic ReactAgent factory, with cloud/notes/web/code/office/academic tools.
  * System prompt lives in prompts/agents/main.md (loaded into memory at startup);
  * memory recall and session-document recall are context-layer injection, not agents.
  */

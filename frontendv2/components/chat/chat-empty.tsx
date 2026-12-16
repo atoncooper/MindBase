@@ -1,7 +1,7 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { Search, BookOpen, GitCompare, Route } from "lucide-react";
+import { Search, GitCompare, Code2, Globe } from "lucide-react";
 
 interface EmptyStateProps {
   onSuggestionClick?: (suggestion: string) => void;
@@ -10,23 +10,23 @@ interface EmptyStateProps {
 const suggestions = [
   {
     icon: Search,
-    title: "总结云盘资料",
+    title: "云盘资料总结",
     prompt: "帮我总结一下云盘里关于深度学习的文档要点",
   },
   {
-    icon: BookOpen,
-    title: "知识检索",
-    prompt: "帮我找出与机器学习相关的资料并列出关键知识点",
-  },
-  {
     icon: GitCompare,
-    title: "资料对比",
-    prompt: "对比分析几份讲同一主题的文档，看看各自的重点",
+    title: "资料检索与对比",
+    prompt: "帮我找出与机器学习相关的资料，并对比它们的重点",
   },
   {
-    icon: Route,
-    title: "学习路径",
-    prompt: "根据我的笔记和云盘资料，帮我规划一个系统的学习路径",
+    icon: Code2,
+    title: "写代码并运行",
+    prompt: "帮我写一个 Python 脚本，统计一份示例数据并画出趋势图",
+  },
+  {
+    icon: Globe,
+    title: "联网搜索与整理",
+    prompt: "搜索最近一年大模型推理优化的进展，帮我整理成学习路径",
   },
 ];
 
@@ -47,7 +47,7 @@ export function ChatEmpty({ onSuggestionClick }: EmptyStateProps) {
         transition={{ duration: 0.5, delay: 0.1, ease: [0.28, 0.11, 0.32, 1] }}
         className="mt-3 text-[13px] leading-relaxed text-[#8f8f8f] sm:text-[14px]"
       >
-        让云盘、笔记与科研资料变成可提问的知识库 · 检索、总结、对比、规划
+        通用助手：问答、检索云盘与笔记、联网搜索、写代码、科研与可视化
       </motion.p>
 
       <div className="mt-6 grid w-full grid-cols-1 gap-2.5 sm:mt-8 sm:grid-cols-2">

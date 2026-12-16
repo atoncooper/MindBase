@@ -382,9 +382,9 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sessions, setSessions] = useState<UISession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  // ---- Retrieval scope state (effective scope display + explicit override) ----
-  // Explicit "search all cloud files" override for the active session: sends
-  // scope { uploadUuids: [], inherit: false } on subsequent asks until reset.
+  // ---- File scope state (effective display + explicit no-file-scope override) ----
+  // Explicit "no file restriction" override for the active session: sends
+  // scope { uploadUuids: [], inherit: false } so later asks stop inheriting files.
   const [scopeOverrideAll, setScopeOverrideAll] = useState(false);
   // Latest `scope` SSE frame for the active turn (session-tagged so a late frame
   // from a stream the user navigated away from cannot override another session).
@@ -398,7 +398,7 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
     setScopeOverrideAll(false);
     setScopeFrame(null);
   }, []);
-  const handleSearchAllCloud = useCallback(() => {
+  const handleClearFileScope = useCallback(() => {
     setScopeOverrideAll(true);
     setScopeFrame(null);
   }, []);
@@ -1374,7 +1374,7 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
             ...(effectiveAcademicProjectId
               ? { academic_project_id: effectiveAcademicProjectId }
               : {}),
-            // 检索范围：显式文件、显式全部云盘（inherit:false）或省略以沿用历史来源；
+            // 文件范围：显式文件、显式不限文件（inherit:false）或省略以沿用历史来源；
             // 具体构造见 buildAskScope。
             ...(askScope ? { scope: askScope } : {}),
           },
@@ -2124,7 +2124,7 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
       // 切到新对话时丢弃尚未发送的排队消息（避免发到另一个会话）。
       clearQueue();
       pendingSessionRef.current = null;
-      // 新会话恢复默认检索范围：清除显式全部云盘覆盖与上一轮的 scope 帧。
+      // 新会话恢复默认：清除显式不限文件覆盖与上一轮的 scope 帧。
       resetScopeState();
       activeSessionIdRef.current = null;
       // 进入草稿：不创建服务端会话；项目选择留到第一条消息创建时写入绑定。
@@ -2151,7 +2151,7 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
     // 切换会话时丢弃队列，避免把排队消息发到另一个会话。
     clearQueue();
     pendingSessionRef.current = sessionId;
-    // 切换会话时重置检索范围覆盖，显示范围从目标会话的消息重新推导。
+    // 切换会话时重置文件范围覆盖，显示范围从目标会话的消息重新推导。
     resetScopeState();
     activeSessionIdRef.current = sessionId;
     setActiveSessionId(sessionId);
@@ -2219,7 +2219,7 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
 
   const handleClearChat = useCallback(() => {
     if (!activeSessionId) return;
-    // 清空会话后不再沿用旧来源，也不再保留显式全部云盘覆盖：显示回到全部云盘。
+    // 清空会话后不再沿用旧来源，也不再保留显式不限文件覆盖。
     resetScopeState();
     updateActiveSession((s) => ({ ...s, messages: [] }));
   }, [activeSessionId, updateActiveSession, resetScopeState]);
@@ -2390,13 +2390,13 @@ export function ChatView({ academicProjectId, uploadUuid, startNew }: ChatViewPr
         {/* Input area - bottom padding keeps clear of the iOS home indicator */}
         <div className="relative z-10 shrink-0 bg-gradient-to-t from-white via-white to-white/90 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-5">
           <div className="mx-auto max-w-[768px]">
-            {/* 检索范围：显式文件、沿用上轮来源或全部云盘，可切换并恢复默认 */}
+            {/* 文件范围：仅显式文件、沿用上轮来源或已取消限定时显示；默认通用对话不显示 */}
             <RetrievalScopeBar
               source={scopeDisplay.source}
               files={scopeDisplay.files}
               overrideActive={scopeDisplay.overrideActive}
               pinnedFile={scopeDisplay.pinnedFile}
-              onSearchAll={handleSearchAllCloud}
+              onClearFileScope={handleClearFileScope}
               onRestoreDefault={resetScopeState}
             />
             {quotaBlock && (

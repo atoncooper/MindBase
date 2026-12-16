@@ -138,11 +138,11 @@ export interface SessionDocumentDeleteResponse {
 }
 
 /**
- * 单轮对话的检索范围（POST /chat/ask/agent/stream 的 scope 字段）。三种模式：
+ * 单轮对话的文件范围（POST /chat/ask/agent/stream 的 scope 字段）。三种模式：
  * - 显式文件：uploadUuids 非空，只在这些云盘文件内检索/回答（优先级最高）；
- * - 显式全部云盘：{ uploadUuids: [], inherit: false }，不沿用历史来源；
+ * - 显式不限文件：{ uploadUuids: [], inherit: false }，不沿用历史来源（默认通用对话不传）；
  * - 默认沿用：不传 scope（或 uploadUuids 为空且未传 inherit: false），后端沿用上一条
- *   助手回答来源中的云盘文件，无来源时回退全部云盘。
+ *   助手回答来源中的云盘文件，无来源时不限定文件。
  */
 export interface ChatRequestScope {
     uploadUuids?: string[];
@@ -169,7 +169,7 @@ export interface ChatRequestPayload {
     regenerate_from_msg_id?: string;
     // 推理强度（输入框滑动选择器）：连续 0–100；旧版 min|mid|high|max 仍被后端兼容
     reasoning_effort?: number | "min" | "mid" | "high" | "max";
-    // 检索范围（模式见 ChatRequestScope）：显式文件、显式全部云盘或默认沿用历史来源。
+    // 文件范围（模式见 ChatRequestScope）：显式文件、显式不限文件或默认沿用历史来源。
     // /chat?upload_uuid=<uuid> 进入文件级问答时默认传 uploadUuids=[uuid]。
     scope?: ChatRequestScope;
 }

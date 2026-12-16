@@ -17,7 +17,7 @@ export interface AgentManifestEntry {
 
 export const MAIN_AGENT: AgentManifestEntry = {
   name: "main",
-  description: "默认知识库问答 agent：向量检索 + 工具调用来回答用户关于收藏视频/云盘文档的问题。",
+  description: "默认通用助手 agent：直接回答通用问题，并按需使用云盘检索、联网搜索、笔记/白板、代码、科研与可视化等工具。",
   subAgent: false,
 };
 
