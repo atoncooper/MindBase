@@ -52,6 +52,8 @@ export interface PreparedSummary {
   history: ChatMessage[];
   system: string;
   prompt: string;
+  /** message-history version at preparation time; absent for legacy/test repositories */
+  historyVersion?: number;
 }
 
 export interface SessionSummaryWire {
@@ -90,6 +92,17 @@ export class SessionSummaryService {
     private readonly stream: SummaryStreamFn = defaultStream,
   ) {}
 
+  /** History version for stale-generation checks (optional for lightweight test doubles). */
+  private async historyVersion(sessionId: string): Promise<number | undefined> {
+    const read = (
+      this.sessions as {
+        getHistoryVersion?: (id: string) => Promise<number>;
+      }
+    ).getHistoryVersion;
+    if (typeof read !== "function") return undefined;
+    return read.call(this.sessions, sessionId);
+  }
+
   /** Session ownership + non-empty guard (shared by the summary button and the
    * quiz-from-summary flow). Returns the session so callers can derive a title. */
   async ensureSession(uid: string, chatSessionId: string, emptyMessage = "会话暂无消息，无法总结"): Promise<ChatSession> {
@@ -124,6 +137,17 @@ export class SessionSummaryService {
 
     const first = prepared.history[0];
     const last = prepared.history[prepared.history.length - 1];
+    const currentVersion = await this.historyVersion(chatSessionId);
+    if (
+      prepared.historyVersion !== undefined &&
+      currentVersion !== undefined &&
+      currentVersion !== prepared.historyVersion
+    ) {
+      // History changed while the summary was being generated: keep the answer
+      // usable for this caller but do not persist a summary of the old branch.
+      log.info("[SESSION_SUMMARY] skip stale non-stream persist session=" + chatSessionId.slice(0, 8));
+      return content;
+    }
     try {
       await this.repo.insert({
         chatSessionId,
@@ -159,6 +183,9 @@ export class SessionSummaryService {
     if ((await this.messages.countBySession(chatSessionId)) === 0) {
       throw new SessionSummaryError(400, "会话暂无消息，无法总结");
     }
+    // Capture the version before reading so a clear/truncate after this point
+    // marks the generated summary as stale instead of persisting mixed history.
+    const historyVersion = await this.historyVersion(chatSessionId);
     const history = await this.messages.recentMessages(chatSessionId, MAX_HISTORY_MESSAGES);
     const transcript = history
       .map((m) => "【" + (m.role === "user" ? "用户" : "助手") + "】\n" + m.content.trim())
@@ -167,6 +194,7 @@ export class SessionSummaryService {
       history,
       system: this.prompts.render("agents/summary", {}),
       prompt: DEFAULT_QUERY + "\n\n<conversation>\n" + transcript + "\n</conversation>",
+      ...(historyVersion !== undefined ? { historyVersion } : {}),
     };
   }
 
@@ -206,6 +234,16 @@ export class SessionSummaryService {
     const first = prepared.history[0];
     const last = prepared.history[prepared.history.length - 1];
     const messageCount = prepared.history.length;
+    const currentVersion = await this.historyVersion(chatSessionId);
+    if (
+      prepared.historyVersion !== undefined &&
+      currentVersion !== undefined &&
+      currentVersion !== prepared.historyVersion
+    ) {
+      log.info("[SESSION_SUMMARY] skip stale persist session=" + chatSessionId.slice(0, 8));
+      yield { type: "done", summary_id: null, message_count: messageCount };
+      return;
+    }
     try {
       const saved = await this.repo.insert({
         chatSessionId,

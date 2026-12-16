@@ -20,7 +20,12 @@ import type { OcrClient } from "../doc-parser/ocr.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { AgentRuntime } from "../agent/runtime.js";
 import { createVectorSearchTool } from "../tools/chat/vector-search.js";
-import { createSaveMemoryTool } from "../tools/memory/index.js";
+import {
+  createDeleteMemoryTool,
+  createListMemoriesTool,
+  createSaveMemoryTool,
+  createUpdateMemoryTool,
+} from "../tools/memory/index.js";
 import {
   createGetNoteTool,
   createListNotesTool,
@@ -212,6 +217,7 @@ import type { SessionSummaryRepository } from "../repository/session-summaries.j
 import { MongoSessionSummaryStore } from "../repository/mongo/session-summaries.js";
 import { getAdmissionQueue } from "../services/admission.js";
 import { ContextCompressionService } from "../services/context-compression.js";
+import { DerivedContextService } from "../services/derived-context.js";
 import { generateTitle } from "../services/title.js";
 import {
   MemoryChatSessionRepository,
@@ -426,6 +432,9 @@ export async function bootstrap() {
     log.warn("[BOOT] long-term memory: memory fallback (MONGO__URI not set) — memories are lost on restart");
   }
   registry.register(createSaveMemoryTool(memoryStore));
+  registry.register(createListMemoriesTool(memoryStore));
+  registry.register(createUpdateMemoryTool(memoryStore));
+  registry.register(createDeleteMemoryTool(memoryStore));
   registry.register(createAskUserTool);
   // Interactive artifacts: declarative plot/diagram/chart/comparison specs
   // rendered by the web client with trusted components (no HTML/JS from the
@@ -1362,6 +1371,9 @@ export async function bootstrap() {
   } else {
     log.warn("[BOOT] agent contexts: memory fallback (MONGO__URI not set)");
   }
+  // Ordered derived state: bumping the session history version plus clearing
+  // rolling summaries, agent contexts and stored session summaries.
+  const derivedContext = new DerivedContextService(sessions, agentContext, summaries);
   const contextBinding: AgentContextBinding = {
     port: agentContext,
     sharedSummary: (id) => sessions.getSummary(id),
@@ -1543,6 +1555,7 @@ export async function bootstrap() {
   }, admission, chatImages, quota, usageLedger, prompts, academicContextSection, (input) =>
     codingPlanResolver({ uid: input.uid, model: input.model }),
   tempWorkspaces,
+  derivedContext,
   );
   // Per-user scheduled AI tasks (/ai-tasks): Mongo-backed repo + in-process
   // scheduler. Each run reuses ChatService in an isolated session; the memory
@@ -1679,6 +1692,7 @@ export async function bootstrap() {
     internalRag: { apiKey: config.internal.apiKey, service: ragIngestion },
     officeDocuments,
     chatStores: { sessions, messages },
+    history: derivedContext,
     chatImages,
     chatTurns,
     chatTurnNotifications,

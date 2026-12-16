@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { ChatService } from "../../../services/chat.js";
+import { ChatAccessError, type ChatService } from "../../../services/chat.js";
 import type { ChatTurnManager } from "../../../services/chat-turn-manager.js";
 import { streamChatTurn } from "../turn-stream.js";
 import type { RAGService } from "../../../rag/service.js";
@@ -33,6 +33,28 @@ import {
 const log = createLogger("HTTP");
 
 /**
+ * Reject reading/writing a chat session that belongs to another user. Returns
+ * false after sending the 404 response; throws unexpected errors.
+ */
+async function enforceSessionAccess(
+  reply: FastifyReply,
+  chat: ChatService,
+  sessionId: string,
+  uid: string,
+): Promise<boolean> {
+  try {
+    await chat.assertSessionAccess(sessionId, uid, { requireExisting: true });
+    return true;
+  } catch (err) {
+    if (err instanceof ChatAccessError) {
+      reply.status(err.status).send({ detail: err.message });
+      return false;
+    }
+    throw err;
+  }
+}
+
+/**
  * Chat routes: session document upload + the streaming ask endpoint (the frontend's
  * custom frame protocol lives here; third-party OpenAI clients use routes/openai.ts).
  * Parameter validation + delegation only — orchestration lives in ChatService.
@@ -63,7 +85,8 @@ export function registerChatRoutes(
 
   // ---- Session documents: upload / list / delete (strictly scoped to the session) ----
   app.post("/chat/documents", async (req: FastifyRequest, reply: FastifyReply) => {
-    if (!getRequestContext()?.uid) {
+    const uid = getRequestContext()?.uid;
+    if (!uid) {
       return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
     }
     let file;
@@ -80,6 +103,7 @@ export function registerChatRoutes(
     if (!sessionId) {
       return reply.status(400).send({ detail: "缺少 session_id 字段（文档只对当前会话生效）" });
     }
+    if (!(await enforceSessionAccess(reply, deps.chat, sessionId, uid))) return;
 
     let buffer: Buffer;
     try {
@@ -133,7 +157,8 @@ export function registerChatRoutes(
   // Same uri as the upload route (already covered by the APISIX chat_ts uri);
   // sessionId scoping makes a guessed id cross-session-proof. ----
   app.get("/chat/documents", async (req: FastifyRequest, reply: FastifyReply) => {
-    if (!getRequestContext()?.uid) {
+    const uid = getRequestContext()?.uid;
+    if (!uid) {
       return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
     }
     const query = (req.query ?? {}) as { session_id?: string };
@@ -141,6 +166,7 @@ export function registerChatRoutes(
     if (!sessionId) {
       return reply.status(400).send({ detail: "缺少 session_id" });
     }
+    if (!(await enforceSessionAccess(reply, deps.chat, sessionId, uid))) return;
     const docs = await deps.sessionDocs.list(sessionId);
     return {
       documents: await Promise.all(docs.map(async (d) => ({
@@ -157,7 +183,8 @@ export function registerChatRoutes(
   });
 
   app.delete("/chat/documents", async (req: FastifyRequest, reply: FastifyReply) => {
-    if (!getRequestContext()?.uid) {
+    const uid = getRequestContext()?.uid;
+    if (!uid) {
       return reply.status(401).send({ detail: "缺少用户身份（X-Uid）" });
     }
     const query = (req.query ?? {}) as { session_id?: string; id?: string };
@@ -166,6 +193,7 @@ export function registerChatRoutes(
     if (!sessionId || !id) {
       return reply.status(400).send({ detail: "缺少 session_id 或 id" });
     }
+    if (!(await enforceSessionAccess(reply, deps.chat, sessionId, uid))) return;
     // 行删除前取 key:连带清理 MinIO 里的原始文件对象
     const docs = await deps.sessionDocs.list(sessionId);
     const target = docs.find((d) => d.id === id);
@@ -288,36 +316,63 @@ export function registerChatRoutes(
       const requestedUploadUuids = Array.isArray(body.scope?.uploadUuids)
         ? body.scope.uploadUuids.filter((u): u is string => typeof u === "string" && u.trim().length > 0).slice(0, 100)
         : [];
-      const scope: SearchScope = requestedUploadUuids.length > 0 ? { uploadUuids: requestedUploadUuids } : {};
+      // `inherit: false` with no upload_uuids is the explicit "search all cloud files"
+      // choice; omitting it keeps automatic inheritance from the previous answer.
+      const scope: SearchScope = {
+        ...(requestedUploadUuids.length > 0 ? { uploadUuids: requestedUploadUuids } : {}),
+        ...(body.scope?.inherit === false ? { inherit: false } : {}),
+      };
+      const requestedSessionId = body.chat_session_id ?? body.session_id;
+      const regenerateFromMsgId =
+        typeof body.regenerate_from_msg_id === "string" && body.regenerate_from_msg_id.trim()
+          ? body.regenerate_from_msg_id.trim().slice(0, 100)
+          : undefined;
+      if (regenerateFromMsgId && !requestedSessionId) {
+        return reply.status(400).send({ detail: "重新生成需要提供会话 ID" });
+      }
+      // Ownership (and regenerate-anchor) validation before any durable/persistent
+      // side effect; foreign sessions answer 404 like nonexistent ones.
+      if (requestedSessionId) {
+        try {
+          await deps.chat.assertTurnAccess(requestedSessionId, uid, regenerateFromMsgId);
+        } catch (err) {
+          if (err instanceof ChatAccessError) return reply.status(err.status).send({ detail: err.message });
+          throw err;
+        }
+      }
 
       // Durable turn path (default in production): the run is detached from this
       // HTTP request, so disconnects/refreshes no longer cancel generation and a
       // client can re-attach via GET /chat/turns/:id/stream?after=<seq>.
       if (deps.turns) {
-        const sessionId = body.chat_session_id ?? body.session_id ?? randomUUID();
-        const turn = await deps.turns.start({
-          query,
-          sessionId,
-          uid,
-          clientKey: hashClientKey(req.ip ?? ""),
-          agentName: body.agent_name,
-          scope,
-          ...(images.length > 0 ? { images } : {}),
-          ...(Array.isArray(body.skill_ids) && body.skill_ids.some((s) => typeof s === "string")
-            ? { skillIds: body.skill_ids.filter((s): s is string => typeof s === "string") }
-            : {}),
-          ...(typeof body.coding_plan_model === "string" && body.coding_plan_model.trim()
-            ? { model: body.coding_plan_model.trim().slice(0, 200) }
-            : {}),
-          ...(requestedModel ? { chatModel: requestedModel } : {}),
-          ...(typeof body.regenerate_from_msg_id === "string" && body.regenerate_from_msg_id.trim()
-            ? { regenerateFromMsgId: body.regenerate_from_msg_id.trim().slice(0, 100) }
-            : {}),
-          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-          ...(board ? { board } : {}),
-          ...(academic ? { academicProjectId: academic.projectId } : {}),
-          requestId: (req as unknown as { requestId?: string }).requestId,
-        });
+        const sessionId = requestedSessionId ?? randomUUID();
+        let turn;
+        try {
+          turn = await deps.turns.start({
+            query,
+            sessionId,
+            uid,
+            clientKey: hashClientKey(req.ip ?? ""),
+            agentName: body.agent_name,
+            scope,
+            ...(images.length > 0 ? { images } : {}),
+            ...(Array.isArray(body.skill_ids) && body.skill_ids.some((s) => typeof s === "string")
+              ? { skillIds: body.skill_ids.filter((s): s is string => typeof s === "string") }
+              : {}),
+            ...(typeof body.coding_plan_model === "string" && body.coding_plan_model.trim()
+              ? { model: body.coding_plan_model.trim().slice(0, 200) }
+              : {}),
+            ...(requestedModel ? { chatModel: requestedModel } : {}),
+            ...(regenerateFromMsgId ? { regenerateFromMsgId } : {}),
+            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+            ...(board ? { board } : {}),
+            ...(academic ? { academicProjectId: academic.projectId } : {}),
+            requestId: (req as unknown as { requestId?: string }).requestId,
+          });
+        } catch (err) {
+          if (err instanceof ChatAccessError) return reply.status(err.status).send({ detail: err.message });
+          throw err;
+        }
         await streamChatTurn(deps.turns, turn.id, uid, 0, reply);
         return;
       }
@@ -357,7 +412,7 @@ export function registerChatRoutes(
       try {
         for await (const frame of deps.chat.askStream({
           query,
-          sessionId: body.chat_session_id ?? body.session_id,
+          sessionId: requestedSessionId,
           uid,
           // hashed IP → chat_anon daily bucket (anonymous metering)
           clientKey: hashClientKey(req.ip ?? ""),
@@ -369,9 +424,7 @@ export function registerChatRoutes(
             ? body.coding_plan_model.trim().slice(0, 200)
             : undefined,
           ...(requestedModel ? { chatModel: requestedModel } : {}),
-          ...(typeof body.regenerate_from_msg_id === "string" && body.regenerate_from_msg_id.trim()
-            ? { regenerateFromMsgId: body.regenerate_from_msg_id.trim().slice(0, 100) }
-            : {}),
+          ...(regenerateFromMsgId ? { regenerateFromMsgId } : {}),
           ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
           ...(board ? { board } : {}),
           ...(academic ? { academicProjectId: academic.projectId } : {}),

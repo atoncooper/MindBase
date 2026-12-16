@@ -287,6 +287,8 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
       ...(input.academicProjectId ? { academicProjectId: input.academicProjectId } : {}),
       ...(input.model ? { model: input.model } : {}),
       scope: input.scope,
+      ...(input.suppressDerivedContext ? { suppressDerivedContext: true } : {}),
+      ...(input.historyVersion !== undefined ? { historyVersion: input.historyVersion } : {}),
       collector,
       ...(input.signal ? { signal: input.signal } : {}),
     };
@@ -294,10 +296,11 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
 
     let system = await opts.buildSystemPrompt(input);
     const binding = input.chatSessionId ? opts.context : undefined;
+    const derivedContextEnabled = !input.suppressDerivedContext;
     let ownEntries: Awaited<ReturnType<AgentContextRepository["recent"]>> = [];
 
     // Inject own persistent context (recent distilled entries) as raw messages
-    if (binding && input.chatSessionId) {
+    if (binding && input.chatSessionId && derivedContextEnabled) {
       try {
         ownEntries = await binding.port.recent(input.chatSessionId, opts.name, config.context.recentKeep);
       } catch (err) {
@@ -328,7 +331,7 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
       : input.query;
 
     // Append context sections (own rolling summary + shared session summary) to the system prompt
-    if (binding && input.chatSessionId) {
+    if (binding && input.chatSessionId && derivedContextEnabled) {
       try {
         const [ownSummary, sharedSummary] = await Promise.all([
           binding.port.getSummary(input.chatSessionId, opts.name),
@@ -788,19 +791,23 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
     // Persist the distilled exchange into this agent's private context (write-side
     // pollution control: only task → final answer, never tool-call noise), then
     // schedule its own compression.
-    if (binding && input.chatSessionId && !aborted && fullText.trim()) {
+    if (binding && input.chatSessionId && derivedContextEnabled && !aborted && fullText.trim()) {
       const now = Date.now();
       try {
-        await binding.port.append(input.chatSessionId, opts.name, {
-          role: "user",
-          content: input.query.slice(0, 2000),
-          createdAt: now,
-        });
-        await binding.port.append(input.chatSessionId, opts.name, {
-          role: "assistant",
-          content: fullText.slice(0, 4000),
-          createdAt: now,
-        });
+        const appendOptions =
+          input.historyVersion !== undefined ? { historyVersion: input.historyVersion } : undefined;
+        await binding.port.append(
+          input.chatSessionId,
+          opts.name,
+          { role: "user", content: input.query.slice(0, 2000), createdAt: now },
+          appendOptions,
+        );
+        await binding.port.append(
+          input.chatSessionId,
+          opts.name,
+          { role: "assistant", content: fullText.slice(0, 4000), createdAt: now },
+          appendOptions,
+        );
         binding.compression?.scheduleAgent(input.chatSessionId, opts.name, binding.port);
       } catch (err) {
         createLogger("AGENT").warn(`[AGENT/${opts.name}] own-context persist failed: ${err instanceof Error ? err.message : err}`);

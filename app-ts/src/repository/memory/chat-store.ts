@@ -5,6 +5,7 @@ import type {
   ConversationSummary,
   MessageRepository,
 } from "../persistence.js";
+import { SessionOwnershipError } from "../persistence.js";
 import type { ChatSession } from "../persistence.js";
 import type { Source } from "../../context/types.js";
 
@@ -14,18 +15,27 @@ export class MemoryChatSessionRepository implements ChatSessionRepository {
   private readonly summaries = new Map<string, ConversationSummary>();
 
   async getOrCreate(sessionId: string, uid?: string): Promise<ChatSession> {
-    let s = this.sessions.get(sessionId);
-    if (!s) {
-      s = { id: sessionId, uid, createdAt: Date.now(), updatedAt: Date.now() };
-      this.sessions.set(sessionId, s);
+    const existing = this.sessions.get(sessionId);
+    if (existing) {
+      if (existing.uid !== uid) throw new SessionOwnershipError(sessionId);
+      return existing;
     }
-    return s;
+    const created: ChatSession = { id: sessionId, uid, createdAt: Date.now(), updatedAt: Date.now(), historyVersion: 0 };
+    this.sessions.set(sessionId, created);
+    return created;
   }
 
   async get(sessionId: string, uid?: string): Promise<ChatSession | undefined> {
     const s = this.sessions.get(sessionId);
     if (!s) return undefined;
     if (uid !== undefined && s.uid !== uid) return undefined;
+    return s;
+  }
+
+  async assertOwnedOrAbsent(sessionId: string, uid?: string): Promise<ChatSession | undefined> {
+    const s = this.sessions.get(sessionId);
+    if (!s) return undefined;
+    if (s.uid !== uid) throw new SessionOwnershipError(sessionId);
     return s;
   }
 
@@ -58,6 +68,7 @@ export class MemoryChatSessionRepository implements ChatSessionRepository {
   async delete(sessionId: string, uid?: string): Promise<boolean> {
     const s = this.sessions.get(sessionId);
     if (!s || (uid !== undefined && s.uid !== uid)) return false;
+    this.summaries.delete(sessionId);
     return this.sessions.delete(sessionId);
   }
 
@@ -67,6 +78,32 @@ export class MemoryChatSessionRepository implements ChatSessionRepository {
 
   async saveSummary(sessionId: string, summary: ConversationSummary): Promise<void> {
     this.summaries.set(sessionId, summary);
+  }
+
+  async getHistoryVersion(sessionId: string): Promise<number> {
+    return this.sessions.get(sessionId)?.historyVersion ?? 0;
+  }
+
+  async bumpHistoryVersion(sessionId: string): Promise<number> {
+    const s = this.sessions.get(sessionId);
+    if (!s) return 0;
+    s.historyVersion = (s.historyVersion ?? 0) + 1;
+    return s.historyVersion;
+  }
+
+  async clearSummary(sessionId: string): Promise<void> {
+    this.summaries.delete(sessionId);
+  }
+
+  async saveSummaryIfVersion(
+    sessionId: string,
+    summary: ConversationSummary,
+    expectedVersion: number,
+  ): Promise<boolean> {
+    const current = this.sessions.get(sessionId)?.historyVersion ?? 0;
+    if (current !== expectedVersion) return false;
+    this.summaries.set(sessionId, { ...summary, historyVersion: expectedVersion });
+    return true;
   }
 }
 
@@ -139,6 +176,17 @@ export class MemoryMessageRepository implements MessageRepository {
       .filter((m) => m.sessionId === sessionId && m.status === "done")
       .sort((a, b) => a.createdAt - b.createdAt);
     return all.slice(-limit);
+  }
+
+  async recentMessagesBefore(
+    sessionId: string,
+    anchorMsgId: string,
+    limit: number,
+  ): Promise<ChatMessage[] | undefined> {
+    const anchor = this.messages.get(anchorMsgId);
+    if (!anchor || anchor.sessionId !== sessionId) return undefined;
+    const before = this.doneIn(sessionId).filter((m) => m.createdAt < anchor.createdAt);
+    return before.slice(-limit);
   }
 
   async getMessage(messageId: string): Promise<ChatMessage | undefined> {

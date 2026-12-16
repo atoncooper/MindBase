@@ -12,6 +12,12 @@ export interface ChatSession {
   /** bumped whenever a message lands in the session (Python last_message_at) */
   lastMessageAt?: number;
   /**
+   * Monotonic version of the message history. Bumped on every turn start and on
+   * destructive history mutations (clear / truncate / regenerate / delete); used
+   * to reject stale derived state (rolling summary, background compression).
+   */
+  historyVersion?: number;
+  /**
    * 科研项目绑定（新建会话时可选）：会话级持久化，使「在对话中继续 / 回到历史会话」
    * 仍保留科研项目上下文；缺省 = 普通对话。每轮请求仍可用 academic_project_id 覆盖。
    */
@@ -59,12 +65,38 @@ export interface ConversationSummary {
   /** number of done messages already covered by the summary (they are excluded from recompression) */
   summarizedCount: number;
   updatedAt: number;
+  /** history version the summary was built against (absent on legacy rows) */
+  historyVersion?: number;
+}
+
+/**
+ * Thrown when a caller tries to use an existing session owned by a different
+ * user (or an owned session without matching identity). HTTP layers map this
+ * to 404 so session existence is not leaked.
+ */
+export class SessionOwnershipError extends Error {
+  constructor(readonly sessionId: string) {
+    super("会话不存在");
+    this.name = "SessionOwnershipError";
+  }
 }
 
 export interface ChatSessionRepository {
+  /**
+   * Return the existing session when owned by the caller, create it only when
+   * absent, and throw SessionOwnershipError when an existing session belongs to
+   * another owner. Anonymous callers (uid undefined) may only reuse anonymous
+   * sessions.
+   */
   getOrCreate(sessionId: string, uid?: string): Promise<ChatSession>;
   /** undefined when the session does not exist (no implicit create) */
   get(sessionId: string, uid?: string): Promise<ChatSession | undefined>;
+  /**
+   * Ownership guard for entry points that must validate before any write:
+   * returns the existing session when owned, undefined when absent, and throws
+   * SessionOwnershipError when the session exists with a different owner.
+   */
+  assertOwnedOrAbsent(sessionId: string, uid?: string): Promise<ChatSession | undefined>;
   touch(sessionId: string): Promise<void>;
   rename(sessionId: string, title: string): Promise<void>;
   /** Bind/unbind the session's research project (undefined = 普通对话). */
@@ -74,6 +106,18 @@ export interface ChatSessionRepository {
   delete(sessionId: string, uid?: string): Promise<boolean>;
   getSummary(sessionId: string): Promise<ConversationSummary | undefined>;
   saveSummary(sessionId: string, summary: ConversationSummary): Promise<void>;
+  /** Current message-history version (0 when the session does not exist yet). */
+  getHistoryVersion(sessionId: string): Promise<number>;
+  /** Increment and return the message-history version; no-op when the session is absent. */
+  bumpHistoryVersion(sessionId: string): Promise<number>;
+  /** Remove the rolling conversation summary (used when history is cleared/truncated). */
+  clearSummary(sessionId: string): Promise<void>;
+  /**
+   * Conditional summary write: saves only when the current history version still
+   * equals expectedVersion. Returns false when the history changed while the
+   * summary was being generated (stale compression result must be discarded).
+   */
+  saveSummaryIfVersion(sessionId: string, summary: ConversationSummary, expectedVersion: number): Promise<boolean>;
 }
 
 export interface MessageRepository {
@@ -101,6 +145,13 @@ export interface MessageRepository {
     },
   ): Promise<void>;
   recentMessages(sessionId: string, limit: number): Promise<ChatMessage[]>;
+  /**
+   * Done messages strictly before the anchor message, in chronological order
+   * (at most the last `limit`). Returns undefined when the anchor does not
+   * exist in the session. Used to build a regeneration context from history
+   * that excludes the replaced turn and everything after it.
+   */
+  recentMessagesBefore(sessionId: string, anchorMsgId: string, limit: number): Promise<ChatMessage[] | undefined>;
   getMessage(messageId: string): Promise<ChatMessage | undefined>;
   /** total count of done messages in the session (for compression threshold checks) */
   countDone(sessionId: string): Promise<number>;

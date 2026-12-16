@@ -68,4 +68,9 @@ export class MongoSessionSummaryStore implements SessionSummaryRepository {
     const doc = await this.coll.findOne({ chatSessionId, uid }, { sort: { createdAt: -1 } });
     return doc ? toDoc(doc) : undefined;
   }
+
+  async deleteBySession(chatSessionId: string): Promise<number> {
+    const res = await this.coll.deleteMany({ chatSessionId });
+    return res.deletedCount;
+  }
 }

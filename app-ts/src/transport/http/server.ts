@@ -112,6 +112,8 @@ export interface BuildServerOptions {
   /** chat session/message stores (exposed as /chat/sessions + /chat/history REST);
    * optional — tests that don't exercise the session routes may omit it */
   chatStores?: { sessions: ChatSessionRepository; messages: MessageRepository };
+  /** derived-state invalidator used when history is cleared/truncated/deleted */
+  history?: import("../../services/derived-context.js").ChatHistoryInvalidator;
   /** durable chat image storage (MinIO); absent → history returns legacy inline data URLs */
   chatImages?: import("../../repository/chat-images.js").ChatImageStorage;
   /** durable turn runner (resume / background / notifications); absent = inline SSE */
@@ -330,7 +332,13 @@ export async function buildServer(opts: BuildServerOptions) {
     registerSkillsRoutes(app, opts.skills);
   }
   if (opts.chatStores) {
-    registerChatSessionRoutes(app, { sessions: opts.chatStores.sessions, messages: opts.chatStores.messages, chatImages: opts.chatImages, sessionDocs: opts.sessionDocs });
+    registerChatSessionRoutes(app, {
+      sessions: opts.chatStores.sessions,
+      messages: opts.chatStores.messages,
+      chatImages: opts.chatImages,
+      sessionDocs: opts.sessionDocs,
+      history: opts.history,
+    });
   }
   if (opts.academic) {
     registerAcademicRoutes(app, {

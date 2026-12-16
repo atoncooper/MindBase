@@ -9,6 +9,14 @@ export interface AgentInvokeInput {
   /** Academic project context for this turn (research workbench); propagated to tools (plan_and_run tags its run). */
   academicProjectId?: string;
   scope: SearchScope;
+  /**
+   * Regeneration: suppress derived context (rolling conversation/agent summaries,
+   * pre-anchor agent memory) and do not append new agent-context entries; the
+   * branch becomes committed only when the caller replaces the old turn.
+   */
+  suppressDerivedContext?: boolean;
+  /** Message-history version of the current turn; recorded with agent-context appends. */
+  historyVersion?: number;
   /** Recent conversation history (excluding the current query) */
   history: Array<{ role: "user" | "assistant"; content: string; images?: string[] }>;
   /** Client-supplied system directives appended to the agent's own system prompt (OpenAI-compat endpoint) */

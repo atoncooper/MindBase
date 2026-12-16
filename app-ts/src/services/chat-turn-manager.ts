@@ -85,6 +85,16 @@ export class ChatTurnManager {
 
   /** Persist the turn + synthetic turn frame, then start the background run. */
   async start(input: StartTurnInput): Promise<ChatTurn> {
+    // Ownership + regenerate-anchor guard before creating any durable rows.
+    // Optional call keeps lightweight test doubles without the method working.
+    const assertTurnAccess = (
+      this.options.chat as {
+        assertTurnAccess?: (sessionId: string, uid: string | undefined, regenerateFromMsgId?: string) => Promise<void>;
+      }
+    ).assertTurnAccess;
+    if (typeof assertTurnAccess === "function") {
+      await assertTurnAccess.call(this.options.chat, input.sessionId, input.uid, input.regenerateFromMsgId);
+    }
     const now = Date.now();
     const turn: ChatTurn = {
       id: randomUUID(),

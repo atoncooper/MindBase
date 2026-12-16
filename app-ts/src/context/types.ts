@@ -5,6 +5,12 @@
 export interface SearchScope {
   /** Cloud-drive file scope (narrowing the caller's own drive) */
   uploadUuids?: string[];
+  /**
+   * Explicit client intent for history inheritance. When false and uploadUuids
+   * is empty the turn searches the whole cloud drive instead of inheriting the
+   * files cited by the last answer. Absent = auto-inherit.
+   */
+  inherit?: boolean;
 }
 
 export interface Source {
@@ -159,6 +165,10 @@ export interface ToolRunContext {
   /** Resolved model for this turn (main + delegated agents); absent = gateway. */
   model?: import("ai").LanguageModel;
   scope: SearchScope;
+  /** Regeneration: the turn runs against the pre-anchor branch; derived context is suppressed. */
+  suppressDerivedContext?: boolean;
+  /** Message-history version of the current turn (for agent-context append/commit checks). */
+  historyVersion?: number;
   collector: ResultCollector;
   /** Turn-level cancellation (client disconnect / aborted turn). Tools with
    * long-running I/O must forward it; the runtime also uses it to abort the

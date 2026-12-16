@@ -21,4 +21,12 @@ export class MemorySessionSummaryStore implements SessionSummaryRepository {
       .filter((d) => d.chatSessionId === chatSessionId && d.uid === uid)
       .sort((a, b) => b.createdAt - a.createdAt)[0];
   }
+
+  async deleteBySession(chatSessionId: string): Promise<number> {
+    const before = this.docs.length;
+    for (let i = this.docs.length - 1; i >= 0; i -= 1) {
+      if (this.docs[i].chatSessionId === chatSessionId) this.docs.splice(i, 1);
+    }
+    return before - this.docs.length;
+  }
 }

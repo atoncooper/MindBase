@@ -51,6 +51,10 @@ import type { Artifact, InteractionPayload, PlanSnapshot, Source } from "../cont
  * error frame: may carry `code` ("QUOTA_EXCEEDED" | "COST_GUARD") + `detail`
  * {kind, used, limit, resetAt, tier, upgradeSku} — the frontend renders an
  * upgrade card off the code; older clients ignore them.
+ *
+ * scope frame: the effective retrieval scope of this turn — explicit file
+ * selection, inherited from the previous answer's sources, or all cloud files.
+ * Emitted before agent output so the UI can show/clear the files in use.
  */
 export type SseFrame =
   | { type: "turn"; turn_id: string; session_id: string }
@@ -82,6 +86,10 @@ export type SseFrame =
   | { type: "delegate"; agent: string; status: "start" | "done"; active: number; index: number }
   | { type: "plan"; plan: PlanSnapshot }
   | { type: "queue"; position: number; waitedMs: number }
+  | {
+      type: "scope";
+      scope: { uploadUuids: string[]; source: "explicit" | "inherited" | "all" };
+    }
   | { type: "reset" }
   | { type: "retry"; attempt: number; maxAttempts: number; delayMs: number; message: string }
   | { type: "usage"; usage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } }

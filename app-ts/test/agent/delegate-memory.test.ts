@@ -66,17 +66,22 @@ describe("memory 上下文注入", () => {
 
   it("命中检索时渲染记忆区段", async () => {
     const store = new MemoryMemoryStore();
-    await store.add(1, "用户偏好深色主题");
+    await store.add(1, "用户偏好深色主题", ["主题"], { kind: "preference", source: "user" });
     const section = await buildMemorySection(store, 1, "主题偏好");
     expect(section).toContain("用户长期记忆");
     expect(section).toContain("深色主题");
+    expect(section).toContain("长期偏好");
+    expect(section).toContain("来源：用户明确");
+    expect(section).toContain("可信度：高");
+    expect(section).toMatch(/记录于 \d{4}-\d{2}-\d{2}/);
+    expect(section).toContain("用户当前消息");
   });
 
-  it("检索未命中回退最近记忆", async () => {
+  it("检索未命中时不注入记忆（不回退最近条目）", async () => {
     const store = new MemoryMemoryStore();
     await store.add(1, "用户在杭州工作");
     const section = await buildMemorySection(store, 1, "完全无关的查询词");
-    expect(section).toContain("杭州");
+    expect(section).toBe("");
   });
 });
 
@@ -95,6 +100,9 @@ describe("save_memory tool", () => {
     await tool.execute({ content: "用户偏好深色主题", tags: ["偏好"] }, ctx);
     const section = await buildMemorySection(store, 42, "主题偏好");
     expect(section).toContain("深色主题");
+    expect(section).toContain("项目事实");
+    expect(section).toContain("来源：助手记录");
+    expect(section).toContain("可信度：中");
   });
 });
 
