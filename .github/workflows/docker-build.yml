@@ -45,6 +45,10 @@ jobs:
             dockerfile: app-go/app-content-mcp/Dockerfile
             image: atoncooper/mind-base-app-content-mcp
             name: app-content-mcp
+          - context: ./app-go/app-sandbox
+            dockerfile: app-go/app-sandbox/Dockerfile
+            image: atoncooper/mind-base-app-sandbox
+            name: app-sandbox
           - context: ./apisix
             dockerfile: apisix/Dockerfile
             image: atoncooper/mind-base-apisix
