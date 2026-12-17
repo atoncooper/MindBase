@@ -75,19 +75,19 @@ spec:
           # 通过后 readiness/liveness 立即接管，不再需要 initialDelaySeconds 硬编码
           startupProbe:
             exec:
-              command: ["sh", "-c", "mysqladmin ping -h localhost -u root -p$(MYSQL_ROOT_PASSWORD)"]
+              command: ["sh", "-c", "MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysqladmin ping -h localhost -u root --silent"]
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 18
           readinessProbe:
             exec:
-              command: ["sh", "-c", "mysqladmin ping -h localhost -u root -p$(MYSQL_ROOT_PASSWORD)"]
+              command: ["sh", "-c", "MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysqladmin ping -h localhost -u root --silent"]
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 12
           livenessProbe:
             exec:
-              command: ["sh", "-c", "mysqladmin ping -h localhost -u root -p$(MYSQL_ROOT_PASSWORD)"]
+              command: ["sh", "-c", "MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysqladmin ping -h localhost -u root --silent"]
             periodSeconds: 30
             timeoutSeconds: 5
           resources:
@@ -108,4 +108,5 @@ spec:
         accessModes: ["ReadWriteOnce"]
         resources:
           requests:
+            # PVC 请求为必填；local-path 默认不限制目录实际用量。
             storage: 10Gi

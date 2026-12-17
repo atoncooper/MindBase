@@ -22,7 +22,7 @@ interactive-timeout              = 600
 # 显式固定 utf8mb4，避免基础镜像升级改变默认排序规则导致索引漂移。
 character-set-server             = utf8mb4
 collation-server                 = utf8mb4_0900_ai_ci
-character-set-client-handshake  = FALSE
+# 客户端连接字符集由连接器协商；服务端默认字符集保持 utf8mb4。
 # 容器内默认 TZ=UTC；显式固定，防止宿主/镜像时区变化让 DATETIME 语义漂移。
 default-time-zone                = '+00:00'
 
