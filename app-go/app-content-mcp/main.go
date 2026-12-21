@@ -29,6 +29,7 @@ import (
 	"app-content-mcp/internal/keyauth"
 	"app-content-mcp/internal/logger"
 	"app-content-mcp/internal/metrics"
+	"app-content-mcp/internal/oauthverify"
 	"app-content-mcp/internal/serve"
 
 	"github.com/mark3labs/mcp-go/server"
@@ -116,9 +117,22 @@ func serveHTTP(ctx context.Context, cfg *config.Config, mcpServer *server.MCPSer
 		CacheTTL:         cfg.KeyService.CacheTTL,
 		NegativeCacheTTL: cfg.KeyService.NegativeCacheTTL,
 	})
+	// OAuth 2.1 Resource Server: opaque mbo_at_ access tokens are validated
+	// through app-user RFC 7662 introspection. Disabled when the OAuth config
+	// is incomplete (empty client secret); API Key verification is unaffected.
+	oauthVerifier := oauthverify.NewHTTPVerifier(oauthverify.Config{
+		Issuer:           cfg.OAuth.Issuer,
+		ResourceURL:      cfg.OAuth.ResourceURL,
+		IntrospectionURL: cfg.OAuth.IntrospectionURL,
+		ClientID:         cfg.OAuth.ClientID,
+		ClientSecret:     cfg.OAuth.ClientSecret,
+		CacheTTL:         cfg.OAuth.CacheTTL,
+		NegativeCacheTTL: cfg.OAuth.NegativeCacheTTL,
+		Timeout:          cfg.OAuth.Timeout,
+	})
 	srv := &http.Server{
 		Addr:              cfg.Server.HTTPAddr,
-		Handler:           serve.NewHandlerWithVerifier(cfg, mcpServer, verifier),
+		Handler:           serve.NewHandlerWithVerifier(cfg, mcpServer, verifier, oauthVerifier),
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
 		ReadTimeout:       cfg.Server.ReadTimeout,
 		IdleTimeout:       cfg.Server.IdleTimeout,

@@ -168,6 +168,13 @@ services:
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - APPSETTINGS__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - APP_CLOUD_API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
+      # MCP OAuth 2.1 授权服务器（AS；docs/architecture/mcp-oauth.md）。公开 origin 默认 https://localhost，
+      # 对外部署时用同名环境变量覆盖为实际公开 origin；secret 为空 = 内省客户端不注册（OAuth 禁用）。
+      - APPAUTH__MCP_OAUTH__ISSUER=${MCP_OAUTH_ISSUER:-https://localhost}
+      - APPAUTH__MCP_OAUTH__API_BASE_URL=${MCP_OAUTH_API_BASE_URL:-https://localhost/mindbase/api/v1}
+      - APPAUTH__MCP_OAUTH__AUTHORIZATION_PAGE_URL=${MCP_OAUTH_AUTHORIZATION_PAGE_URL:-https://localhost/oauth/authorize}
+      - APPAUTH__MCP_OAUTH__RESOURCE=${MCP_OAUTH_RESOURCE_URL:-https://localhost/mindbase/api/v1/mcp}
+      - APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET=${MCP_OAUTH_RESOURCE_SERVER_SECRET:-}
       - APPSETTINGS__LOG__OUTPUT=both
       - REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
       - TLS__CERT_FILE=/certs/server.crt
@@ -363,6 +370,14 @@ services:
       - CONTENTMCP__SERVER__SERVICE_API_KEY=${CONTENT_MCP_SERVICE_KEY:-${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}}
       # 动态 MCP API Key 校验（app-admin 内部接口）；空 = 仅兼容旧静态 key
       - CONTENTMCP__KEYSERVICE__API_KEY=${MCP_KEY_VERIFY_KEY:-}
+      # MCP OAuth 2.1 Resource Server（RS；app-user 作 AS）。secret 为空 = OAuth 校验禁用，
+      # 既有 API Key / 静态 Bearer 仍可用；内省经 Compose 内网 HTTPS 直连 app-user。
+      - CONTENTMCP__OAUTH__ISSUER=${MCP_OAUTH_ISSUER:-https://localhost}
+      - CONTENTMCP__OAUTH__RESOURCE_URL=${MCP_OAUTH_RESOURCE_URL:-https://localhost/mindbase/api/v1/mcp}
+      - CONTENTMCP__OAUTH__RESOURCE_METADATA_URL=${MCP_OAUTH_RESOURCE_METADATA_URL:-https://localhost/.well-known/oauth-protected-resource}
+      - CONTENTMCP__OAUTH__INTROSPECTION_URL=https://app-user:8006/oauth/introspect
+      - CONTENTMCP__OAUTH__CLIENT_ID=mcp-resource-server
+      - CONTENTMCP__OAUTH__CLIENT_SECRET=${MCP_OAUTH_RESOURCE_SERVER_SECRET:-}
       - CONTENTMCP__SERVER__TLS__ENABLED=true
       - CONTENTMCP__SERVER__TLS__CERT_FILE=/app/certs/server.crt
       - CONTENTMCP__SERVER__TLS__KEY_FILE=/app/certs/server.key

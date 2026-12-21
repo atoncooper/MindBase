@@ -57,6 +57,15 @@ func TestRouteParity(t *testing.T) {
 			"GET /auth/devices",
 			"GET /auth/security",
 			"POST /auth/google/bind",
+			// Built-in OAuth 2.1 authorization server (inbound MCP auth).
+			"GET /.well-known/oauth-authorization-server",
+			"GET /.well-known/openid-configuration",
+			"GET /oauth/authorize",
+			"POST /oauth/authorize",
+			"POST /oauth/introspect",
+			"POST /oauth/register",
+			"POST /oauth/revoke",
+			"POST /oauth/token",
 		}},
 		{"settings", "8015", settingsEngine, []string{
 			"GET /health",

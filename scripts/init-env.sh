@@ -62,6 +62,9 @@ while mcp_key_verify_key in (shared_key, mcp_key, sandbox_key, content_mcp_servi
 mcp_key_issue_key = tok(32)
 while mcp_key_issue_key in (shared_key, mcp_key, sandbox_key, content_mcp_service_key, mcp_key_verify_key):
     mcp_key_issue_key = tok(32)
+mcp_oauth_resource_server_secret = tok(32)
+while mcp_oauth_resource_server_secret in (shared_key, mcp_key, sandbox_key, content_mcp_service_key, mcp_key_verify_key, mcp_key_issue_key):
+    mcp_oauth_resource_server_secret = tok(32)
 values = {
     'APISIX_CONSUMER_KEY': shared_key,
     'APISIX_MCP_KEY': mcp_key,
@@ -69,6 +72,7 @@ values = {
     'CONTENT_MCP_SERVICE_KEY': content_mcp_service_key,
     'MCP_KEY_VERIFY_KEY': mcp_key_verify_key,
     'MCP_KEY_ISSUE_KEY': mcp_key_issue_key,
+    'MCP_OAUTH_RESOURCE_SERVER_SECRET': mcp_oauth_resource_server_secret,
     'AI_GATEWAY__API_KEY': tok(32),
     'PAY_READONLY_KEY': tok(24),
     'PAY_OPS_KEY': tok(24),

@@ -29,5 +29,6 @@ export * from "./preferences";
 export * from "./quota";
 
 export * from "./mcp";
+export * from "./oauth";
 
 export * from "./ai-tasks";

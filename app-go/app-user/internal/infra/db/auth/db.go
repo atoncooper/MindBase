@@ -35,6 +35,10 @@ var ownedTables = []string{
 	"login_attempts",
 	"user_password_history",
 	"user_security_events",
+	// Built-in OAuth 2.1 authorization server for app-content-mcp (inbound).
+	"oauth_clients",
+	"oauth_codes",
+	"oauth_tokens",
 }
 
 // Migrate creates the auth schema if (and only if) it does not exist yet.
@@ -203,6 +207,55 @@ func schemaDDL() []string {
 			created_at datetime     not null,
 			index idx_use_uid_created (uid, created_at),
 			constraint user_security_events_ibfk_1 foreign key (uid) references users (uid)
+		)`,
+		// Built-in OAuth 2.1 authorization server (RFC 6749/6749+/7591/7662/7009)
+		// for the public app-content-mcp MCP endpoint. Only SHA-256 hashes of
+		// codes/tokens are stored; DCR clients are public (no secret hash).
+		`create table if not exists oauth_clients (
+			client_id                  varchar(64)  not null primary key,
+			client_name                varchar(100) not null default '',
+			token_endpoint_auth_method varchar(32)  not null default 'none',
+			secret_hash                char(64)     null,
+			redirect_uris              text         not null,
+			scopes                     text         not null,
+			grant_types                varchar(128) not null default '',
+			created_at                 datetime     not null,
+			updated_at                 datetime     not null
+		)`,
+		`create table if not exists oauth_codes (
+			code_hash             char(64)     not null primary key,
+			client_id             varchar(64)  not null,
+			uid                   bigint       not null,
+			redirect_uri          varchar(500) not null,
+			scope                 text         not null,
+			resource              varchar(500) not null,
+			code_challenge        varchar(128) not null,
+			code_challenge_method varchar(10)  not null default 'S256',
+			expires_at            datetime     not null,
+			used_at               datetime     null,
+			created_at            datetime     not null,
+			index ix_oauth_codes_expires (expires_at),
+			index ix_oauth_codes_client (client_id)
+		)`,
+		`create table if not exists oauth_tokens (
+			id                 bigint auto_increment primary key,
+			token_id           varchar(32)  not null,
+			client_id          varchar(64)  not null,
+			uid                bigint       null,
+			grant_type         varchar(32)  not null,
+			scope              text         not null,
+			resource           varchar(500) not null,
+			access_hash        char(64)     not null,
+			refresh_hash       char(64)     null,
+			expires_at         datetime     not null,
+			refresh_expires_at datetime     null,
+			revoked_at         datetime     null,
+			created_at         datetime     not null,
+			constraint uq_oauth_tokens_token_id unique (token_id),
+			constraint uq_oauth_tokens_access unique (access_hash),
+			constraint uq_oauth_tokens_refresh unique (refresh_hash),
+			index ix_oauth_tokens_client (client_id),
+			index ix_oauth_tokens_expires (expires_at)
 		)`,
 	}
 }

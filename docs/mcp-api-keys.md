@@ -2,6 +2,8 @@
 
 MCP API Key 用于 app-content-mcp 的入站鉴权，与 app-content-mcp 访问 APISIX 的上游 key 相互独立。本文说明凭据模型、调用方式、管理台操作、内部签发、校验（内省）链路和迁移方式。
 
+> **OAuth 2.1 与 API Key 并存**：除本文的 API Key 外，app-content-mcp 还支持标准 MCP OAuth 2.1（app-user 作授权服务器，app-content-mcp 作资源服务器），供支持 OAuth 发现/授权的 MCP 客户端以用户身份或预注册机密客户端身份访问 `/mcp` 与 `/mcp/keys/verify`。两条鉴权链路相互独立：OAuth 未配置/不可用时 API Key 不受影响；OAuth token 只在 OAuth 已启用且为 `mbo_at_` 前缀时触发内省。OAuth 端点、scope、客户端与部署见 [MCP OAuth 2.1 授权](architecture/mcp-oauth.md)。
+
 ## 凭据模型
 
 | 凭据 | 用途 | 配置 | 说明 |
@@ -12,6 +14,7 @@ MCP API Key 用于 app-content-mcp 的入站鉴权，与 app-content-mcp 访问 
 | 服务 Key（`callerType=service`） | 受信内部调用方（如 app-ts） | 管理台“MCP Key”页或内部签发 API；请求头 `apikey: <key>` | 绑定调用方身份与工具白名单；仍需 `X-Uid` 指定实际操作的用户 |
 | 外部 Key（`callerType=external`） | 外部 MCP 宿主/脚本（单用户） | 管理台“MCP Key”页或内部签发 API；请求头 `Authorization: Bearer <key>` | 固定绑定一个用户 UID（`boundUid`）和工具白名单；调用方自填的 `X-Uid` 不生效 |
 | 第三方服务 Key（`callerType=third_party`） | 可信第三方服务（可代表多个用户） | 管理台“MCP Key”页或内部签发 API；请求头 `Authorization: Bearer <key>` 或 `apikey: <key>` | **不绑定 UID**；每次请求必须带有效 `X-Uid` 指定代表的用户；仍需工具白名单与过期时间（推荐） |
+| OAuth access token（`mbo_at_` 前缀） | 经 OAuth 2.1 授权的 MCP 客户端（用户授权码或预注册机密 `client_credentials`） | app-user `POST /oauth/token` 签发（见 [MCP OAuth 2.1 授权](architecture/mcp-oauth.md)）；请求头 `Authorization: Bearer <access_token>` | 不透明 token，由 app-content-mcp 调 app-user `/oauth/introspect` 校验；工具白名单来自 token 的 `mcp:tool:*` scope；与 API Key 并存 |
 
 管理台 / 内部签发 API 生成的 Key 格式为 `mcm_` 加 32 字节随机数（base64url）。明文只在创建或轮换响应中出现一次，之后只保留前缀用于识别。
 
@@ -22,9 +25,12 @@ MCP API Key 用于 app-content-mcp 的入站鉴权，与 app-content-mcp 访问 
 | `service` | `apikey: <key>` | 必填 `X-Uid`，来自调用方 | 内部服务（app-ts 等） |
 | `external` | `Authorization: Bearer <key>` | 固定 `boundUid`；请求里的 `X-Uid` 被忽略 | 外部单用户宿主 / CLI / 脚本 |
 | `third_party` | `Authorization: Bearer <key>` **或** `apikey: <key>` | 必填 `X-Uid`，每次请求可不同 | 可信第三方服务（代用户调用） |
+| `oauth` | `Authorization: Bearer <mbo_at_ access_token>` | `authorization_code` token（及带 `bound_uid` 的 `client_credentials` token）固定为 token 内 uid，请求 `X-Uid` 被忽略；无绑定 `client_credentials` token 必填 `X-Uid` | 支持 OAuth 2.1 的 MCP 客户端 / 预注册机密服务 |
 
 - 三种动态 Key 都必须带非空 `allowedTools`（1..64 个工具名）；`tools/list` 只返回白名单内工具，`tools/call` 对白名单外工具返回拒绝信息，`board://` 资源读取同样受限。
 - `apikey` 请求头存在时优先按服务模式鉴权，未通过不会回落到 `Authorization`：`service` / `third_party` Key 可用 `apikey`；`external` 只能走 Bearer。`third_party` 是唯一两种头都能使用的类型。
+- Bearer 路径的凭据解析顺序：先比对旧静态 Bearer token；未命中且 OAuth 已启用且 token 以 `mbo_at_` 开头时走 OAuth 内省；其余仍走动态 API Key 校验（`mcm_`）。OAuth 启用时，Bearer 路径的 401 会带 `WWW-Authenticate: Bearer resource_metadata="<PRM URL>"`（无效 token 追加 `error="invalid_token"`）；OAuth 关闭时 401 与旧行为一致。
+- `oauth` 凭据受 `mcp:tool:<toolName>` scope 约束（12 个工具一一对应），语义与动态 Key 的 `allowedTools` 相同；内部服务仍应使用 `service` Key（或旧静态服务 key），OAuth 的 `client_credentials` 只对预注册机密客户端开放。
 - 旧静态凭据（`CONTENTMCP__SERVER__SERVICE_API_KEY` + `X-Uid`；`CONTENTMCP__SERVER__AUTH_TOKEN`）完全保留，行为不变；它们不受 `allowedTools` 限制。
 - 浏览器/带 `Origin` 的调用需命中 `CONTENTMCP__SERVER__ALLOWED_ORIGINS`（默认空白名单会 403）；服务端到服务端调用通常不带 Origin。
 
@@ -55,29 +61,29 @@ curl -sS http://app-content-mcp:8019/mcp \
 
 app-content-mcp 在同一个 MCP 监听端口上提供 `POST /mcp/keys/verify`，供内部服务与第三方服务在调用工具前确认“这个 Key 是否有效、代表谁、能调哪些工具、何时过期”。它不是 MCP 协议方法（不走 JSON-RPC），只是普通 JSON 接口；**鉴权链、限流、并发闸门与 `/mcp` 完全一致**，能通过本接口的凭据就是能调 `/mcp` 的凭据。
 
-> 网络可达性：第三方服务需要具备到 app-content-mcp 监听端口（默认 `8019`）的网络路径，与现有外部 MCP 宿主一致（Compose 默认仅绑定 `127.0.0.1`、K8s 为 ClusterIP；跨网络由部署侧的 VPN / 隧道 / 受控反向代理提供）。本仓库不为此新增 APISIX / OpenResty 公网路由。
+> 网络可达性：`POST /mcp/keys/verify` 与 `/mcp` 现在都有**公开网关路径**：OpenResty 的精确 location `/mindbase/api/v1/mcp/keys/verify`（与 `/mindbase/api/v1/mcp` 并列）→ APISIX `mcp_public` 路由（精确 `/mcp/keys/verify` 与 `/mcp`；无 forward-auth、无 proxy-rewrite，保留 `X-Uid`）→ app-content-mcp:8019。内部调用仍可经容器网络直连 `http://app-content-mcp:8019`（Compose 宿主只绑定 `127.0.0.1:8019`；K8s Service 为 ClusterIP）。公网路径同样受 OAuth 启用时的 `WWW-Authenticate: Bearer resource_metadata="..."` 挑战。
 
 请求：
 
 - 方法必须是 `POST`；请求体为空。
-- 请求头与调用 MCP 时完全相同：`Authorization: Bearer <key>` 或 `apikey: <key>`；`service` / `third_party` 需另带 `X-Uid`；静态凭据亦可使用。
-- 例：`curl -sS -X POST http://app-content-mcp:8019/mcp/keys/verify -H "Authorization: Bearer $MCP_API_KEY" -H "X-Uid: 12345"`
+- 请求头与调用 MCP 时完全相同：`Authorization: Bearer <key>`、`Authorization: Bearer <mbo_at_ OAuth access_token>` 或 `apikey: <key>`；`service` / `third_party` 需另带 `X-Uid`；静态凭据亦可使用。OAuth token 仅在 OAuth 已启用且为 `mbo_at_` 前缀时走内省，其余 Bearer 仍按动态 Key 校验。
+- 例：`curl -sS -X POST http://app-content-mcp:8019/mcp/keys/verify -H "Authorization: Bearer $MCP_API_KEY" -H "X-Uid: 12345"`；OAuth token 同法（`Authorization: Bearer $ACCESS_TOKEN`，token 带 uid 时无需 `X-Uid`）。
 
 成功（HTTP 200）响应字段：
 
 | 字段 | 说明 |
 | --- | --- |
 | `valid` | 成功时恒为 `true`（失败走 HTTP 401/403/503，不回 `valid:false`） |
-| `authMode` | `service`（经 `apikey` 头或静态服务 Key）或 `bearer`（经 `Authorization`） |
-| `callerType` | `static-service` / `static-bearer` / `service` / `external` / `third_party` |
-| `callerName` | 动态 Key 的调用方名称；静态凭据省略 |
-| `keyId` | 动态 Key 的公开 ID（`mcpk_...`）；静态凭据省略 |
-| `uid` | 生效的 uid：`service`/`third_party` 为请求 `X-Uid`；`external` 为 `boundUid`；静态 Bearer 为配置的 `CONTENTMCP__UPSTREAM__UID`；0/未配置时省略 |
-| `restricted` | 是否受 `allowedTools` 约束（静态凭据为 `false`） |
-| `allowedTools` | `restricted=true` 时的工具白名单数组（`[]` 表示拒绝全部工具）；静态凭据为 `null` |
-| `expiresAt` | 动态 Key 的过期时间（RFC3339）；静态凭据或未设过期时省略 |
+| `authMode` | `service`（经 `apikey` 头或静态服务 Key）或 `bearer`（经 `Authorization`，含 OAuth） |
+| `callerType` | `static-service` / `static-bearer` / `service` / `external` / `third_party` / `oauth` |
+| `callerName` | 动态 Key 的调用方名称；OAuth 为 token 内省的 `client_name`（空则 `client_id`）；静态凭据省略 |
+| `keyId` | 动态 Key 的公开 ID（`mcpk_...`）；OAuth 为 token 的 `jti`（`mbo_tok_...`，非 access token 原文）；静态凭据省略 |
+| `uid` | 生效的 uid：`service`/`third_party` 为请求 `X-Uid`；`external` 为 `boundUid`；静态 Bearer 为配置的 `CONTENTMCP__UPSTREAM__UID`；**OAuth** 为 token 带的内省 `uid`，无绑定 `client_credentials` token 则为请求 `X-Uid`；0/未配置时省略 |
+| `restricted` | 是否受 `allowedTools` 约束（静态凭据为 `false`；OAuth 恒为 `true`） |
+| `allowedTools` | `restricted=true` 时的工具白名单数组（`[]` 表示拒绝全部工具）；静态凭据为 `null`；OAuth 由 token 的 `mcp:tool:*` scope 映射（每个 scope 对应同名工具） |
+| `expiresAt` | 动态 Key 的过期时间（RFC3339）；OAuth 为 access token 的 `exp`（RFC3339）；静态凭据或未设过期时省略 |
 
-失败状态与 `/mcp` 一致（鉴权先于方法判断：未通过鉴权时任何方法都是 401）：`401` 凭据缺失/无效/类型不匹配/`third_party` 缺少有效 `X-Uid`；`403` Origin 不在白名单；`429` 全局或按 uid 令牌桶限流；`405` 已鉴权但非 POST（带 `Allow: POST`）；`503` Key 校验依赖不可用或并发闸门拒绝。响应不包含原始 Key 或其摘要；内省走同一校验（并可能按节流刷新 `last_used_at`）。
+失败状态与 `/mcp` 一致（鉴权先于方法判断：未通过鉴权时任何方法都是 401）：`401` 凭据缺失/无效/类型不匹配/`third_party` 或无绑定 OAuth token 缺少有效 `X-Uid`；`403` Origin 不在白名单；`429` 全局或按 uid 令牌桶限流；`405` 已鉴权但非 POST（带 `Allow: POST`）；`503` Key 校验或 OAuth 内省依赖不可用、或并发闸门拒绝。响应不包含原始 Key、OAuth token 或其摘要；内省走同一校验（并可能按节流刷新 `last_used_at`）。
 
 ## 内部编程签发：`POST /internal/mcp-keys/issue`
 
@@ -133,6 +139,8 @@ app-content-mcp 在同一个 MCP 监听端口上提供 `POST /mcp/keys/verify`�
 | `CONTENTMCP__KEYSERVICE__URL` | app-content-mcp | 默认 `https://app-admin-api:8016`（Compose）；K8s 为 `http://app-admin:8016`；`deploy/docker` 为 `http://app-admin-api:8016`。Compose 使用 TLS 时证书 SAN 需包含 `app-admin-api`（`scripts/gen-certs.sh` 已加入）；若沿用未含该 SAN 的旧证书或改用其他主机名，请更新证书或显式覆盖此 URL |
 | `CONTENTMCP__KEYSERVICE__CACHE_TTL_SECONDS` | app-content-mcp | 校验结果缓存秒数，默认 15 |
 | `CONTENTMCP__KEYSERVICE__TIMEOUT_MS` | app-content-mcp | 校验请求超时毫秒，默认 2000 |
+| `MCP_OAUTH_RESOURCE_SERVER_SECRET`（`.env`） | app-user / app-content-mcp | OAuth 2.1 内省客户端共用 secret：映射为 app-user `APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET` 与 app-content-mcp `CONTENTMCP__OAUTH__CLIENT_SECRET`；须 ≥16 字符、独立于其他 secret；任一侧为空会关闭 OAuth 或导致内省失败（API Key 不受影响）；详见 [MCP OAuth 2.1 授权](architecture/mcp-oauth.md) |
+| `MCP_OAUTH_ISSUER` / `MCP_OAUTH_RESOURCE_URL` / `MCP_OAUTH_API_BASE_URL` / `MCP_OAUTH_AUTHORIZATION_PAGE_URL` / `MCP_OAUTH_RESOURCE_METADATA_URL` | app-user / app-content-mcp（Compose、deploy/docker、K8s） | 公开 origin 覆盖项（默认 `https://localhost` 系；`.env.example` 有注释示例）。**K8s 已可选映射** 5 项（optional `secretKeyRef` → `mindbase-env`：app-user 4 项、app-content-mcp 3 项），缺失/为空时不注入；对外域名部署须在 `.env`/`.env.k8s` 同时设置完整 5 项并重建 Secret/Pod；详见 [MCP OAuth 2.1 授权](architecture/mcp-oauth.md) |
 
 Compose 与 K8s 默认保留旧静态 key（`CONTENT_MCP_SERVICE_KEY`、`CONTENT_MCP_AUTH_TOKEN`）以支持先双运行再迁移。动态校验未配置或 app-admin 不可用时，旧静态 key 不受影响；动态 Key 在缓存过期后会按 fail closed 拒绝。
 
@@ -145,6 +153,8 @@ Compose 与 K8s 默认保留旧静态 key（`CONTENT_MCP_SERVICE_KEY`、`CONTENT
 5. 验证所有调用方都已切换后，可清除 app-content-mcp 的旧 `CONTENTMCP__SERVER__SERVICE_API_KEY` / `CONTENTMCP__SERVER__AUTH_TOKEN`，并撤销测试 Key；`APISIX_MCP_KEY` 与 `CONTENT_MCP_SERVICE_KEY` 的拆分保持独立。
 6. 需要回滚时，保留旧静态 key 即可让旧调用方继续工作；动态 Key 的 `mcp_api_keys` 表为增量表，回滚应用版本不会影响其他表。
 
+OAuth 2.1 与上述迁移互不依赖：不配置 `MCP_OAUTH_RESOURCE_SERVER_SECRET`（两边同空）时 OAuth 校验关闭，API Key 路径照常工作；配置后 API Key 仍全部可用，仅多出 `mbo_at_` Bearer 的 OAuth 校验分支。面向支持标准 MCP 授权的第三方客户端时，优先引导其走 OAuth（DCR + 用户同意），而非为其签发可代表多用户的 `third_party` Key。
+
 ## 安全边界与已知限制
 
 - 动态 Key 的校验依赖 app-admin；app-admin 不可用时缓存过期后的新请求会失败。若需要更高可用性，可调大缓存 TTL（延长撤销延迟）或后续引入校验服务的多副本/共享缓存。
@@ -153,3 +163,4 @@ Compose 与 K8s 默认保留旧静态 key（`CONTENT_MCP_SERVICE_KEY`、`CONTENT
 - `/internal/mcp-keys/issue` 可生成 Key，使用独立的 `MCP_KEY_ISSUE_KEY`（校验凭据 `MCP_KEY_VERIFY_KEY` 不能签发），属于高权限内部能力，不得暴露给第三方；如需更小爆炸半径，可按操作者拆分多把签发凭据或改为人工经管理台签发后停用该接口。`/mcp/keys/verify` 仅对已持有有效凭据的调用方返回其自身授权范围，不提供匿名探测其他 Key 的能力。
 - 工具白名单只约束 MCP 工具调用；调用方仍需遵守最小权限原则。写操作不自动重试，网络失败时由调用方确认结果后再决定是否重试。
 - 不把 Key 写入日志、审计详情、错误信息或前端状态；管理台只展示前缀。
+- **OAuth 2.1**（`mbo_at_` Bearer）与 API Key 是不同的信任链路：OAuth token 由 app-user 签发并经 RS 内省校验，权限来自 `mcp:tool:*` scope，身份来自 token uid（或未绑定 `client_credentials` 的 `X-Uid`）；OAuth 校验依赖 app-user 可用性，内省故障时 OAuth token 请求 503 fail closed，但不影响 API Key/旧静态凭据。OAuth 的安全边界（DCR 只发公开客户端、`client_credentials` 仅预注册机密、缓存撤销延迟、无审计表等）见 [MCP OAuth 2.1 授权](architecture/mcp-oauth.md)。

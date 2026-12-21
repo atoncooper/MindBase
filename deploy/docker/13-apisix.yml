@@ -39,6 +39,10 @@ services:
       # stock apisix-docker 入口依据此变量区分 standalone 模式：为 true 时仅执行 apisix init，
       # 不连接或初始化 etcd（镜像 entrypoint 在未设置时默认设为 true）。
       - APISIX_STAND_ALONE=true
+      # deploy/docker 的内网拓扑与 K8s 类似：app-user / app-cloud / app-ts / app-content-mcp 监听
+      # 明文 HTTP（仅 app-content / app-pay 为 HTTPS）。显式启用 k8s 拓扑改写，把 upstream、
+      # forward-auth 与主动健康检查改为对应的 http（含新增的 /mcp 与 OAuth 内省直连）。
+      - APISIX_TOPOLOGY=k8s
     restart: unless-stopped
     healthcheck:
       # 9080 对应 /proc/net/tcp 中的端口十六进制值 0x2378；端口监听即视为就绪。

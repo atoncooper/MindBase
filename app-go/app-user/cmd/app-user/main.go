@@ -166,6 +166,17 @@ func main() {
 	verification := authservice.NewVerification(cfgAuth,
 		authservice.NewEmailService(cfgAuth), authSvc)
 
+	// Built-in OAuth 2.1 authorization server for the public app-content-mcp
+	// endpoint. A broken static client config fails startup fast; an unset
+	// resource-server secret only disables introspection (with a warning).
+	oauthProvider, err := authservice.NewOAuthProvider(cfgAuth.MCPOAuth, gdb)
+	if err != nil {
+		fatal("init mcp oauth provider", err)
+	}
+	if cfgAuth.MCPOAuth.Enabled && !oauthProvider.IntrospectionClientConfigured() {
+		slog.Warn("[MCP_OAUTH] resource-server client secret missing; /oauth/introspect will reject app-content-mcp (set MCP_OAUTH_RESOURCE_SERVER_SECRET)")
+	}
+
 	authEngine := authrouter.New(authrouter.Deps{
 		Cfg: cfgAuth,
 		Health: func(ctx context.Context) error {
@@ -187,6 +198,7 @@ func main() {
 		IPGuard:      ipGuard,
 		RateLimits:   rateLimits,
 		Google:       googleSvc,
+		OAuth:        oauthProvider,
 	})
 
 	// ── settings domain (preferences / avatar / Coding Plan). ──

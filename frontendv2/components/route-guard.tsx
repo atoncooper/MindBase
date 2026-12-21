@@ -17,6 +17,7 @@ const PUBLIC_PREFIXES = [
   "/reset-password",
   // Google OAuth 回调在弹窗中打开，登录完成前必然未认证。
   "/oauth/google",
+  "/oauth/authorize", // MCP OAuth 同意页：未登录时在页内弹出 LoginModal，需保留完整授权 query
   "/notes/shared",
   "/cloud/s",
   "/quiz/shared",

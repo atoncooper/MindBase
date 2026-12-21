@@ -48,6 +48,11 @@ func runCleanup(ctx context.Context, authDB *gorm.DB) {
 			"DELETE FROM user_security_events WHERE created_at < UTC_TIMESTAMP() - INTERVAL 365 DAY"},
 		{"user_password_history", authDB,
 			"DELETE FROM user_password_history WHERE created_at < UTC_TIMESTAMP() - INTERVAL 365 DAY"},
+		{"oauth_codes", authDB,
+			"DELETE FROM oauth_codes WHERE expires_at < UTC_TIMESTAMP() - INTERVAL 1 DAY"},
+		{"oauth_tokens", authDB,
+			"DELETE FROM oauth_tokens WHERE expires_at < UTC_TIMESTAMP() - INTERVAL 30 DAY " +
+				"AND (refresh_expires_at IS NULL OR refresh_expires_at < UTC_TIMESTAMP() - INTERVAL 30 DAY)"},
 	}
 	for _, job := range jobs {
 		res := job.db.WithContext(ctx).Exec(job.sql)

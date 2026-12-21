@@ -125,6 +125,27 @@ spec:
             # auth M2M face: GET /internal/auth/user/{uid} (AI stack task-quiz).
             - name: APPAUTH__INTERNAL__API_KEY
               value: "$(APISIX_CONSUMER_KEY)"
+            # MCP OAuth 2.1 AS：资源服务器内省客户端 secret（与 app-content-mcp 的
+            # CONTENTMCP__OAUTH__CLIENT_SECRET 同值；optional 缺失/为空 = OAuth 禁用，
+            # 既有 API Key 仍可用）。
+            - name: APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_RESOURCE_SERVER_SECRET, optional: true }
+            # 公开 origin 五件套（optional；缺失时用 default.yaml 的 https://localhost）。
+            # 对外域名部署：在 .env 同时设置 MCP_OAUTH_ISSUER / API_BASE_URL /
+            # AUTHORIZATION_PAGE_URL / RESOURCE_URL / RESOURCE_METADATA_URL 后重建 Secret/Pod。
+            - name: APPAUTH__MCP_OAUTH__ISSUER
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_ISSUER, optional: true }
+            - name: APPAUTH__MCP_OAUTH__API_BASE_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_API_BASE_URL, optional: true }
+            - name: APPAUTH__MCP_OAUTH__AUTHORIZATION_PAGE_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_AUTHORIZATION_PAGE_URL, optional: true }
+            - name: APPAUTH__MCP_OAUTH__RESOURCE
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_RESOURCE_URL, optional: true }
           ports:
             - name: http-auth
               containerPort: 8006

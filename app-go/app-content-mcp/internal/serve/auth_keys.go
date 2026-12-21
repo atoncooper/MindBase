@@ -8,8 +8,10 @@ import (
 	"strconv"
 	"strings"
 
+	"app-content-mcp/internal/config"
 	"app-content-mcp/internal/identity"
 	"app-content-mcp/internal/keyauth"
+	"app-content-mcp/internal/oauthverify"
 )
 
 // KeyVerifier validates admin-managed MCP API keys. keyauth.HTTPVerifier is
@@ -17,6 +19,14 @@ import (
 type KeyVerifier interface {
 	Enabled() bool
 	Verify(ctx context.Context, rawKey string) (keyauth.KeyInfo, error)
+}
+
+// OAuthVerifier validates OAuth 2.1 access tokens through RFC 7662
+// introspection. oauthverify.HTTPVerifier is the production implementation;
+// tests can inject a fake.
+type OAuthVerifier interface {
+	Enabled() bool
+	Verify(ctx context.Context, rawToken string) (oauthverify.TokenInfo, error)
 }
 
 // AuthWithKeys is Auth extended with admin-managed dynamic keys. Legacy static
@@ -32,13 +42,37 @@ type KeyVerifier interface {
 //
 // A verifier dependency failure answers 503 (fail closed) for dynamic keys;
 // invalid/unknown keys answer 401. The raw key is never logged.
+//
+// OAuth access tokens are not accepted here: use AuthWithOAuth (which
+// NewHandlerWithVerifier wires) when OAuth introspection is configured.
 func AuthWithKeys(token, serviceKey string, allowedOrigins []string, verifier KeyVerifier) func(http.Handler) http.Handler {
+	return AuthWithOAuth(token, serviceKey, allowedOrigins, verifier, config.OAuthConfig{}, nil)
+}
+
+// AuthWithOAuth is AuthWithKeys plus the OAuth 2.1 Resource Server bearer path.
+//
+// Bearer credential resolution order:
+//  1. the legacy static bearer token (constant-time compare);
+//  2. when OAuth is enabled and the token starts with oauthverify.TokenPrefix
+//     ("mbo_at_"), RFC 7662 introspection: invalid -> 401, dependency failure ->
+//     503 fail closed. The acting uid is the token uid when present (X-Uid is
+//     ignored); otherwise a positive X-Uid header is mandatory (client_credentials
+//     without bound_uid). The scope allowlist always restricts the tool surface.
+//  3. otherwise the existing dynamic API key verifier (unchanged).
+//
+// When OAuth is enabled, bearer-path 401 responses carry
+// WWW-Authenticate: Bearer resource_metadata="<RESOURCE_METADATA_URL>" so MCP
+// clients can discover the protected-resource metadata; invalid tokens add
+// error="invalid_token". When OAuth is disabled every legacy API Key behavior
+// (including the legacy WWW-Authenticate realm header) is preserved verbatim.
+func AuthWithOAuth(token, serviceKey string, allowedOrigins []string, verifier KeyVerifier, oauthCfg config.OAuthConfig, oauthVerifier OAuthVerifier) func(http.Handler) http.Handler {
 	allowed := make(map[string]bool, len(allowedOrigins))
 	for _, o := range allowedOrigins {
 		allowed[strings.TrimSpace(o)] = true
 	}
 	bearer := "Bearer " + token
 	verifyEnabled := verifier != nil && verifier.Enabled()
+	oauthEnabled := oauthCfg.Enabled() && oauthVerifier != nil && oauthVerifier.Enabled()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !allowed[origin] {
@@ -99,7 +133,11 @@ func AuthWithKeys(token, serviceKey string, allowedOrigins []string, verifier Ke
 
 			provided := strings.TrimSpace(r.Header.Get("Authorization"))
 			if provided == "" {
-				w.Header().Set("WWW-Authenticate", `Bearer realm="app-content-mcp"`)
+				if oauthCfg.Enabled() {
+					setOAuthChallenge(w, oauthCfg, false)
+				} else {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="app-content-mcp"`)
+				}
 				writeDetail(w, http.StatusUnauthorized, "missing bearer token")
 				return
 			}
@@ -111,12 +149,77 @@ func AuthWithKeys(token, serviceKey string, allowedOrigins []string, verifier Ke
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
-			if !verifyEnabled {
+
+			raw, ok := bearerToken(provided)
+			if !ok {
+				if oauthCfg.Enabled() {
+					setOAuthChallenge(w, oauthCfg, true)
+				}
 				writeDetail(w, http.StatusUnauthorized, "invalid bearer token")
 				return
 			}
-			raw, ok := bearerToken(provided)
-			if !ok {
+
+			// OAuth 2.1 access tokens: only the opaque mbo_at_ prefix is routed to
+			// introspection; every other Bearer value keeps using the dynamic key
+			// verifier below.
+			if oauthEnabled && strings.HasPrefix(raw, oauthverify.TokenPrefix) {
+				info, err := oauthVerifier.Verify(r.Context(), raw)
+				if err != nil {
+					slog.WarnContext(r.Context(), "[CONTENTMCP] oauth token introspection failed",
+						"module", "auth", "err", err.Error(), "request_id", requestID(r))
+					writeDetail(w, http.StatusServiceUnavailable, "mcp credential verification unavailable")
+					return
+				}
+				if !info.Valid {
+					slog.WarnContext(r.Context(), "[CONTENTMCP] oauth access token rejected",
+						"module", "auth", "reason", info.Reason, "request_id", requestID(r))
+					setOAuthChallenge(w, oauthCfg, true)
+					writeDetail(w, http.StatusUnauthorized, "invalid bearer token")
+					return
+				}
+				// Authorization-code tokens (and bound client_credentials tokens)
+				// carry the acting uid: it wins and any caller-supplied X-Uid is
+				// ignored. Tokens without a uid (unbound client_credentials) must
+				// name the acting user through a positive X-Uid on every request.
+				uid := info.UID
+				if uid <= 0 {
+					parsed, ok := parseServiceUID(r)
+					if !ok {
+						setOAuthChallenge(w, oauthCfg, false)
+						writeDetail(w, http.StatusUnauthorized, "oauth access token requires a valid X-Uid header")
+						return
+					}
+					uid = parsed
+				}
+				callerName := info.ClientName
+				if callerName == "" {
+					callerName = info.ClientID
+				}
+				allowedTools := info.AllowedTools
+				if allowedTools == nil {
+					allowedTools = []string{}
+				}
+				expiresAt := info.ExpiresAt
+				ctx := identity.IntoAuth(r.Context(), identity.Auth{
+					Mode:         identity.ModeBearer,
+					UID:          uid,
+					CallerType:   "oauth",
+					CallerName:   callerName,
+					KeyID:        info.JTI,
+					AllowedTools: allowedTools,
+					Restricted:   true,
+					ExpiresAt:    &expiresAt,
+				})
+				slog.InfoContext(ctx, "[CONTENTMCP] oauth bearer authenticated",
+					"module", "auth", "caller", callerName, "key_id", info.JTI, "uid", uid)
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+
+			if !verifyEnabled {
+				if oauthCfg.Enabled() {
+					setOAuthChallenge(w, oauthCfg, true)
+				}
 				writeDetail(w, http.StatusUnauthorized, "invalid bearer token")
 				return
 			}
@@ -128,6 +231,9 @@ func AuthWithKeys(token, serviceKey string, allowedOrigins []string, verifier Ke
 				return
 			}
 			if !info.Valid {
+				if oauthCfg.Enabled() {
+					setOAuthChallenge(w, oauthCfg, true)
+				}
 				writeDetail(w, http.StatusUnauthorized, "invalid bearer token")
 				return
 			}
@@ -137,6 +243,9 @@ func AuthWithKeys(token, serviceKey string, allowedOrigins []string, verifier Ke
 				// Legacy external key: the bound uid is the acting uid; a caller
 				// supplied X-Uid is ignored (same as before).
 				if info.BoundUID == nil || *info.BoundUID <= 0 {
+					if oauthCfg.Enabled() {
+						setOAuthChallenge(w, oauthCfg, true)
+					}
 					writeDetail(w, http.StatusUnauthorized, "invalid bearer token")
 					return
 				}
@@ -146,11 +255,17 @@ func AuthWithKeys(token, serviceKey string, allowedOrigins []string, verifier Ke
 				// X-Uid is mandatory on every request, just like service mode.
 				uid, ok := parseServiceUID(r)
 				if !ok {
+					if oauthCfg.Enabled() {
+						setOAuthChallenge(w, oauthCfg, false)
+					}
 					writeDetail(w, http.StatusUnauthorized, "third-party service key requires a valid X-Uid header")
 					return
 				}
 				bearerUID = uid
 			default:
+				if oauthCfg.Enabled() {
+					setOAuthChallenge(w, oauthCfg, true)
+				}
 				writeDetail(w, http.StatusUnauthorized, "invalid bearer token")
 				return
 			}

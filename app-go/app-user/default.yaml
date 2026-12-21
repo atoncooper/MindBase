@@ -164,6 +164,31 @@ auth:
       max_age: 30
       compress: true
 
+  # ============================================================
+  # MCP OAuth 2.1 授权服务器（inbound，app-content-mcp 的公开 /mcp 鉴权）
+  # 详见 docs/architecture/mcp-oauth.md。
+  # 注意：这里不是 settings.mcp.oauth（那是平台出站连接第三方 MCP 的客户端）。
+  # 部署到非 https://localhost 的公开 origin 时，必须覆盖 issuer /
+  # api_base_url / authorization_page_url / resource（APPAUTH__MCP_OAUTH__*）。
+  # ============================================================
+  mcp_oauth:
+    enabled: true
+    issuer: "https://localhost"
+    api_base_url: "https://localhost/mindbase/api/v1"
+    authorization_page_url: "https://localhost/oauth/authorize"
+    resource: "https://localhost/mindbase/api/v1/mcp"
+    access_token_ttl_seconds: 3600
+    refresh_token_ttl_seconds: 2592000
+    authorization_code_ttl_seconds: 600
+    dcr_enabled: true
+    resource_server_client_id: "mcp-resource-server"
+    # 由 .env 的 MCP_OAUTH_RESOURCE_SERVER_SECRET（compose 映射到
+    # APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET）注入；为空则内省客户端不注册。
+    resource_server_client_secret: ""
+    # 预注册机密客户端（示例字段见 docs/architecture/mcp-oauth.md）；
+    # 也可用 APPAUTH__MCP_OAUTH__CLIENTS_JSON 覆盖。
+    clients: []
+
 settings:
   # ============================================================
   # app-settings (Go) - default configuration

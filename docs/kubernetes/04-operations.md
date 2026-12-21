@@ -150,6 +150,7 @@ kubectl -n mind-base get configmap mysql-init-sql mysql-conf mongo-conf redis-co
 | `APP_CLOUD_ATTEST_SECRET` / `APP_CLOUD_ADMIN_REVIEW_TOKEN` / `SANDBOX_ADMIN_TOKEN` / `MINIO_EVENT_TOKEN` / `CONTENT_MCP_SERVICE_KEY` / `CONTENT_MCP_AUTH_TOKEN` | 更新 Secret → 重启相关双边服务（app-cloud/app-admin/app-sandbox 等） | 必须成对一致，否则 401/403 或能力禁用 |
 | `MCP_KEY_VERIFY_KEY` | 更新 Secret → 重启 app-admin 与 app-content-mcp | 两端必须一致；留空/不一致时动态 MCP Key 校验失败（旧静态 key 不受影响） |
 | `MCP_KEY_ISSUE_KEY` | 更新 Secret → 重启 app-admin；通知内部签发调用方换新 key | 必须与 `MCP_KEY_VERIFY_KEY` 不同；留空/不一致时 `/internal/mcp-keys/issue` 返回 503/401（校验与旧静态 key 不受影响） |
+| `MCP_OAUTH_RESOURCE_SERVER_SECRET` | 生成新随机值（≥16 字符，独立于其他 secret）→ 更新 Secret → **同时**滚动重启 app-user 与 app-content-mcp | 两端必须一致；轮换窗口内旧 access/refresh token 仍有效但新内省用新 secret；只改一侧会导致 RS 内省 401 → 503（fail closed，API Key 不受影响）；轮换后按 [05-troubleshooting.md](05-troubleshooting.md) 验证 PRM/metadata 与内省 |
 | `OPENSANDBOX_API_KEY` | 更新 `opensandbox-system` 与 `mind-base` 两个 Secret，重启 server 与 app-sandbox | 见 [components/opensandbox.md](components/opensandbox.md) |
 | 主密钥 `api-key-encryption-key` | **不能只换 Secret**；需先用旧密钥解密、用新密钥重加密存量数据（明文提取码/敏感设置等），再切换 | 轮换前备份；丢失主密钥将无法解密已有数据 |
 | `APPADMIN__SEED__PASSWORD` | 必须为强口令（不能等于 `app-admin`）；缺失、为空或等于 `app-admin` 时 app-admin 启动失败（fail-closed）；仅首次种子账户生效，之后在管理台改密 | 修改 Secret 不会重置已存在账户；改后需重启 Deployment |

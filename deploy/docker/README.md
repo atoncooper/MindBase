@@ -89,7 +89,7 @@ scp -r manager:/MindBase/data/higress            <repo>/data/                 # 
 ```
 
 .env 必须包含：RDBMS__URL（外部主库）、APISIX_CONSUMER_KEY（server1 的 apisix 容器启动时渲染进模板；只填 .env 一处；standalone 模式不再需要 Admin key）、
-APISIX_MCP_KEY / APISIX_SANDBOX_KEY（独立 MCP 上游/沙箱内部 consumer key；init-env.sh 生成；缺失时回落共享 key 会导致 consumer 覆盖/403）、CONTENT_MCP_SERVICE_KEY（app-ts → app-content-mcp 入站服务 key，独立于上游 APISIX_MCP_KEY；缺失时回落旧行为）、MCP_KEY_VERIFY_KEY（管理台动态 MCP Key 校验，app-admin 与 app-content-mcp 共用；可选）、
+APISIX_MCP_KEY / APISIX_SANDBOX_KEY（独立 MCP 上游/沙箱内部 consumer key；init-env.sh 生成；缺失时回落共享 key 会导致 consumer 覆盖/403）、CONTENT_MCP_SERVICE_KEY（app-ts → app-content-mcp 入站服务 key，独立于上游 APISIX_MCP_KEY；缺失时回落旧行为）、MCP_KEY_VERIFY_KEY（管理台动态 MCP Key 校验，app-admin 与 app-content-mcp 共用；可选）、MCP_KEY_ISSUE_KEY（app-admin 内部编程签发 Key，独立于 verify key；可选）、MCP_OAUTH_RESOURCE_SERVER_SECRET（app-user OAuth AS ↔ app-content-mcp 内省客户端共用；可选，空 = OAuth 禁用、API Key 仍可用；详见 docs/architecture/mcp-oauth.md）、
 AI_GATEWAY__API_KEY / AI_GATEWAY__BASE_URL、REDIS_PASSWORD / MONGO_* / MINIO_* /
 POSTGRES__PASSWORD、PAY_MYSQL_*（与 server1 同值）。
 

@@ -35,6 +35,15 @@
 //	CONTENTMCP__KEYSERVICE__CACHE_TTL_SECONDS        positive key cache TTL (default 15; bounds revocation delay)
 //	CONTENTMCP__KEYSERVICE__NEGATIVE_CACHE_TTL_SECONDS  invalid-key cache TTL (default 5)
 //	CONTENTMCP__KEYSERVICE__TIMEOUT_MS               verify request timeout (default 2000)
+//	CONTENTMCP__OAUTH__ISSUER                        expected OAuth access-token issuer (default https://localhost)
+//	CONTENTMCP__OAUTH__RESOURCE_URL                  expected token audience / PRM resource
+//	CONTENTMCP__OAUTH__RESOURCE_METADATA_URL         RFC 9728 metadata URL advertised in WWW-Authenticate
+//	CONTENTMCP__OAUTH__INTROSPECTION_URL             app-user RFC 7662 introspection endpoint
+//	CONTENTMCP__OAUTH__CLIENT_ID                     introspection client id (default mcp-resource-server)
+//	CONTENTMCP__OAUTH__CLIENT_SECRET                 introspection client secret; empty disables OAuth validation
+//	CONTENTMCP__OAUTH__CACHE_TTL_SECONDS             positive introspection cache TTL (default 15)
+//	CONTENTMCP__OAUTH__NEGATIVE_CACHE_TTL_SECONDS    invalid-token cache TTL (default 5)
+//	CONTENTMCP__OAUTH__TIMEOUT_MS                    introspection request timeout (default 2000)
 package config
 
 import (
@@ -83,6 +92,11 @@ type Config struct {
 	// KeyService configures dynamic MCP API key verification (app-admin).
 	// Disabled when URL or APIKey is empty; legacy static keys keep working.
 	KeyService KeyServiceConfig
+	// OAuth configures OAuth 2.1 access-token validation (app-user RFC 7662
+	// introspection) for the public /mcp endpoint. Disabled when the client
+	// secret (or any other credential-bearing field) is empty; API Keys keep
+	// working. See docs/architecture/mcp-oauth.md.
+	OAuth OAuthConfig
 	// Metrics is the process-local registry exposed on /metrics and fed by
 	// the serve and kit wrappers. main creates it and installs it before
 	// bootstrap.NewServer; it is never read from env. nil disables recording.
@@ -297,6 +311,7 @@ func Load() (*Config, error) {
 			NegativeCacheTTL: envSecondsOr("CONTENTMCP__KEYSERVICE__NEGATIVE_CACHE_TTL_SECONDS", DefaultKeyServiceNegativeTTL),
 			Timeout:          envMillisOr("CONTENTMCP__KEYSERVICE__TIMEOUT_MS", DefaultKeyServiceTimeout),
 		},
+		OAuth: loadOAuthConfig(),
 		Server: ServerConfig{
 			Transport:               strings.ToLower(envOr("CONTENTMCP__SERVER__TRANSPORT", TransportStdio)),
 			HTTPAddr:                envOr("CONTENTMCP__SERVER__HTTP_ADDR", ":8019"),
@@ -338,6 +353,9 @@ func Load() (*Config, error) {
 		},
 	}
 	cfg.Upstream.BaseURL = strings.TrimRight(cfg.Upstream.BaseURL, "/")
+	if err := cfg.OAuth.Validate(); err != nil {
+		return nil, err
+	}
 
 	if raw := strings.TrimSpace(os.Getenv("CONTENTMCP__UPSTREAM__UID")); raw != "" {
 		uid, err := strconv.ParseInt(raw, 10, 64)
@@ -358,10 +376,11 @@ func Load() (*Config, error) {
 
 	// Fail closed: the http endpoint mutates user content, so it must not come
 	// up without at least one credential — a bearer token for fixed-uid MCP
-	// hosts or the service key for the app-ts backend. stdio needs neither
-	// (process-level trust).
-	if cfg.Server.Transport == TransportHTTP && !cfg.AuthTokenSet() && !cfg.ServiceKeySet() && !cfg.KeyService.Enabled() {
-		return nil, errors.New("http transport requires CONTENTMCP__SERVER__AUTH_TOKEN (bearer hosts), CONTENTMCP__SERVER__SERVICE_API_KEY (app-ts service mode), or CONTENTMCP__KEYSERVICE__API_KEY with CONTENTMCP__KEYSERVICE__URL (admin-issued MCP keys); stdio needs neither")
+	// hosts, the service key for the app-ts backend, admin-issued MCP keys, or
+	// OAuth 2.1 access tokens (introspection client secret configured). stdio
+	// needs none (process-level trust).
+	if cfg.Server.Transport == TransportHTTP && !cfg.AuthTokenSet() && !cfg.ServiceKeySet() && !cfg.KeyService.Enabled() && !cfg.OAuth.Enabled() {
+		return nil, errors.New("http transport requires CONTENTMCP__SERVER__AUTH_TOKEN (bearer hosts), CONTENTMCP__SERVER__SERVICE_API_KEY (app-ts service mode), CONTENTMCP__KEYSERVICE__API_KEY with CONTENTMCP__KEYSERVICE__URL (admin-issued MCP keys), or CONTENTMCP__OAUTH__CLIENT_SECRET (OAuth 2.1 access tokens); stdio needs neither")
 	}
 	cfg.Server = cfg.Server.Effective()
 	return cfg, nil
@@ -399,11 +418,11 @@ func (c *Config) WarnMissing(log *slog.Logger) {
 		log.Warn("upstream apikey not configured; tool calls will fail",
 			"env", "CONTENTMCP__UPSTREAM__API_KEY")
 	}
-	if !c.UIDSet() && !c.ServiceKeySet() && !c.KeyService.Enabled() {
+	if !c.UIDSet() && !c.ServiceKeySet() && !c.KeyService.Enabled() && !c.OAuth.Enabled() {
 		log.Warn("acting uid not configured; tool calls will fail",
 			"env", "CONTENTMCP__UPSTREAM__UID (via CONTENT_MCP_UID in .env)")
 	}
-	if !c.AuthTokenSet() && c.ServiceKeySet() && !c.KeyService.Enabled() {
+	if !c.AuthTokenSet() && c.ServiceKeySet() && !c.KeyService.Enabled() && !c.OAuth.Enabled() {
 		log.Info("no bearer token configured; external MCP hosts cannot connect, service mode only",
 			"env", "CONTENTMCP__SERVER__AUTH_TOKEN")
 	}
@@ -413,6 +432,19 @@ func (c *Config) WarnMissing(log *slog.Logger) {
 	} else {
 		log.Info("dynamic MCP API key verification disabled; only legacy static service/bearer keys are accepted",
 			"env", "CONTENTMCP__KEYSERVICE__API_KEY")
+	}
+	// OAuth 2.1 Resource Server state. Never log the client secret (or any
+	// other credential value); only names/URLs/TTLs are safe to print.
+	if c.OAuth.Enabled() {
+		log.Info("MCP OAuth 2.1 token introspection enabled",
+			"issuer", c.OAuth.Issuer, "resource", c.OAuth.ResourceURL,
+			"introspection_url", c.OAuth.IntrospectionURL,
+			"cache_ttl", c.OAuth.CacheTTL.String())
+	} else if strings.TrimSpace(c.OAuth.ClientSecret) != "" {
+		log.Warn("MCP OAuth token introspection disabled: missing required configuration",
+			"missing", strings.Join(c.OAuth.missingEnvNames(), ","))
+	} else {
+		log.Info("MCP OAuth token introspection disabled (CONTENTMCP__OAUTH__CLIENT_SECRET empty); OAuth access tokens are rejected, API keys still work")
 	}
 	// The inbound service key and the upstream gateway key are different
 	// trust boundaries: a leaked inbound key should not be usable against the

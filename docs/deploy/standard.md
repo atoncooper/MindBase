@@ -31,6 +31,7 @@
 ## 1. 入口与端口
 
 - 入口：OpenResty `80/443` 公网；请求 → APISIX → 各服务；`/mindbase/api/v1/cloud/upload/*` 上传会话与 `/minio-proxy/` 由 edge 直连。
+- 公开面还包含 **MCP**：`/mindbase/api/v1/mcp` 与 `/mindbase/api/v1/mcp/keys/verify`（OpenResty 精确 location → APISIX `mcp_public` → app-content-mcp:8019；无 forward-auth，API Key 或 OAuth 2.1 Bearer）；**OAuth 2.1**：`/mindbase/api/v1/oauth/*`（→ app-user）、根 `/.well-known/oauth-authorization-server` / `/.well-known/openid-configuration`（app-user）与 `/.well-known/oauth-protected-resource*`（app-content-mcp）、同意页 `/oauth/authorize`（Next 页面）。`/health`、`/metrics` 不在公开路由内。详见 [mcp-oauth.md](../architecture/mcp-oauth.md)。
 - 回环端口（默认仅调试）：app-ts 8000、app-content 8004(HTTPS)、app-user 8006(HTTPS)、app-cloud 8007–8009 中的可用端口（HTTPS）、app-content-mcp 8019、app-sandbox 8017、app-pay 8002(HTTPS)、app-admin UI 3001 / API 8016(HTTPS)、frontend 3000。
 - 数据层：MySQL 3306、app-pay-mysql 3307、Mongo 27017、Redis 6379、Postgres 5432、MinIO 控制台 9001，全部 `127.0.0.1`。
 - Higress：`127.0.0.1:18080/18443/18081`（控制台用 SSH 隧道）。
@@ -59,7 +60,7 @@ test -s secrets/api_key_encryption_key && docker compose config -q
 | 分组 | 关键项 |
 |---|---|
 | 主密钥 | `secrets/api_key_encryption_key`（不可更换；离线备份） |
-| 网关 | `APISIX_CONSUMER_KEY`；`APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY`/`CONTENT_MCP_SERVICE_KEY`（`init-env.sh` 自动生成；K8s 必填、Compose 可选独立，见下）；`AI_GATEWAY__API_KEY`（= Higress 消费者 key；供应商 key 只在网关） |
+| 网关 | `APISIX_CONSUMER_KEY`；`APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY`/`CONTENT_MCP_SERVICE_KEY`（`init-env.sh` 自动生成；K8s 必填、Compose 可选独立，见下）；`MCP_OAUTH_RESOURCE_SERVER_SECRET`（MCP OAuth 2.1 内省客户端 secret，app-user 与 app-content-mcp 共用，`init-env.sh` 生成，须独立于其它 secret；留空 = OAuth 禁用、API Key 仍可用）；`AI_GATEWAY__API_KEY`（= Higress 消费者 key；供应商 key 只在网关） |
 | 数据库 | `MYSQL_*`、`PAY_MYSQL_*`、`MONGO_PASSWORD`、`REDIS_PASSWORD`、`POSTGRES__PASSWORD`；`RDBMS__URL`/`MONGO__URI`/`REDIS__URL` |
 | MinIO | `MINIO_ACCESS_KEY`/`MINIO_SECRET_KEY` |
 | 管理台/登录 | `APPADMIN__SEED__PASSWORD`（必须显式随机设置，缺失/为空则启动自检失败，无默认弱口令）；`EMAIL__API_KEY`、`EMAIL__FROM_EMAIL`、`EMAIL__FRONTEND_URL`（密码重置链接基址，生产设 `https://<域名>`）；`GOOGLE__ENABLED`/`GOOGLE__REDIRECT_URI`、`GOOGLE__CLIENT_ID`/`GOOGLE__CLIENT_SECRET` |
@@ -72,6 +73,7 @@ test -s secrets/api_key_encryption_key && docker compose config -q
 - 主密钥丢失/更换 = 已加密用户凭证/分享提取码不可恢复。
 - 邮件默认发件人 `onboarding@resend.dev` 仅用于测试；生产改 `app-go/app-user/default.yaml` 的 `auth.email.from_email`（或设 `EMAIL__FROM_EMAIL`）并重建 `app-user`。`EMAIL__FRONTEND_URL` 是密码重置邮件中链接的前端基址（`{EMAIL__FRONTEND_URL}/reset-password?token=...`），生产必须设为 `https://<域名>`；compose 已映射 `EMAIL__FROM_EMAIL`/`EMAIL__FRONTEND_URL`/`GOOGLE__ENABLED`/`GOOGLE__REDIRECT_URI`，留空则回落 `app-go/app-user/default.yaml`（默认前端地址 `http://localhost:3000`）。
 - `APISIX_MCP_KEY` / `APISIX_SANDBOX_KEY` / `CONTENT_MCP_SERVICE_KEY`：`bash scripts/init-env.sh` 自动生成，**无需手工填写**（旧 `.env` 可能缺失）；`MCP_KEY_VERIFY_KEY`（管理台动态 MCP Key 校验，Compose 可选、启用动态 Key 时必填）同样由脚本生成；如需内部编程签发，再启用脚本生成的独立 `MCP_KEY_ISSUE_KEY`（须与 `MCP_KEY_VERIFY_KEY` 不同；留空 = 签发禁用）。**K8s 必填**：APISIX / app-ts / app-content-mcp / app-sandbox 清单使用必需 `secretKeyRef`，缺失会 `CreateContainerConfigError`。**Compose 可选独立**：`APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY` 留空时回落 `APISIX_CONSUMER_KEY`，`CONTENT_MCP_SERVICE_KEY` 留空时回落 `APISIX_MCP_KEY`（旧 `.env` 兼容）；三者共用同一 key 可能相互覆盖并导致 MCP/沙箱/会员查询 403，且入站 MCP key 会同时具备 APISIX 内部路由权限，生产建议保持独立随机值。
+- **MCP OAuth 2.1**：`MCP_OAUTH_RESOURCE_SERVER_SECRET` 是唯一必需的新密钥（`init-env.sh` 生成；Compose、deploy/docker、K8s 都映射到 app-user `APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET` 与 app-content-mcp `CONTENTMCP__OAUTH__CLIENT_SECRET`；`check_compose_effective_env.py` 断言两侧同值或同空且不与其他 secret 重复）。**公开 origin 必须覆盖**：默认 `issuer/api base/resource/PRM` 都是 `https://localhost` 系；`MCP_OAUTH_ISSUER`、`MCP_OAUTH_API_BASE_URL`、`MCP_OAUTH_AUTHORIZATION_PAGE_URL`、`MCP_OAUTH_RESOURCE_URL`、`MCP_OAUTH_RESOURCE_METADATA_URL` 是可选覆盖（非密钥，`.env.example` 已有注释示例）。Compose 与 `deploy/docker` 通过 compose 环境插值映射；**K8s 清单已可选映射这 5 项**（`optional: true` 的 `secretKeyRef` 读取 `mindbase-env`：app-user 映射 `MCP_OAUTH_ISSUER` / `MCP_OAUTH_API_BASE_URL` / `MCP_OAUTH_AUTHORIZATION_PAGE_URL` / `MCP_OAUTH_RESOURCE_URL` 到 `APPAUTH__MCP_OAUTH__ISSUER` / `API_BASE_URL` / `AUTHORIZATION_PAGE_URL` / `RESOURCE`，app-content-mcp 映射 `MCP_OAUTH_ISSUER` / `MCP_OAUTH_RESOURCE_URL` / `MCP_OAUTH_RESOURCE_METADATA_URL` 到 `CONTENTMCP__OAUTH__ISSUER` / `RESOURCE_URL` / `RESOURCE_METADATA_URL`），缺失/为空时不注入 → 仍用 `https://localhost` 默认。对外域名部署须在 `.env`（K8s 为 `.env.k8s`）**同时设置完整 5 项**，重建 `mindbase-env` 并重启 app-user / app-content-mcp，且保持 issuer/resource/PRM 一致；否则默认仍为 localhost。`deploy/docker` 与 K8s 的 app-user 为明文 HTTP，内省 URL 已是 `http://app-user:8006/oauth/introspect`；Compose 根栈为 HTTPS。K8s / `deploy/docker` 的 APISIX 清单均设 `APISIX_TOPOLOGY=k8s`，会把 `upstream-app-content-mcp` 改写为 http。轮换 secret 需同时更新两侧并重启两个服务。
 - 容器重建才读取新 env：改 `.env` 后 `docker compose up -d <服务>`。
 
 ## 4. Profiles 与启动
@@ -130,7 +132,8 @@ K8s 完整步骤、Secret/ConfigMap、入口/MetalLB、Higress 集群内外方�
 | 现象 | 处理 |
 |---|---|
 | 502 | 上游/网关未就绪：`docker compose ps`、`logs openresty apisix app-ts`；APISIX standalone 检查渲染是否成功 |
-| 401/403 | 会话过期/权限；按调用方核对通用、MCP 或沙箱消费者密钥；直连应用端口绕过网关也会 401 |
+| 401/403 | 会话过期/权限；按调用方核对通用、MCP 或沙箱消费者密钥；直连应用端口绕过网关也会 401。MCP 401 先看响应头 `WWW-Authenticate`：有 `resource_metadata` 说明 OAuth 已启用，按 [mcp-oauth.md](../architecture/mcp-oauth.md) 检查 issuer/resource/PRM 与 `MCP_OAUTH_RESOURCE_SERVER_SECRET`；OAuth token 内省失败会变 503（fail closed），检查 app-user 可达与两侧 secret 一致 |
+| OAuth/MCP 经网关 404 | 确认 OpenResty 已加载新 `locations.conf`（精确 `/mindbase/api/v1/mcp`、`/mindbase/api/v1/mcp/keys/verify`、`/mindbase/api/v1/oauth/` 与根 `.well-known`），APISIX 已渲染新模板（`mcp_public`、`oauth_as_public`、`oauth_as_metadata`、`oauth_protected_resource_metadata`、`upstream-app-content-mcp`）；`/oauth/authorize` 页面走 frontend 而非 APISIX |
 | 用户收不到验证码 | 未配 `EMAIL__API_KEY` 或发件人被 Resend 限制；检查 `app-go/app-user/default.yaml` 的发件人/Google 配置；改完重建 `app-user` |
 | AI 失败 | 未启 `--profile ai`/Higress 不健康；供应商/路由缺失；`AI_GATEWAY__API_KEY` 不一致；改 `.env` 未重建服务；换过 embedding 模型 |
 | 管理台/登录 | 看 `logs app-admin-api`；`APPADMIN__SEED__PASSWORD` 与使用值是否一致；端口仅回环需 SSH 隧道 |
@@ -154,6 +157,7 @@ K8s 完整步骤、Secret/ConfigMap、入口/MetalLB、Higress 集群内外方�
 - [ ] 邮件验证码/密码重置可用且链接指向正式域名（`EMAIL__FRONTEND_URL=https://<域名>`，发件人 `EMAIL__FROM_EMAIL` 已验证）；
 - [ ] 云盘上传→解析→向量化 done，`vector.available=true`；对话有引用；
 - [ ] 笔记/题目正常；AI 网关供应商/路由/消费者正确；
+- [ ] MCP 公开入口正常（`/mindbase/api/v1/mcp` 未带凭据返回 401 且带 `WWW-Authenticate: Bearer resource_metadata="https://<域名>/.well-known/oauth-protected-resource"`；PRM 与 AS metadata 的 issuer/端点/回调地址均为正式域名；如需 OAuth，用测试客户端走通同意页 → code → token → tools/list）；API Key 调用与 `/mcp/keys/verify` 仍可用；
 - [ ] 沙箱 `run_code` 可用（若启用）；支付按需；
 - [ ] 备份任务已运行并完成至少一次恢复演练；
 
@@ -167,4 +171,5 @@ K8s 完整步骤、Secret/ConfigMap、入口/MetalLB、Higress 集群内外方�
 - 部署：[README.md](README.md)、[quick-start.md](quick-start.md)、[K8s 手册](../kubernetes/README.md)、[packages.md](packages.md)
 - 两机分离：[deploy/docker/README.md](../../deploy/docker/README.md)；沙箱镜像：[deploy/sandbox/README.md](../../deploy/sandbox/README.md)
 - 架构/配置/TLS：[architecture/architecture.md](../architecture/architecture.md)、[configuration.md](../architecture/configuration.md)、[tls.md](../architecture/tls.md)
+- MCP 鉴权：[MCP OAuth 2.1 授权](../architecture/mcp-oauth.md)、[MCP API Key 管理](../mcp-api-keys.md)
 - 服务：[app-ts/README.md](../../app-ts/README.md)、[app-go 各服务](../../app-go/)、[app-pay/README.md](../../app-pay/README.md)

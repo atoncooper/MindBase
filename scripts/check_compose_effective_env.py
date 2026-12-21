@@ -72,6 +72,44 @@ def main() -> int:
     if admin_issue.strip() and admin_verify.strip() and admin_issue == admin_verify:
         errors.append("APPADMIN__MCP__ISSUE_KEY must differ from APPADMIN__MCP__VERIFY_KEY")
 
+    # MCP OAuth 2.1 resource-server introspection client secret: app-user (AS) and
+    # app-content-mcp (RS) must agree; empty on both sides disables OAuth cleanly.
+    app_user_oauth_secret = text_env(services.get("app-user") or {}, "APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET")
+    content_mcp_oauth_secret = text_env(services.get("app-content-mcp") or {}, "CONTENTMCP__OAUTH__CLIENT_SECRET")
+    if bool(app_user_oauth_secret.strip()) != bool(content_mcp_oauth_secret.strip()):
+        errors.append(
+            "app-user APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET / app-content-mcp "
+            "CONTENTMCP__OAUTH__CLIENT_SECRET must both be set or both empty"
+        )
+    elif app_user_oauth_secret.strip() and app_user_oauth_secret != content_mcp_oauth_secret:
+        errors.append("app-user and app-content-mcp disagree on MCP_OAUTH_RESOURCE_SERVER_SECRET")
+
+    # Public MCP OAuth origin/resource must agree between the AS (app-user) and RS
+    # (app-content-mcp) or discovery/audience validation will fail at runtime.
+    admin_oauth_issuer = text_env(services.get("app-user") or {}, "APPAUTH__MCP_OAUTH__ISSUER")
+    rs_oauth_issuer = text_env(services.get("app-content-mcp") or {}, "CONTENTMCP__OAUTH__ISSUER")
+    if admin_oauth_issuer.strip() and rs_oauth_issuer.strip() and admin_oauth_issuer != rs_oauth_issuer:
+        errors.append("app-user APPAUTH__MCP_OAUTH__ISSUER != app-content-mcp CONTENTMCP__OAUTH__ISSUER")
+    admin_oauth_resource = text_env(services.get("app-user") or {}, "APPAUTH__MCP_OAUTH__RESOURCE")
+    rs_oauth_resource = text_env(services.get("app-content-mcp") or {}, "CONTENTMCP__OAUTH__RESOURCE_URL")
+    if admin_oauth_resource.strip() and rs_oauth_resource.strip() and admin_oauth_resource != rs_oauth_resource:
+        errors.append("app-user APPAUTH__MCP_OAUTH__RESOURCE != app-content-mcp CONTENTMCP__OAUTH__RESOURCE_URL")
+
+    # OAuth resource-server secret must be independent from existing shared secrets.
+    if app_user_oauth_secret.strip():
+        other_secrets = {
+            "APISIX_CONSUMER_KEY": text_env(services.get("app-pay") or {}, "APISIX_CONSUMER_KEY"),
+            "APISIX_MCP_KEY": text_env(services.get("app-content-mcp") or {}, "CONTENTMCP__UPSTREAM__API_KEY"),
+            "APISIX_SANDBOX_KEY": text_env(services.get("app-ts") or {}, "SANDBOX__API_KEY"),
+            "CONTENT_MCP_SERVICE_KEY": text_env(services.get("app-content-mcp") or {}, "CONTENTMCP__SERVER__SERVICE_API_KEY"),
+            "MCP_KEY_VERIFY_KEY": admin_verify,
+            "MCP_KEY_ISSUE_KEY": admin_issue,
+            "PAY_OPS_KEY": text_env(services.get("app-admin-api") or {}, "APPADMIN__PAY__OPS__KEY"),
+        }
+        for name, value in other_secrets.items():
+            if value.strip() and app_user_oauth_secret == value:
+                errors.append(f"MCP_OAUTH_RESOURCE_SERVER_SECRET must differ from {name}")
+
     if errors:
         return fail(errors)
     print("[compose-env] OK: critical fallback keys are materialized and consistent")

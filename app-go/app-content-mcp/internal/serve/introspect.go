@@ -16,10 +16,10 @@ import (
 type keyVerifyResponse struct {
 	Valid        bool     `json:"valid"`
 	AuthMode     string   `json:"authMode"`   // service | bearer
-	CallerType   string   `json:"callerType"` // static-service | static-bearer | service | external | third_party
+	CallerType   string   `json:"callerType"` // static-service | static-bearer | service | external | third_party | oauth
 	CallerName   string   `json:"callerName,omitempty"`
 	KeyID        string   `json:"keyId,omitempty"`
-	UID          int64    `json:"uid,omitempty"` // acting uid (service/third_party: request X-Uid; external: boundUid; static bearer: configured uid)
+	UID          int64    `json:"uid,omitempty"` // acting uid (service/third_party: request X-Uid; external: boundUid; static bearer: configured uid; oauth: token uid or request X-Uid)
 	Restricted   bool     `json:"restricted"`
 	AllowedTools []string `json:"allowedTools"` // nil for unrestricted static credentials; [] denies every tool
 	ExpiresAt    *string  `json:"expiresAt,omitempty"`
@@ -31,7 +31,8 @@ type keyVerifyResponse struct {
 // calling tools. It runs behind the same auth, rate-limit and in-flight chain
 // as /mcp (it is mounted through mcpChain), so it accepts exactly the same
 // credentials: static service key + X-Uid, static Bearer token, admin-issued
-// service/third_party keys (apikey or Bearer + X-Uid) and external Bearer keys.
+// service/third_party keys (apikey or Bearer + X-Uid), external Bearer keys and
+// OAuth 2.1 access tokens (`mbo_at_`, validated through introspection).
 //
 // It is not part of the MCP protocol surface — only JSON over HTTP. Failures
 // use the existing transport envelope/status codes (401/403/503) rather than a

@@ -14,7 +14,7 @@
 #   PAY_READONLY_KEY      pay_readonly consumer（会员查询）
 #   PAY_OPS_KEY           pay_ops consumer（开通/退款）；供 app-admin 使用
 #
-# 可选拓扑：compose（默认）| k8s。K8s 清单中 app-ts / app-user / app-cloud 监听明文 HTTP，
+# 可选拓扑：compose（默认）| k8s。K8s 清单中 app-ts / app-user / app-cloud / app-content-mcp 监听明文 HTTP，
 # 而模板按 Compose 的 HTTPS 内网编写；设为 k8s 时渲染阶段将它们（仅这些）的上游 scheme、
 # 主动健康检查类型与 forward-auth 地址改写为 HTTP，其余上游（app-content/app-pay https、
 # app-sandbox http）保持不变。
@@ -115,7 +115,7 @@ case "$topology" in
     awk '
       /^  - id: / {
         id = $3
-        k8s_http = (id == "upstream-app-user-auth" || id == "upstream-app-user-settings" || id == "upstream-app-cloud" || id == "upstream-app-ts")
+        k8s_http = (id == "upstream-app-user-auth" || id == "upstream-app-user-settings" || id == "upstream-app-cloud" || id == "upstream-app-ts" || id == "upstream-app-content-mcp")
       }
       k8s_http && /^    scheme: https$/ { sub(/https$/, "http") }
       k8s_http && /^        type: https$/ { sub(/https$/, "http") }
