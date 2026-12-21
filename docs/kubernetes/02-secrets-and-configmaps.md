@@ -2,6 +2,8 @@
 
 > K8s 的 Secret/ConfigMap **不随 git 分发**，必须在 `kubectl apply -k deploy/k8s` 之前创建。本文所有命令在仓库根目录执行。
 
+> **最快路径**：`bash deploy/k8s/bootstrap.sh` 会自动生成 `.env.k8s`（Redis 明文、Mongo 去 TLS）、检查/生成开发证书、创建下面全部 Secret/ConfigMap 并给数据节点打标签，然后 `kubectl apply -k`（默认最小部署，不含沙箱）。本文保留手工步骤，供审计、定制或排障使用；脚本不删除资源、不轮换已有密钥。
+
 ## 1. 配置分层
 
 | 层 | 来源 | 内容 | 谁消费 |

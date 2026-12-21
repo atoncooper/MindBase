@@ -1,7 +1,11 @@
 # MindBase — Kubernetes 部署清单（kustomize base）
-# 应用方式：kubectl apply -k deploy/k8s
-# 前置条件（一次性创建 Secret；源文件不纳入版本控制）：
-#   kubectl -n mind-base create secret generic mindbase-env --from-env-file=.env
+# 应用方式（推荐）：bash deploy/k8s/bootstrap.sh  —— 自动生成 .env.k8s、创建下列 Secret/ConfigMap、
+#   给数据节点打 mindbase.io/database=true 标签并 kubectl apply -k（默认最小部署，不含沙箱；
+#   --with-sandbox / --database-node <node> / --skip-apply 见脚本与 docs/kubernetes/README.md）。
+# 手工方式：kubectl apply -k deploy/k8s（需先手工完成 Secret/ConfigMap 准备与数据节点标签；
+#   步骤见 docs/kubernetes/02-secrets-and-configmaps.md 与 04-operations.md §2）。
+# 前置条件（Secret 源文件不纳入版本控制；bootstrap.sh 会自动创建）：
+#   kubectl -n mind-base create secret generic mindbase-env --from-env-file=.env.k8s
 #   kubectl -n mind-base create secret generic api-key-encryption-key \
 #     --from-file=api_key_encryption_key=secrets/api_key_encryption_key
 #   kubectl -n mind-base create secret generic openresty-tls \
@@ -90,7 +94,8 @@ resources:
   - 30-apps/openresty.yaml
 
 # 数据层节点分工（docs/kubernetes/04-operations.md §2）：默认启用该 component，将 6 个带 PVC 的
-# 数据工作负载固定到 database1（配套 dedicated=database 污点容忍）；不固定节点时注释下列 components。
+# 数据工作负载固定到带 label mindbase.io/database=true 的节点（bootstrap.sh 自动打标签；
+# 配套 dedicated=database 污点容忍）；不固定节点时注释下列 components。
 components:
   - components/node-split
 

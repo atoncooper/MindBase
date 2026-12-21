@@ -14,6 +14,12 @@
 #   PAY_READONLY_KEY      pay_readonly consumer（会员查询）
 #   PAY_OPS_KEY           pay_ops consumer（开通/退款）；供 app-admin 使用
 #
+# 可选拓扑：compose（默认）| k8s。K8s 清单中 app-ts / app-user / app-cloud 监听明文 HTTP，
+# 而模板按 Compose 的 HTTPS 内网编写；设为 k8s 时渲染阶段将它们（仅这些）的上游 scheme、
+# 主动健康检查类型与 forward-auth 地址改写为 HTTP，其余上游（app-content/app-pay https、
+# app-sandbox http）保持不变。
+#   APISIX_TOPOLOGY       compose（默认）| k8s
+#
 # 可选分域内部 key（按服务分权）；未设置时回落到 APISIX_CONSUMER_KEY，以兼容旧 .env
 # （重复 key 时向 stderr 输出 WARNING，渲染继续）：
 #   APISIX_MCP_KEY        internal_mcp（app-content-mcp -> note/board/quiz）
@@ -96,6 +102,32 @@ sed \
 # 若尾部存在 \r 将无法匹配（残留 __APISIX_TLS_*__ 占位符并导致渲染中止）。
 # 生成的配置用于 Linux 侧 APISIX，统一使用 LF。
 tr -d '\r' < "$out" > "$out.lf" && mv "$out.lf" "$out"
+
+# ---- 部署拓扑适配（compose / k8s）----
+# 模板以 Compose 内网为默认拓扑。K8s 清单只对少数服务改为明文 HTTP（app-ts / app-user /
+# app-cloud / app-sandbox），其余仍为 HTTPS（app-content / app-pay）。这里仅对 K8s 拓扑
+# 做定向改写，避免维护两份巨大的模板；是否匹配由上游 id 与固定缩进决定，测试见
+# apisix/ 下渲染检查或 docs/kubernetes/01-prerequisites.md §4 协议矩阵。
+topology=${APISIX_TOPOLOGY:-compose}
+case "$topology" in
+  compose) ;;
+  k8s)
+    awk '
+      /^  - id: / {
+        id = $3
+        k8s_http = (id == "upstream-app-user-auth" || id == "upstream-app-user-settings" || id == "upstream-app-cloud" || id == "upstream-app-ts")
+      }
+      k8s_http && /^    scheme: https$/ { sub(/https$/, "http") }
+      k8s_http && /^        type: https$/ { sub(/https$/, "http") }
+      { print }
+    ' "$out" > "$out.k8s" && mv "$out.k8s" "$out"
+    sed -e 's|https://app-user:8006|http://app-user:8006|g' "$out" > "$out.k8s" && mv "$out.k8s" "$out"
+    ;;
+  *)
+    echo "[apisix-config] unknown APISIX_TOPOLOGY=$topology (expected compose|k8s)" >&2
+    exit 2
+    ;;
+esac
 
 # ---- 内部 TLS 终止证书（9443 监听）----
 # APISIX yaml provider 要求在 SSL 资源中内联 PEM 内容（仅配置 apisix.ssl.cert/key 只是

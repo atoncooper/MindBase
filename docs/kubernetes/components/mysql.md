@@ -20,7 +20,7 @@
 - 配置挂载：`mysql-conf` → `/etc/mysql/conf.d/00-base.cnf`、`/etc/mysql/conf.d/95-binlog.cnf`、`/opt/mindbase/entrypoint-autosize.sh`；`mysql-init-sql` → `/docker-entrypoint-initdb.d`（仅空数据目录首次执行）。
 - 探针：startup `mysqladmin ping`（10s×18，首次初始化 180s 预算）、readiness（10s×12）、liveness（30s）。
 - 资源：requests 250m/512Mi，limits 1 CPU/1Gi。
-- 节点：`components/node-split` 固定到 `database1`（hostname 见 patch）。
+- 节点：`components/node-split` 固定到带 label `mindbase.io/database=true` 的数据节点（`bash deploy/k8s/bootstrap.sh` 或手工 `kubectl label node <db-node> mindbase.io/database=true --overwrite`）。
 
 ## 3. 部署步骤
 
@@ -34,7 +34,7 @@ kubectl -n mind-base create configmap mysql-conf \
   --from-file=95-binlog.cnf=deploy/config/mysql/conf.d/95-binlog.cnf \
   --from-file=entrypoint.sh=deploy/config/mysql/entrypoint-autosize.sh
 
-# 2) 确认 node-split 的 hostname 与实际 database1 节点一致（见 04-operations.md §2）
+# 2) 确认数据节点已打 mindbase.io/database=true 标签（见 04-operations.md §2；bootstrap.sh 会自动完成）
 kubectl apply -k deploy/k8s
 kubectl -n mind-base rollout status statefulset/mysql --timeout=300s
 ```

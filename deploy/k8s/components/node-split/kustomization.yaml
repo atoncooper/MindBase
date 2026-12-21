@@ -6,14 +6,16 @@
 # （kustomize cycle 检测），component 同 root 不受限；且钉节点随首次 apply
 # 自动就位，满足 local-path PVC「先钉节点再调度」的绑定顺序（docs/kubernetes/04-operations.md §2）。
 #
-# 分配现状（换节点/调整时改对应 patch 的 hostname）：
-#   database1 (ip-172-31-38-145): mysql / app-pay-mysql / mongo /
-#                                 redis / minio / postgres  （6 个 StatefulSet）
+# 数据层固定到带 label `mindbase.io/database=true` 的节点（6 个 StatefulSet）：
+#   mysql / app-pay-mysql / mongo / redis / minio / postgres
 #
-# local-path PV 绑定于首次调度节点：修改服务 hostname 等同于迁移节点，必须按
-# docs/kubernetes/04-operations.md §2 的迁移流程删除 PVC 后重建，否则 Pod 会持续 Pending（卷无法挂载）。
-# 本 component 会覆盖线上手工 patch 的同名字段；apply 前应执行
-# kubectl -n mind-base get pods -o wide 核对现状，与期望不符时先修改 hostname。
+# 首次部署由 deploy/k8s/bootstrap.sh 自动给所选数据节点打标签（多节点集群用
+# --database-node <node>）；手工部署时执行：
+#   kubectl label node <db-node> mindbase.io/database=true --overwrite
+#
+# 只给一个节点打该标签。local-path PV 绑定于首次调度节点：给另一个节点打标签不等于迁移，
+# 必须先按 docs/kubernetes/04-operations.md §2 的迁移流程备份并删除 PVC 后重建，否则 Pod
+# 会持续 Pending（卷无法挂载）。
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 patches:

@@ -1,0 +1,62 @@
+# MindBase — K8s 最小部署（不含沙箱）
+#
+# 用法：kubectl apply -k deploy/k8s-overlays/minimal
+# 与 base 的差别仅两点：
+#   1) 不创建 app-sandbox（其运行时 OpenSandbox 需额外安装，未安装时 Pod 会一直 Init）；
+#   2) app-ts 的 SANDBOX__ENABLED=false，对话中的 run_code 工具不调用沙箱。
+# 其余组件（含 app-admin）与 base 相同。需要沙箱时改回 `kubectl apply -k deploy/k8s`，
+# 并先按 deploy/k8s/40-sandbox/README.md 安装运行时。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../k8s
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: app-sandbox
+    patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: app-sandbox
+  - target:
+      version: v1
+      kind: Service
+      name: app-sandbox
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: app-sandbox
+  - target:
+      version: v1
+      kind: PodDisruptionBudget
+      name: app-sandbox
+    patch: |-
+      $patch: delete
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata:
+        name: app-sandbox
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: app-ts
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: app-ts
+      spec:
+        template:
+          spec:
+            containers:
+              - name: app-ts
+                env:
+                  - name: SANDBOX__ENABLED
+                    value: "false"

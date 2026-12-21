@@ -2,12 +2,14 @@
 
 > 前置：[01-prerequisites.md](01-prerequisites.md)、[02-secrets-and-configmaps.md](02-secrets-and-configmaps.md)。
 
+> **最快路径**：`bash deploy/k8s/bootstrap.sh` 一次性完成下文的准备与应用（默认最小部署，不含沙箱；`--with-sandbox` 含沙箱，`--database-node <node>` 多节点指定数据节点，`--wait` 等待就绪）。以下为手工路径与验收步骤。
+
 ## 1. 部署顺序
 
 先选择运行方式，再渲染清单。默认包含 `app-sandbox`，其初始化容器会等待 OpenSandbox。
 
 - **启用沙箱**时，按[运行时安装指南](components/opensandbox.md)完成安装，确认 `mind-base` 下已有 `opensandbox-api-key`。已安装时复用原有密钥。
-- **禁用沙箱**时，在 [kustomization.yaml](../../deploy/k8s/kustomization.yaml) 中移除 `30-apps/app-sandbox.yaml` 资源引用，并将 [app-ts 清单](../../deploy/k8s/30-apps/app-ts.yaml) 的 `SANDBOX__ENABLED` 改为 `"false"`。跳过后文涉及沙箱的检查。
+- **禁用沙箱**时，直接应用最小 overlay：`kubectl apply -k deploy/k8s-overlays/minimal`（不含 `app-sandbox`、`app-ts SANDBOX__ENABLED=false`）；`bootstrap.sh` 默认就是它。手工修改 base 时则从 [kustomization.yaml](../../deploy/k8s/kustomization.yaml) 移除 `30-apps/app-sandbox.yaml` 并把 [app-ts 清单](../../deploy/k8s/30-apps/app-ts.yaml) 的 `SANDBOX__ENABLED` 改为 `"false"`。跳过后文涉及沙箱的检查。
 - **使用集群内 AI 网关**时，先启用 `30-apps/higress.yaml` 资源。外部网关请按[网关配置](components/higress.md)指定可达地址。
 
 ```bash
@@ -15,11 +17,11 @@ kubectl config current-context
 kubectl -n mind-base get secret mindbase-env openresty-tls apisix-tls app-pay-tls app-board-certs postgres-tls api-key-encryption-key
 kubectl -n mind-base get configmap mysql-init-sql apisix-config openresty-conf openresty-lua mysql-conf mongo-conf redis-conf postgres-conf
 kubectl get nodes -L kubernetes.io/hostname
-grep -n hostname deploy/k8s/components/node-split/patches/*.yaml
+kubectl get nodes -l mindbase.io/database=true
 kubectl kustomize deploy/k8s | grep '^kind:' | sort | uniq -c
 ```
 
-如果节点标签与补丁不匹配，先按[节点分工](04-operations.md)调整。确认上下文、依赖和渲染结果后再应用。
+如果数据节点没有 `mindbase.io/database=true` 标签，先按[节点分工](04-operations.md) §2 打标签（或让 `bootstrap.sh` 自动完成）。确认上下文、依赖和渲染结果后再应用。
 
 ```bash
 kubectl apply -k deploy/k8s
@@ -47,7 +49,7 @@ kubectl -n mind-base get events --sort-by=.lastTimestamp | tail -30
 )
 ```
 
-期望：所有 Pod `Running`/`Ready`；`mysql/app-pay-mysql/mongo/redis/postgres/minio` 全部 6 个数据 StatefulSet 各 1/1（即 6/6）；`app-cloud` 2 副本；`apisix`/`openresty` 2 副本；PVC 全部 Bound；`app-sandbox` 在 OpenSandbox 就绪后 Ready。若数据 Pod 长时间 Pending，先查 node-split 的 hostname 是否与节点名一致（第 1 节、[04-operations.md](04-operations.md) §2.1）。
+期望：所有 Pod `Running`/`Ready`；`mysql/app-pay-mysql/mongo/redis/postgres/minio` 全部 6 个数据 StatefulSet 各 1/1（即 6/6）；`app-cloud` 2 副本；`apisix`/`openresty` 2 副本；PVC 全部 Bound；base 部署时 `app-sandbox` 在 OpenSandbox 就绪后 Ready（最小部署不含 `app-sandbox`）。若数据 Pod 长时间 Pending，先查数据节点是否已打 `mindbase.io/database=true` 标签（[04-operations.md](04-operations.md) §2）。
 
 ## 3. 组件健康检查（port-forward）
 
@@ -94,7 +96,7 @@ kubectl -n mind-base get events --sort-by=.lastTimestamp | tail -30
 ## 6. 首次部署常见顺序问题
 
 - **app-admin 一直 Init**：等 `app-cloud` Service 可解析/端口监听（init 查 `nc -z app-cloud 8007`）；先确认 app-cloud Running。
-- **app-sandbox 一直 Init**：等 `opensandbox-server.opensandbox-system:80`；先安装 OpenSandbox 或注释 app-sandbox + 关闭 app-ts `SANDBOX__ENABLED`。
+- **app-sandbox 一直 Init**：等 `opensandbox-server.opensandbox-system:80`；先安装 OpenSandbox，或改用最小 overlay（`kubectl apply -k deploy/k8s-overlays/minimal`，不含 app-sandbox 且 app-ts `SANDBOX__ENABLED=false`；`bootstrap.sh` 默认即此）。
 - **app-ts 一直 Init**：等待 mongo/redis/minio/postgres/app-user；若 postgres 证书/初始化慢，看 `kubectl -n mind-base logs statefulset/postgres`。
 - **APISIX 起不来**：`kubectl -n mind-base logs deploy/apisix` 查看渲染占位符是否缺失（`APISIX_CONSUMER_KEY` 等 Secret 键）；确认 `apisix-config` 与 `apisix-tls` 存在。
 - **OpenResty 起不来/5xx**：确认 `openresty-conf`/`openresty-lua`/`openresty-tls` 存在；`nginx.conf` 中上游名与 Service 名一致；initContainer 等 frontend/app-ts/apisix/minio。
