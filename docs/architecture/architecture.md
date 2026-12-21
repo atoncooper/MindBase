@@ -29,7 +29,7 @@ APISIX :9080 / :9443（鉴权 + 路由 + 限流；standalone，运行时真值 =
   └──► app-sandbox :8017   沙箱控制层（租约/配额/审计/产物；内部面 key-auth）
 ```
 
-服务间协作（不经 APISIX）：app-ts → app-content-mcp 走 MCP（入站静态 key 或管理台签发的动态 Key；动态 Key 由 app-content-mcp 以短缓存查询 app-admin `POST /internal/mcp-keys/verify`，见 [MCP API Key 管理](../mcp-api-keys.md)）、→ app-sandbox 走 APISIX key-auth；**app-cloud → app-ts 直连内部 API（`/internal/cloud/document-text` 与 `/internal/rag/{ingest,delete,search}`，apikey 共享）**：云盘解析后的切块/embedding/向量写入/语义检索全部由 app-ts 提供；app-ts/app-go 各服务经内网直连 MySQL/Mongo/Redis/PostgreSQL(pgvector)/MinIO/Higress。
+服务间协作（不经 APISIX）：app-ts → app-content-mcp 走 MCP（入站静态 key 或管理台/内部签发 API 签发的动态 Key，`callerType` 支持 service / external / third_party；动态 Key 由 app-content-mcp 以短缓存查询 app-admin `POST /internal/mcp-keys/verify`；同端口 `POST /mcp/keys/verify` 供内部与第三方凭据自检，见 [MCP API Key 管理](../mcp-api-keys.md)）、→ app-sandbox 走 APISIX key-auth；**app-cloud → app-ts 直连内部 API（`/internal/cloud/document-text` 与 `/internal/rag/{ingest,delete,search}`，apikey 共享）**：云盘解析后的切块/embedding/向量写入/语义检索全部由 app-ts 提供；app-ts/app-go 各服务经内网直连 MySQL/Mongo/Redis/PostgreSQL(pgvector)/MinIO/Higress。
 
 **管理台（不经主站 OpenResty/APISIX）**：UI `app-admin :3001` 与 API `app-admin-api :8016` 都仅回环；浏览器访问 UI，UI Nginx 同源代理 `/api`。API 直连共享 MySQL 读用户/分享元数据、只写 `cloud_shares` 审核 4 列，并拥有 `mcp_api_keys` 表（管理台 MCP API Key 与内部摘要校验）；受控内容预览（Issue #154）经 app-cloud `GET /internal/cloud/admin-review/*`（Bearer 共享令牌）换取短时效内联授权，每次查看落 `admin_audit`。`app-cloud` 同时负责审核列 schema migration，但不代理 admin 查询。
 

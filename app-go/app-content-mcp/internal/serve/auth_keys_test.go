@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"app-content-mcp/internal/identity"
 	"app-content-mcp/internal/keyauth"
@@ -146,3 +147,82 @@ func TestAuthWithKeysFailClosedAndLegacyFallback(t *testing.T) {
 }
 
 func ptrInt64(v int64) *int64 { return &v }
+
+// TestAuthWithKeysThirdPartyCaller covers the new third_party key type: it can
+// authenticate through either the apikey (service-style) or Bearer header and
+// must name the acting uid in X-Uid on every request. Per-key allowlists still
+// apply, and the key's expiry is carried into the auth context.
+func TestAuthWithKeysThirdPartyCaller(t *testing.T) {
+	allowed := []string{"list_notes", "get_note"}
+	expiry := time.Unix(1_900_000_000, 0).UTC()
+	v := &fakeKeyVerifier{enabled: true, info: keyauth.KeyInfo{
+		Valid: true, KeyID: "mcpk_tp", CallerType: keyauth.CallerThirdParty, CallerName: "partner-acme",
+		AllowedTools: allowed, ExpiresAt: &expiry,
+	}}
+	var (
+		auth identity.Auth
+		got  bool
+	)
+	h := AuthWithKeys("", "", nil, v)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth, got = identity.AuthFromContext(r.Context())
+		if got && (!identity.ToolAllowed(r.Context(), "list_notes") || identity.ToolAllowed(r.Context(), "delete_board")) {
+			t.Errorf("third_party allowlist not enforced for %+v", auth)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// apikey header (service-style): ModeService + X-Uid wins.
+	code, body := probeAuth(t, h, map[string]string{"apikey": "mcm_tp", "X-Uid": "42"})
+	if code != http.StatusOK || !got {
+		t.Fatalf("third_party via apikey: code=%d body=%s", code, body)
+	}
+	if auth.Mode != identity.ModeService || auth.UID != 42 || auth.CallerType != "third_party" || auth.KeyID != "mcpk_tp" || !auth.Restricted {
+		t.Fatalf("unexpected third_party apikey auth: %+v", auth)
+	}
+	if auth.ExpiresAt == nil || !auth.ExpiresAt.Equal(expiry) || auth.CallerName != "partner-acme" {
+		t.Fatalf("third_party metadata missing: %+v", auth)
+	}
+
+	// Bearer header: ModeBearer + the request X-Uid (not a boundUid).
+	code, body = probeAuth(t, h, map[string]string{"Authorization": "Bearer mcm_tp", "X-Uid": "43"})
+	if code != http.StatusOK || !got {
+		t.Fatalf("third_party via bearer: code=%d body=%s", code, body)
+	}
+	if auth.Mode != identity.ModeBearer || auth.UID != 43 || auth.CallerType != "third_party" || auth.KeyID != "mcpk_tp" || !auth.Restricted {
+		t.Fatalf("unexpected third_party bearer auth: %+v", auth)
+	}
+
+	// X-Uid is mandatory on both presentation paths.
+	for _, headers := range []map[string]string{
+		{"apikey": "mcm_tp"},
+		{"Authorization": "Bearer mcm_tp"},
+		{"apikey": "mcm_tp", "X-Uid": "0"},
+		{"Authorization": "Bearer mcm_tp", "X-Uid": "abc"},
+		{"Authorization": "Bearer mcm_tp", "X-Uid": "-7"},
+	} {
+		code, _ = probeAuth(t, h, headers)
+		if code != http.StatusUnauthorized {
+			t.Fatalf("third_party headers %v: code=%d, want 401", headers, code)
+		}
+	}
+
+	// Invalid / revoked third_party keys still speak the generic 401.
+	v.info = keyauth.KeyInfo{Valid: false, Reason: "revoked"}
+	code, body = probeAuth(t, h, map[string]string{"Authorization": "Bearer mcm_tp", "X-Uid": "42"})
+	if code != http.StatusUnauthorized || strings.Contains(body, "mcm_tp") {
+		t.Fatalf("revoked third_party: code=%d body=%s", code, body)
+	}
+
+	// Existing cross-type rules remain: external keys cannot use apikey, and
+	// service keys cannot use Bearer; a third_party key does not change that.
+	v.info = keyauth.KeyInfo{Valid: true, KeyID: "mcpk_ext", CallerType: keyauth.CallerExternal, BoundUID: ptrInt64(77)}
+	code, _ = probeAuth(t, h, map[string]string{"apikey": "mcm_ext", "X-Uid": "42"})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("external key via apikey: code=%d", code)
+	}
+	v.info = keyauth.KeyInfo{Valid: true, KeyID: "mcpk_svc", CallerType: keyauth.CallerService, AllowedTools: allowed}
+	code, _ = probeAuth(t, h, map[string]string{"Authorization": "Bearer mcm_svc", "X-Uid": "42"})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("service key via bearer: code=%d", code)
+	}
+}

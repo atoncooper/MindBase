@@ -46,11 +46,13 @@ const UID_MAX = "9223372036854775807";
 const CALLER_TYPE_META: Record<McpCallerType, { label: string; color: string }> = {
   service: { label: "服务", color: "geekblue" },
   external: { label: "外部", color: "purple" },
+  third_party: { label: "第三方服务", color: "cyan" },
 };
 
 const CALLER_TYPE_OPTIONS: { value: McpCallerType; label: string }[] = [
   { value: "service", label: "服务（service）" },
   { value: "external", label: "外部（external）" },
+  { value: "third_party", label: "第三方服务（third_party）" },
 ];
 
 const STATUS_META: Record<McpKeyStatus, { label: string; color: string }> = {
@@ -130,7 +132,7 @@ function expiryRules(original: Dayjs | null): Rule[] {
 /** 服务调用方：必填，小写字母 / 数字及 . _ -，以字母或数字开头，1..64 字符。 */
 function validateServiceCallerName(_: unknown, value: string | undefined): Promise<void> {
   const v = (value ?? "").trim();
-  if (!v) return Promise.reject(new Error("服务调用方必须填写服务名"));
+  if (!v) return Promise.reject(new Error("必须填写调用方服务名"));
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(v)) {
     return Promise.reject(new Error("仅小写字母、数字及 . _ -，以字母或数字开头，不超过 64 个字符"));
   }
@@ -943,7 +945,7 @@ export default function McpKeys() {
                   <Form.Item
                     name="callerType"
                     label="调用方类型"
-                    extra="service 供内部服务调用（需填写服务名）；external 供外部客户端调用（可绑定用户 UID）。"
+                    extra="service 供内部服务调用（需填写服务名，X-Uid 指定用户）；third_party 供第三方服务调用（需填写服务名，每次请求用 X-Uid 指定用户）；external 供外部客户端调用（绑定固定用户 UID）。"
                     rules={[{ required: true, message: "请选择调用方类型" }]}
                   >
                     <Select options={CALLER_TYPE_OPTIONS} />
@@ -952,23 +954,29 @@ export default function McpKeys() {
                 <Col xs={24} sm={12}>
                   <Form.Item
                     name="callerName"
-                    label={createCallerType === "service" ? "调用方服务名" : "调用方名称"}
+                    label={createCallerType === "external" ? "调用方名称" : createCallerType === "third_party" ? "第三方服务名" : "调用方服务名"}
                     extra={
                       createCallerType === "service"
                         ? "必填：内部服务标识，小写字母 / 数字及 . _ -，以字母或数字开头，例如 app-ts。"
-                        : "选填：外部客户端名称，不超过 64 个字符；留空时服务端默认记为 external。"
+                        : createCallerType === "third_party"
+                          ? "必填：第三方服务标识，小写字母 / 数字及 . _ -，以字母或数字开头，例如 partner-acme；每次请求通过 X-Uid 指定代表的用户。"
+                          : "选填：外部客户端名称，不超过 64 个字符；留空时服务端默认记为 external。"
                     }
                     rules={
-                      createCallerType === "service"
-                        ? [
-                            { required: true, whitespace: true, message: "服务调用方必须填写服务名" },
+                      createCallerType === "external"
+                        ? [{ max: 64, message: "调用方名称不能超过 64 个字符" }]
+                        : [
+                            {
+                              required: true,
+                              whitespace: true,
+                              message: createCallerType === "third_party" ? "第三方服务必须填写服务名" : "服务调用方必须填写服务名",
+                            },
                             { validator: validateServiceCallerName },
                           ]
-                        : [{ max: 64, message: "调用方名称不能超过 64 个字符" }]
                     }
                   >
                     <Input
-                      placeholder={createCallerType === "service" ? "例如：app-ts / note-agent" : "选填，默认 external"}
+                      placeholder={createCallerType === "service" ? "例如：app-ts / note-agent" : createCallerType === "third_party" ? "例如：partner-acme" : "选填，默认 external"}
                       maxLength={64}
                     />
                   </Form.Item>

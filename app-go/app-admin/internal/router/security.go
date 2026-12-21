@@ -258,9 +258,9 @@ func normalizeOrigin(value string) (string, bool) {
 // requirement is unnecessary there.
 func isTokenCredentialPath(path string) bool {
 	// /api/activate carries a one-time activation token in the body; the
-	// internal MCP key verification endpoint is server-to-server and
-	// authenticates with X-Internal-Key, never with a browser cookie.
-	return path == "/api/activate" || path == "/internal/mcp-keys/verify"
+	// internal MCP key verify/issue endpoints are server-to-server and
+	// authenticate with X-Internal-Key, never with a browser cookie.
+	return path == "/api/activate" || path == "/internal/mcp-keys/verify" || path == "/internal/mcp-keys/issue"
 }
 
 func isUnsafeMethod(method string) bool {

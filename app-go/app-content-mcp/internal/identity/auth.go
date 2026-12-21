@@ -1,6 +1,9 @@
 package identity
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Auth carries the full authorization context for an authenticated MCP request.
 // It extends the legacy uid/mode context without breaking existing helpers:
@@ -15,6 +18,9 @@ type Auth struct {
 	// Restricted is true when AllowedTools is an explicit allowlist (even if empty,
 	// which denies every tool). Legacy static credentials leave it false.
 	Restricted bool
+	// ExpiresAt is the admin-issued key's expiry (nil for static credentials or
+	// keys without expiry); surfaced by the credential introspection endpoint.
+	ExpiresAt *time.Time
 }
 
 type authKey struct{}

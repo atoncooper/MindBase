@@ -30,6 +30,9 @@ type CallerType string
 const (
 	CallerService  CallerType = "service"
 	CallerExternal CallerType = "external"
+	// CallerThirdParty is an admin-issued external service credential that names
+	// the acting user per request via X-Uid (same trust model as service keys).
+	CallerThirdParty CallerType = "third_party"
 )
 
 // ErrUnavailable marks a verification dependency failure (network, timeout, 5xx,

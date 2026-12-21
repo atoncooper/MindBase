@@ -14,6 +14,7 @@
 // Internal surface (OUTSIDE the /api session gate):
 //
 //	POST   /internal/mcp-keys/verify      X-Internal-Key, no admin session/CSRF
+//	POST   /internal/mcp-keys/issue       X-Internal-Key, programmable key issuance
 //
 // Every failure speaks {"detail": ...}; validation is 400, unknown key 404,
 // illegal state transition 409. The raw key and its digest never appear in
@@ -177,6 +178,58 @@ func (r *Router) apiVerifyMcpKey(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, dto.McpKeyVerifyInvalid{Valid: false, Reason: reason})
+}
+
+// apiIssueMcpKey POST /internal/mcp-keys/issue issues an API key on behalf of
+// trusted automation (internal services / operators) without an admin console
+// session. It reuses the internal MCP credential (X-Internal-Key) and the
+// exact same validation, key generation and audit path as POST /api/mcp-keys.
+// The raw secret is returned exactly once in the 201 body; X-Operator is an
+// optional, audited attribution label (truncated to fit mcp_api_keys.created_by).
+func (r *Router) apiIssueMcpKey(c *gin.Context) {
+	configured := strings.TrimSpace(r.cfg.MCP.VerifyKey)
+	if configured == "" {
+		detail(c, http.StatusServiceUnavailable, "MCP key issuance not configured")
+		return
+	}
+	provided := c.GetHeader("X-Internal-Key")
+	if subtle.ConstantTimeCompare([]byte(provided), []byte(configured)) != 1 {
+		detail(c, http.StatusUnauthorized, "invalid internal key")
+		return
+	}
+	var req dto.McpKeyCreateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	result, err := r.mcpKeys.Create(internalMcpIssueActor(c.GetHeader("X-Operator")), req)
+	if err != nil {
+		mcpKeyError(c, err, "issue mcp key")
+		return
+	}
+	// The response carries a one-time secret; never let a proxy or browser cache it.
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusCreated, result)
+}
+
+// internalMcpIssueActor builds the created_by label for an internal-API
+// issuance. Optional X-Operator attribution is prefixed with internal: and
+// capped at 64 characters (mcp_api_keys.created_by is varchar(64)).
+func internalMcpIssueActor(raw string) string {
+	op := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, raw))
+	if op == "" {
+		return "internal-api"
+	}
+	actor := "internal:" + op
+	if runes := []rune(actor); len(runes) > 64 {
+		actor = string(runes[:64])
+	}
+	return actor
 }
 
 // mcpKeyError maps key-service errors onto the HTTP contract.

@@ -64,6 +64,10 @@ func NewHandlerWithVerifier(cfg *config.Config, mcpServer *server.MCPServer, ver
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcpChain(server.NewStreamableHTTPServer(mcpServer)))
+	// Credential self-introspection for internal and third-party callers. It
+	// shares the /mcp hardening chain (same auth/limits/timeouts) but is plain
+	// JSON over HTTP, not an MCP protocol method.
+	mux.Handle("/mcp/keys/verify", mcpChain(verifyKeyHandler(cfg)))
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

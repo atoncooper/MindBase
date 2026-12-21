@@ -39,7 +39,7 @@
 | `SANDBOX_ADMIN_TOKEN`、`OPENSANDBOX_API_KEY` | app-sandbox/app-admin 管理面；OpenSandbox lifecycle | 沙箱运行时安装见 [components/opensandbox.md](components/opensandbox.md)；`OPENSANDBOX_API_KEY` 会由安装脚本写入两个 namespace 的 `opensandbox-api-key` |
 | `APP_CLOUD_ADMIN_REVIEW_TOKEN`、`APP_CLOUD_ATTEST_SECRET` | app-cloud ↔ app-admin 受控预览；分享下载/预览签名 | 建议随机；缺少时对应能力禁用或失败 |
 | `CONTENT_MCP_AUTH_TOKEN` | app-content-mcp 外部 Bearer 宿主（可选） | 服务模式不依赖；服务模式入站使用 `CONTENT_MCP_SERVICE_KEY`，上游出站使用 `APISIX_MCP_KEY` |
-| `MCP_KEY_VERIFY_KEY` | app-admin 内部 MCP Key 校验接口（`X-Internal-Key`）；app-content-mcp 动态 Key 校验 | 可选；留空 = 动态 Key 校验禁用（仅旧静态 key）；使用管理台签发 Key 时必须设置。`init-env.sh` 生成；K8s 清单为 optional secretKeyRef |
+| `MCP_KEY_VERIFY_KEY` | app-admin 内部 MCP Key 接口凭据（`X-Internal-Key`）：`/internal/mcp-keys/verify` 校验 + `/internal/mcp-keys/issue` 内部签发；app-content-mcp 动态 Key 校验 | 可选；留空 = 动态 Key 校验/签发禁用（仅旧静态 key）；使用管理台/内部签发 Key 时必须设置。`init-env.sh` 生成；K8s 清单为 optional secretKeyRef |
 | `APPADMIN__SEED__PASSWORD` | app-admin 首次种子管理员 `admin` 密码 | 必须显式设随机值；缺失/空/弱默认（如 `app-admin`）会导致 app-admin 启动失败（不再回落弱默认）；首次登录强制改密 |
 | `EMAIL__API_KEY`、`GOOGLE__CLIENT_ID`/`GOOGLE__CLIENT_SECRET`、`ALIPAY_*` | 登录 / 支付可选能力 | 启用方式与发件人/回调/网关配置见 [app-user.md](components/app-user.md)、[app-pay.md](components/app-pay.md) |
 

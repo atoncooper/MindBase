@@ -4,7 +4,7 @@
 
 ## 1. 作用与依赖
 
-业务 API 统一入口：forward-auth 调 app-user 校验会话、key-auth 保护 `/internal/*`、限流、路由到 app-ts/app-user/app-cloud/app-content/app-pay/app-content-mcp/app-sandbox。由 OpenResty 反向代理暴露；自身 Service 为 ClusterIP（9080/9443）。
+业务 API 统一入口：forward-auth 调 app-user 校验会话、key-auth 保护 `/internal/*`、限流、路由到 app-ts/app-user/app-cloud/app-content/app-pay/app-sandbox（app-content-mcp **不经 APISIX**：app-ts 直连 `app-content-mcp:8019/mcp`，APISIX 没有 `/mcp` 路由）。由 OpenResty 反向代理暴露；自身 Service 为 ClusterIP（9080/9443）。
 
 依赖：Secret `mindbase-env`（`APISIX_CONSUMER_KEY`、`APISIX_MCP_KEY`、`APISIX_SANDBOX_KEY` 均必需；`PAY_READONLY_KEY`/`PAY_OPS_KEY`/`PAY_INTERNAL_KEY` 可选）；Secret `apisix-tls`（9443 证书）；Secret `app-board-certs`（只取 `dev-ca.crt` 并入 `/tmp/ca-bundle.crt`，作为 APISIX cosocket trust store；**当前 APISIX→app-content/app-pay 上游 HTTPS 仅加密、不校验证书，该文件不是上游校验锚**）；ConfigMap `apisix-config`（`config.yaml`、`apisix.yaml.template`、`render-config.sh`）。
 

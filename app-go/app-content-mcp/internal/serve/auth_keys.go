@@ -26,7 +26,9 @@ type KeyVerifier interface {
 //   - dynamic service key (apikey header): service mode, X-Uid required, tools
 //     restricted to the key allowlist;
 //   - dynamic external key (Authorization: Bearer): bearer mode bound to the
-//     key boundUid (X-Uid is ignored), tools restricted to the key allowlist.
+//     key boundUid (X-Uid is ignored), tools restricted to the key allowlist;
+//   - dynamic third_party key: either header may present it; X-Uid is required
+//     and selects the acting uid, and tools are restricted to the key allowlist.
 //
 // A verifier dependency failure answers 503 (fail closed) for dynamic keys;
 // invalid/unknown keys answer 401. The raw key is never logged.
@@ -69,7 +71,7 @@ func AuthWithKeys(token, serviceKey string, allowedOrigins []string, verifier Ke
 						writeDetail(w, http.StatusServiceUnavailable, "mcp credential verification unavailable")
 						return
 					}
-					if !info.Valid || info.CallerType != keyauth.CallerService {
+					if !info.Valid || (info.CallerType != keyauth.CallerService && info.CallerType != keyauth.CallerThirdParty) {
 						writeDetail(w, http.StatusUnauthorized, "invalid service apikey")
 						return
 					}
@@ -86,6 +88,7 @@ func AuthWithKeys(token, serviceKey string, allowedOrigins []string, verifier Ke
 						KeyID:        info.KeyID,
 						AllowedTools: info.AllowedTools,
 						Restricted:   true,
+						ExpiresAt:    info.ExpiresAt,
 					})
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
@@ -124,18 +127,42 @@ func AuthWithKeys(token, serviceKey string, allowedOrigins []string, verifier Ke
 				writeDetail(w, http.StatusServiceUnavailable, "mcp credential verification unavailable")
 				return
 			}
-			if !info.Valid || info.CallerType != keyauth.CallerExternal || info.BoundUID == nil || *info.BoundUID <= 0 {
+			if !info.Valid {
+				writeDetail(w, http.StatusUnauthorized, "invalid bearer token")
+				return
+			}
+			var bearerUID int64
+			switch info.CallerType {
+			case keyauth.CallerExternal:
+				// Legacy external key: the bound uid is the acting uid; a caller
+				// supplied X-Uid is ignored (same as before).
+				if info.BoundUID == nil || *info.BoundUID <= 0 {
+					writeDetail(w, http.StatusUnauthorized, "invalid bearer token")
+					return
+				}
+				bearerUID = *info.BoundUID
+			case keyauth.CallerThirdParty:
+				// Third-party service key: act for the uid named in X-Uid. A valid
+				// X-Uid is mandatory on every request, just like service mode.
+				uid, ok := parseServiceUID(r)
+				if !ok {
+					writeDetail(w, http.StatusUnauthorized, "third-party service key requires a valid X-Uid header")
+					return
+				}
+				bearerUID = uid
+			default:
 				writeDetail(w, http.StatusUnauthorized, "invalid bearer token")
 				return
 			}
 			ctx := identity.IntoAuth(r.Context(), identity.Auth{
 				Mode:         identity.ModeBearer,
-				UID:          *info.BoundUID,
+				UID:          bearerUID,
 				CallerType:   string(info.CallerType),
 				CallerName:   info.CallerName,
 				KeyID:        info.KeyID,
 				AllowedTools: info.AllowedTools,
 				Restricted:   true,
+				ExpiresAt:    info.ExpiresAt,
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

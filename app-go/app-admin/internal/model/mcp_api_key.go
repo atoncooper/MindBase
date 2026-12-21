@@ -11,8 +11,9 @@ const (
 
 // MCP API key caller types (mcp_api_keys.caller_type).
 const (
-	McpCallerService  = "service"
-	McpCallerExternal = "external"
+	McpCallerService    = "service"
+	McpCallerExternal   = "external"
+	McpCallerThirdParty = "third_party"
 )
 
 // McpAPIKey is one inbound MCP API key issued by the console for callers of app-content-mcp. The raw key is

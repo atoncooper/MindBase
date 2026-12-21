@@ -14,7 +14,7 @@
       ├─ 缓存：static_cache / video_cache / media_cache / pages_cache / api_cache（软 purge）
       │
       ├── 业务 API（/auth、/pay、/chat、/notes、/cloud、/workspaces…）
-      │     └──► APISIX :9443（https，dev CA 校验证书）──► app-ts / app-go / app-pay / app-content-mcp
+      │     └──► APISIX :9443（https，dev CA 校验证书）──► app-ts / app-go / app-pay（app-content-mcp 由 app-ts 直连 :8019）
       │
       └── 页面 / 静态 / 媒体（SSR 页面、/_next/static、/minio-proxy/、/cloud-stream/、/cloud/s/）
             └──► frontend:8443 / minio:9000 / app-cloud:8007（TLS 前端 sidecar，OpenResty stream）

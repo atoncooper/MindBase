@@ -114,8 +114,8 @@ type ListMcpKeysParams struct {
 // name, callerName, keyId and keyPrefix.
 func (s *McpKeyService) List(params ListMcpKeysParams) (*dto.McpKeyList, error) {
 	callerType := strings.ToLower(strings.TrimSpace(params.CallerType))
-	if callerType != "" && callerType != model.McpCallerService && callerType != model.McpCallerExternal {
-		return nil, &ValidationError{Msg: "callerType must be service or external"}
+	if callerType != "" && callerType != model.McpCallerService && callerType != model.McpCallerExternal && callerType != model.McpCallerThirdParty {
+		return nil, &ValidationError{Msg: "callerType must be service, external or third_party"}
 	}
 	status := strings.ToLower(strings.TrimSpace(params.Status))
 	if status != "" && status != model.McpKeyStatusActive &&
@@ -639,27 +639,41 @@ func validateMcpKeyName(raw string) (string, error) {
 	return name, nil
 }
 
-// validateMcpCaller enforces the caller type contract: service callers need a
-// pattern-valid name; external callers require a positive boundUid and default
-// their name to "external" when omitted.
+// validateMcpCaller enforces the caller type contract: service and third_party
+// callers need a pattern-valid name; external callers require a positive
+// boundUid and default their name to "external" when omitted. third_party
+// callers must NOT bind a UID — they name the acting user per request via the
+// X-Uid header, the same trust model as service keys.
 func validateMcpCaller(rawType, rawName string, rawUID json.RawMessage) (string, string, *int64, error) {
 	callerType := strings.ToLower(strings.TrimSpace(rawType))
-	if callerType != model.McpCallerService && callerType != model.McpCallerExternal {
-		return "", "", nil, &ValidationError{Msg: "callerType must be service or external"}
+	if callerType != model.McpCallerService && callerType != model.McpCallerExternal && callerType != model.McpCallerThirdParty {
+		return "", "", nil, &ValidationError{Msg: "callerType must be service, external or third_party"}
 	}
 	callerName := strings.TrimSpace(rawName)
 	boundUID, uidPresent, err := parseMcpBoundUID(rawUID)
 	if err != nil {
 		return "", "", nil, err
 	}
-	if callerType == model.McpCallerService {
+	switch callerType {
+	case model.McpCallerService:
 		if callerName == "" {
 			return "", "", nil, &ValidationError{Msg: "callerName is required for service callers"}
 		}
 		if !mcpCallerNamePattern.MatchString(callerName) {
 			return "", "", nil, &ValidationError{Msg: "callerName must match [a-z0-9][a-z0-9._-]{0,63}"}
 		}
-	} else {
+	case model.McpCallerThirdParty:
+		if callerName == "" {
+			return "", "", nil, &ValidationError{Msg: "callerName is required for third_party callers"}
+		}
+		if !mcpCallerNamePattern.MatchString(callerName) {
+			return "", "", nil, &ValidationError{Msg: "callerName must match [a-z0-9][a-z0-9._-]{0,63}"}
+		}
+		if uidPresent {
+			return "", "", nil, &ValidationError{Msg: "boundUid is not allowed for third_party callers"}
+		}
+		boundUID = nil
+	default: // external
 		if callerName == "" {
 			callerName = "external"
 		}
