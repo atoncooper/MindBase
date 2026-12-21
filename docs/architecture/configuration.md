@@ -226,34 +226,55 @@ web:
 - 未配置 DeepSeek 时依次回退 Tavily → SearXNG → 百度/Bing 抓取；
 - 只配 key 即可，不要把 key 写进 YAML；`.env.example` 已给出占位说明。
 
-### AI 用量额度（app-ts `quota`）
 
-2026-11-22 起，AI 额度从「每日次数」改为 **标准 token + 三层窗口**（滚动 5 小时 / 自然日 / 自然月），所有 AI 能力共享一个池；聊天按真实 usage，出题/批改/云盘向量化/OCR/Board/科研按一次操作的估算 token 扣。普通配置在 `app-ts/config/default.yaml` 的 `quota:` 段，密钥仍只在 `.env`：
+
+### 会员额度（app-pay 后台 + 各服务运行时加载）
+
+2026-11-22 起，AI 额度从「每日次数」改为 **标准 token + 三层窗口**（滚动 5 小时 / 自然日 / 自然月），所有 AI 能力共享一个池；聊天按真实 usage，出题/批改/云盘向量化/OCR/Board/科研按一次操作的估算 token 扣。
+
+
+**后台权威数据（Flyway V13/V14）**：
+
+- `pay_ai_quota_plan`：四档 5 小时 / 每日 / 每月 Credits + Coding Plan 每日轮次；
+- `pay_ai_quota_setting`：参考价 `referencePricePerMTok`（月度 Credits 折算展示价值、模型权重分母）；
+- `pay_ai_quota_policy`：AI 额度策略 JSON——`enabled`、窗口/桶粒度、`degradeAtPercent`、`l1MaxOutputTokens`、`costSoftMicroYuan`、`costGuardEnabled`/`costGuardMicroYuan`、`prices`、`modelWeights`、`kindTokenCost`、`externalModels`；
+- `pay_tier_resource_quota`：各档云盘容量 + 沙箱额度（科研运行/日、并发、CPU 秒/日、产物写入/日、工作区常驻、产物常驻、产物 TTL）；ProMax 的产物常驻/TTL 也在后台可见。
+
+管理台 `/pay/ai-quota-plans`（「会员额度」）分三个标签页维护上述数据（admin 写 + 审计；viewer 只读）。app-pay 对外/对内提供：`GET /internal/pay/ai-quota-plans`（别名 `/internal/pay/quota-catalog`，供 app-ts / app-cloud / app-sandbox）、`GET /pay/ai-quota-plans`（会员页）；管理 API 为 `/api/pay/ai-quota-plans`、`/api/pay/ai-quota-policy`、`/api/pay/tier-resource-quotas`。
+
+**app-ts 只保留基础设施项**（额度方案/策略/开关全部由后台下发；`quota.enabled` 默认 seed 为 `false`，即不限额只计量）：
 
 ```yaml
 quota:
-  enabled: true
-  referencePricePerMTok: 10   # 标准 token 参考价（元/百万）
-  planBonus: 10               # 订阅价值倍率：¥48 → ¥480 等值
-  fiveHourMinutes: 300
-  bucketMinutes: 5
-  plans:
-    free: { priceYuan: 0,  monthlyTokens: 300000,   dailyTokens: 30000,   fiveHourTokens: 6000 }
-    vip:  { priceYuan: 18, monthlyTokens: 18000000, dailyTokens: 600000,  fiveHourTokens: 120000 }
-    svip: { priceYuan: 48, monthlyTokens: 48000000, dailyTokens: 1600000, fiveHourTokens: 320000 }
-  prices:
-    "z-ai/glm-5.3-flash": { input: 0.188, output: 6.48 }
-  modelWeights: {}            # 可选：覆盖额度权重（只影响额度，不影响成本账本）
-  kindTokenCost:              # 非聊天操作一次扣多少标准 token
-    generate: 8000
-    grade: 3000
-  limits:                     # 仅两类非用量按次口径
-    coding_plan: { free: 0, vip: 100, svip: 300 }
+  reconIntervalMs: 21600000
+  usageDailyCollection: ai_usage_daily
+  gatewayUsageCollection: ai_gateway_usage
+  gatewayUsageToken: ${QUOTA__GATEWAY_USAGE_TOKEN:}
 ```
 
-- **模型抵扣**：默认权重 = 模型单价 / `referencePricePerMTok`；贵模型扣得更快，便宜模型更耐跑。`prices` 必须按网关实际结算价校准。
-- **10× 权益**：`planBonus=10` 时 ¥48 VIP = ¥480 等值 = 4800 万标准 token；SVIP ¥148 = ¥1,480、ProMax ¥248 = ¥2,480。这里的数字是人民币等值，不是 token 万数。
-- **失败方向**：Redis 不可用 fail-open 放行；app-pay 不可用 fail-closed 回落 free；失败/重试轮次不扣。
+默认 AI 额度 seed（可在管理台改）：
+
+| 档位 | 5 小时 Credits | 每日 Credits | 每月 Credits | Coding Plan 每日轮次 |
+|---|---:|---:|---:|---:|
+| free | 6,000 | 30,000 | 300,000 | 0 |
+| VIP | 320,000 | 1,600,000 | 48,000,000 | 100 |
+| SVIP | 986,667 | 4,933,333 | 148,000,000 | 300 |
+| ProMax | 1,653,333 | 8,266,667 | 248,000,000 | 600 |
+
+默认 AI 策略 seed：`enabled=false`、5 小时 300 分钟/桶 5 分钟、降级阈值 free 50 / VIP 80 / SVIP 90 / ProMax 95、L1 输出 2048、成本熔断关闭、模型单价 11 个（如 `z-ai/glm-5.3-flash` 0.188/6.48）、按次扣费 chat_images 2000 / generate 8000 / grade 3000 等、`externalModels=[]`。
+
+默认资源额度 seed（可在管理台改）：
+
+| 档位 | 云盘 | 科研运行/日 | 并发 | CPU 秒/日 | 产物写入/日 | 工作区常驻 | 产物常驻 | 产物 TTL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| free | 10 GiB | 20 | 1 | 300 | 50 MiB | 200 MiB | 200 MiB | 7 天 |
+| VIP | 100 GiB | 200 | 3 | 3,600 | 500 MiB | 2 GiB | 2 GiB | 30 天 |
+| SVIP | 1 TiB | 600 | 5 | 10,800 | 2 GiB | 10 GiB | 10 GiB | 90 天 |
+| ProMax | 2 TiB | 1,200 | 8 | 21,600 | 4 GiB | 20 GiB | 20 GiB | 180 天 |
+
+- **模型抵扣**：默认权重 = 模型单价 / 后台参考价；贵模型扣得更快，便宜模型更耐跑。`prices` 必须按网关实际结算价校准。
+- **运行时加载**：app-ts 经 `GET /internal/pay/ai-quota-plans` 加载完整 catalog（TTL 缓存）；app-cloud / app-sandbox 经 `GET /internal/pay/quota-catalog` 加载各自资源额度（TTL 缓存）。它们的 YAML 数值仅作为 catalog 不可用时的 bootstrap fallback。
+- **失败方向**：Redis 不可用 fail-open 放行；app-pay 不可用 fail-closed 回落 free；额度方案/策略从未加载成功 → AI 额度门禁 fail-open；失败/重试轮次不扣。云盘/沙箱额度加载失败时回退各自 YAML 值。
 - 完整设计、API 契约与键空间见 [app-ts/README.md](../../app-ts/README.md) 与 [根 README](../../README.md)。
 
 ## 共享基础设施连接

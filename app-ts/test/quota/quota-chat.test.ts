@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import { ChatService } from "../../src/services/chat.js";
 import { QuotaService } from "../../src/services/quota.js";
 import { MemoryQuotaCounter } from "../../src/repository/memory/quota-counter.js";
@@ -7,6 +7,7 @@ import { MemoryChatSessionRepository, MemoryMessageRepository } from "../../src/
 import type { AgentHarness } from "../../src/harness/app.js";
 import type { SseFrame } from "../../src/transport/sse.js";
 import { config } from "../../src/config/index.js";
+import { TestPlanState } from "./plan-helpers.js";
 
 /**
  * ChatService × QuotaService integration: the token gate fires BEFORE
@@ -14,21 +15,19 @@ import { config } from "../../src/config/index.js";
  * consume; anonymous flows keyed by the hashed client IP.
  */
 
-const savedQuota = structuredClone(config.quota);
+const planState = new TestPlanState();
 beforeEach(() => {
-  config.quota.enabled = true;
-});
-afterEach(() => {
-  config.quota = structuredClone(savedQuota);
+  planState.reset();
+  planState.setPolicy({ enabled: true });
 });
 
 function setFreePlan(dailyTokens: number, fiveHourTokens = dailyTokens, monthlyTokens = 1_000_000): void {
-  config.quota.plans.free = {
+  planState.set("free", {
     priceYuan: 0,
     monthlyTokens,
     dailyTokens,
     fiveHourTokens,
-  };
+  });
 }
 
 async function drain(gen: AsyncGenerator<SseFrame>, guardMs = 4000): Promise<SseFrame[]> {
@@ -86,7 +85,11 @@ function makeChat(opts: { harness?: AgentHarness; quota?: QuotaService | null; l
 }
 
 function makeQuota(tier: string): QuotaService {
-  return new QuotaService({ counter: new MemoryQuotaCounter(), resolveTier: async () => tier });
+  return new QuotaService({
+    counter: new MemoryQuotaCounter(),
+    resolveTier: async () => tier,
+    planCatalog: planState.provider(),
+  });
 }
 
 describe("ChatService × token quota", () => {
@@ -134,7 +137,8 @@ describe("ChatService × token quota", () => {
 
   it("free tier degrades on token percentage, then hard-stops on the cap", async () => {
     setFreePlan(2, 2, 1_000_000);
-    config.quota.degradeAtPercent.free = 50;
+    planState.policy.degradeAtPercent.free = 50;
+    planState.activate();
     const { chat } = makeChat({ quota: makeQuota("free") });
     const first = await drain(chat.askStream({ query: "a", sessionId: "s6", uid: "u1" }));
     expect(first.some((f) => f.type === "error" && f.code === "QUOTA_EXCEEDED")).toBe(false);
@@ -157,7 +161,8 @@ describe("ChatService × token quota", () => {
 
   it("image attachments over the token budget reject before storage", async () => {
     setFreePlan(2000, 1_000_000, 1_000_000);
-    config.quota.kindTokenCost.chat_images = 2000;
+    planState.policy.kindTokenCost.chat_images = 2000;
+    planState.activate();
     const { chat } = makeChat({ quota: makeQuota("free") });
     const images = ["data:image/png;base64,aGVsbG8="];
     const first = await drain(chat.askStream({ query: "pic", sessionId: "s9", uid: "u1", images }));

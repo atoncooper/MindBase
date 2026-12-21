@@ -3,6 +3,7 @@ package tests
 import (
 	. "app-sandbox/internal/service"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -96,10 +97,16 @@ func TestQuotaTierFromAppPayAndCache(t *testing.T) {
 	var requests atomic.Int64
 	var sawPath, sawKey atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/quota-catalog" {
+			// The service refreshes the admin resource catalog alongside the
+			// membership lookup; this test only exercises the membership cache.
+			_, _ = w.Write([]byte(`{"resources":[]}`))
+			return
+		}
 		requests.Add(1)
 		sawPath.Store(r.URL.Path)
 		sawKey.Store(r.Header.Get("apikey"))
-		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"uid":42,"active":true,"tier":"SVIP"}`))
 	}))
 	defer server.Close()
@@ -153,6 +160,48 @@ func TestQuotaFailsOpenToFreeWhenAppPayDown(t *testing.T) {
 	}
 	if limit := env.quota.Limit(config.QuotaAcademicRun, TierFree); limit != 20 {
 		t.Fatalf("free limit = %d, want 20", limit)
+	}
+}
+
+// Admin-owned resource quotas override the YAML fallback, including the
+// previously unset ProMax artifact TTL/quota.
+func TestQuotaCatalogOverridesYAMLLimits(t *testing.T) {
+	resources := []map[string]any{
+		{"tier": "FREE", "sandboxAcademicRun": 1, "sandboxConcurrent": 1, "sandboxCpuSeconds": 1, "sandboxArtifactBytes": 1, "sandboxWorkspaceBytes": 11, "sandboxArtifactQuotaBytes": 12, "sandboxArtifactTtlSeconds": 13},
+		{"tier": "VIP", "sandboxAcademicRun": 2, "sandboxConcurrent": 2, "sandboxCpuSeconds": 2, "sandboxArtifactBytes": 2, "sandboxWorkspaceBytes": 21, "sandboxArtifactQuotaBytes": 22, "sandboxArtifactTtlSeconds": 23},
+		{"tier": "SVIP", "sandboxAcademicRun": 777, "sandboxConcurrent": 3, "sandboxCpuSeconds": 3, "sandboxArtifactBytes": 3, "sandboxWorkspaceBytes": 888, "sandboxArtifactQuotaBytes": 999, "sandboxArtifactTtlSeconds": 9},
+		{"tier": "PROMAX", "sandboxAcademicRun": 1200, "sandboxConcurrent": 8, "sandboxCpuSeconds": 21600, "sandboxArtifactBytes": 4, "sandboxWorkspaceBytes": 5, "sandboxArtifactQuotaBytes": 6, "sandboxArtifactTtlSeconds": 15552000},
+	}
+	catalogBody, _ := json.Marshal(map[string]any{"resources": resources})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/quota-catalog" {
+			_, _ = w.Write(catalogBody)
+			return
+		}
+		_, _ = w.Write([]byte(`{"uid":42,"active":true,"tier":"SVIP"}`))
+	}))
+	defer server.Close()
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+		cfg.Quota.Enabled = true
+		cfg.Quota.AppPay.BaseURL = server.URL
+		cfg.Quota.AppPay.CacheTTLMS = 60000
+	})
+	ctx := context.Background()
+	if tier := env.quota.TierFor(ctx, 42); tier != TierSVIP {
+		t.Fatalf("tier = %s, want svip", tier)
+	}
+	if got := env.quota.Limit(config.QuotaAcademicRun, TierSVIP); got != 777 {
+		t.Fatalf("catalog academic_run = %d, want 777", got)
+	}
+	if got := env.quota.WorkspaceQuotaBytes("svip"); got != 888 {
+		t.Fatalf("catalog workspace = %d, want 888", got)
+	}
+	if got := env.quota.ArtifactQuotaBytes("svip"); got != 999 {
+		t.Fatalf("catalog artifact quota = %d, want 999", got)
+	}
+	if got := env.quota.ArtifactTTL("svip"); got != 9*time.Second {
+		t.Fatalf("catalog artifact ttl = %s, want 9s", got)
 	}
 }
 

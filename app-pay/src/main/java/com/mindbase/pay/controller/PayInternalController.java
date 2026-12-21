@@ -9,6 +9,7 @@ import com.mindbase.pay.model.PayRefundApproval;
 import com.mindbase.pay.service.GrantService;
 import com.mindbase.pay.service.MembershipService;
 import com.mindbase.pay.service.RefundService;
+import com.mindbase.pay.service.AiQuotaPlanService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
@@ -26,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 import static com.mindbase.pay.dto.PayDtos.GrantRequest;
+import static com.mindbase.pay.dto.PayDtos.AiQuotaPlanCatalog;
 import static com.mindbase.pay.dto.PayDtos.InternalMembershipView;
 import static com.mindbase.pay.dto.PayDtos.MembershipView;
 import static com.mindbase.pay.dto.PayDtos.OrderView;
@@ -47,6 +49,7 @@ public class PayInternalController {
     private final MembershipService membershipService;
     private final RefundService refundService;
     private final GrantService grantService;
+    private final AiQuotaPlanService aiQuotaPlanService;
 
     /** A non-member returns active=false instead of 404, so the main app needs no null checks. */
     @GetMapping("/membership/{uid}")
@@ -55,6 +58,16 @@ public class PayInternalController {
                 .map(m -> new InternalMembershipView(uid, m.getTier(),
                         membershipService.isActive(m), m.getExpireAt()))
                 .orElse(new InternalMembershipView(uid, null, false, null));
+    }
+
+    /**
+     * AI Credits allowance per membership tier (V13, admin-editable). app-ts
+     * loads this catalog (60s cache) instead of carrying tier budgets in its
+     * own config; the same payload backs the membership page.
+     */
+    @GetMapping({"/ai-quota-plans", "/quota-catalog"})
+    public AiQuotaPlanCatalog aiQuotaPlans() {
+        return aiQuotaPlanService.catalog();
     }
 
     /** Operations compensation activation/extension: reason is required and recorded as an ADMIN_GRANT audit event. */

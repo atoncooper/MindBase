@@ -267,7 +267,7 @@ func (w *WorkspaceManager) CheckQuota(ctx context.Context, uid int64) error {
 	if w.quota != nil {
 		tier = w.quota.TierFor(ctx, uid)
 	}
-	limit := w.cfg.WorkspaceQuotaBytes(string(tier))
+	limit := w.workspaceQuotaBytes(tier)
 	if limit <= 0 || row.UsedBytes <= limit {
 		return nil
 	}
@@ -402,7 +402,7 @@ func (w *WorkspaceManager) Sweep(ctx context.Context, now time.Time) (WorkspaceS
 			if w.quota != nil {
 				tier = w.quota.TierFor(ctx, row.UID)
 			}
-			limit := w.cfg.WorkspaceQuotaBytes(string(tier))
+			limit := w.workspaceQuotaBytes(tier)
 			if limit <= 0 || row.UsedBytes <= limit {
 				continue
 			}
@@ -474,16 +474,25 @@ func (w *WorkspaceManager) busy(ctx context.Context, uid int64) (bool, error) {
 func (w *WorkspaceManager) smallestQuota() int64 {
 	var min int64
 	for _, raw := range []int64{
-		w.cfg.Workspace.Quota.FreeBytes,
-		w.cfg.Workspace.Quota.VIPBytes,
-		w.cfg.Workspace.Quota.SVIPBytes,
-		w.cfg.Workspace.Quota.PROMAXBytes,
+		w.workspaceQuotaBytes(TierFree),
+		w.workspaceQuotaBytes(TierVIP),
+		w.workspaceQuotaBytes(TierSVIP),
+		w.workspaceQuotaBytes(TierPROMAX),
 	} {
 		if raw > 0 && (min == 0 || raw < min) {
 			min = raw
 		}
 	}
 	return min
+}
+
+// workspaceQuotaBytes resolves the standing workspace quota from the admin
+// catalog when available, falling back to the YAML map.
+func (w *WorkspaceManager) workspaceQuotaBytes(tier Tier) int64 {
+	if w.quota != nil {
+		return w.quota.WorkspaceQuotaBytes(string(tier))
+	}
+	return w.cfg.WorkspaceQuotaBytes(string(tier))
 }
 
 // PurgeForAdmin is the admin API path (actor=admin, admin request id).

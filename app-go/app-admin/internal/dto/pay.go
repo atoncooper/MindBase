@@ -203,3 +203,97 @@ type PayRefundActionResult struct {
 	Confirmed bool   `json:"confirmed"`
 	Checker   string `json:"checker"`
 }
+
+// PayAiQuotaPlanItem is one membership tier's AI Credits allowance row.
+type PayAiQuotaPlanItem struct {
+	Tier                 string `json:"tier"`
+	FiveHourTokens       int64  `json:"fiveHourTokens"`
+	DailyTokens          int64  `json:"dailyTokens"`
+	MonthlyTokens        int64  `json:"monthlyTokens"`
+	CodingPlanDailyTurns int    `json:"codingPlanDailyTurns"`
+	UpdatedAt            string `json:"updatedAt"`
+}
+
+// PayAiQuotaCatalog is the GET /api/pay/ai-quota-plans body.
+type PayAiQuotaCatalog struct {
+	ReferencePricePerMTok float64              `json:"referencePricePerMTok"`
+	Plans                 []PayAiQuotaPlanItem `json:"plans"`
+}
+
+// PayAiQuotaPlanWrite is one tier row in the PUT body.
+type PayAiQuotaPlanWrite struct {
+	Tier                 string `json:"tier"`
+	FiveHourTokens       int64  `json:"fiveHourTokens"`
+	DailyTokens          int64  `json:"dailyTokens"`
+	MonthlyTokens        int64  `json:"monthlyTokens"`
+	CodingPlanDailyTurns int    `json:"codingPlanDailyTurns"`
+}
+
+// PayAiQuotaCatalogWriteRequest is the full-replacement PUT body: all four tiers
+// plus the shared reference price.
+type PayAiQuotaCatalogWriteRequest struct {
+	ReferencePricePerMTok float64               `json:"referencePricePerMTok"`
+	Plans                 []PayAiQuotaPlanWrite `json:"plans"`
+}
+
+// AiQuotaModelPrice is one model's list price (yuan per million tokens).
+type AiQuotaModelPrice struct {
+	Input  float64 `json:"input"`
+	Output float64 `json:"output"`
+}
+
+// AiQuotaModelWeight is an optional explicit quota weight override.
+type AiQuotaModelWeight struct {
+	Input  *float64 `json:"input,omitempty"`
+	Output *float64 `json:"output,omitempty"`
+}
+
+// PayAiQuotaPolicy is the singleton AI quota policy JSON (V14).
+type PayAiQuotaPolicy struct {
+	Enabled            bool                          `json:"enabled"`
+	FiveHourMinutes    int                           `json:"fiveHourMinutes"`
+	BucketMinutes      int                           `json:"bucketMinutes"`
+	DegradeAtPercent   map[string]float64            `json:"degradeAtPercent"`
+	L1MaxOutputTokens  int                           `json:"l1MaxOutputTokens"`
+	CostSoftMicroYuan  map[string]int64              `json:"costSoftMicroYuan"`
+	CostGuardEnabled   bool                          `json:"costGuardEnabled"`
+	CostGuardMicroYuan map[string]int64              `json:"costGuardMicroYuan"`
+	Prices             map[string]AiQuotaModelPrice  `json:"prices"`
+	ModelWeights       map[string]AiQuotaModelWeight `json:"modelWeights"`
+	KindTokenCost      map[string]int64              `json:"kindTokenCost"`
+	ExternalModels     []string                      `json:"externalModels"`
+}
+
+// PayTierResourceQuotaItem is one tier's cloud + sandbox quota row.
+type PayTierResourceQuotaItem struct {
+	Tier                      string `json:"tier"`
+	CloudStorageBytes         int64  `json:"cloudStorageBytes"`
+	SandboxAcademicRun        int64  `json:"sandboxAcademicRun"`
+	SandboxConcurrent         int64  `json:"sandboxConcurrent"`
+	SandboxCpuSeconds         int64  `json:"sandboxCpuSeconds"`
+	SandboxArtifactBytes      int64  `json:"sandboxArtifactBytes"`
+	SandboxWorkspaceBytes     int64  `json:"sandboxWorkspaceBytes"`
+	SandboxArtifactQuotaBytes int64  `json:"sandboxArtifactQuotaBytes"`
+	SandboxArtifactTtlSeconds int64  `json:"sandboxArtifactTtlSeconds"`
+	UpdatedAt                 string `json:"updatedAt"`
+}
+
+type PayTierResourceQuotaList struct {
+	Items []PayTierResourceQuotaItem `json:"items"`
+}
+
+type PayTierResourceQuotaWrite struct {
+	Tier                      string `json:"tier"`
+	CloudStorageBytes         int64  `json:"cloudStorageBytes"`
+	SandboxAcademicRun        int64  `json:"sandboxAcademicRun"`
+	SandboxConcurrent         int64  `json:"sandboxConcurrent"`
+	SandboxCpuSeconds         int64  `json:"sandboxCpuSeconds"`
+	SandboxArtifactBytes      int64  `json:"sandboxArtifactBytes"`
+	SandboxWorkspaceBytes     int64  `json:"sandboxWorkspaceBytes"`
+	SandboxArtifactQuotaBytes int64  `json:"sandboxArtifactQuotaBytes"`
+	SandboxArtifactTtlSeconds int64  `json:"sandboxArtifactTtlSeconds"`
+}
+
+type PayTierResourceQuotaUpdateRequest struct {
+	Items []PayTierResourceQuotaWrite `json:"items"`
+}

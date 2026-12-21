@@ -50,6 +50,10 @@ type Deps struct {
 	// CRUD). nil while the pay module is disabled; New() falls back to a
 	// default instance when Pay is wired so tests need no extra field.
 	PayProducts *service.PayProductService
+
+	// PayQuotaPlans edits the membership AI Credits allowance rows
+	// (pay_ai_quota_plan / pay_ai_quota_setting). Defaults like PayProducts.
+	PayQuotaPlans *service.PayAiQuotaService
 	// Console is the admin_user account-management service (always available —
 	// it does not touch the payment database).
 	Console *service.ConsoleUserService
@@ -77,6 +81,7 @@ type Router struct {
 	pay            *service.PayQueryService
 	grants         *service.PayGrantService
 	products       *service.PayProductService
+	quotaPlans     *service.PayAiQuotaService
 	console        *service.ConsoleUserService
 	ops            *payops.Client
 	payAudit       *service.PayAudit
@@ -122,6 +127,9 @@ func New(cfg *config.Config, deps Deps) *gin.Engine {
 	if deps.PayProducts == nil && deps.Pay != nil {
 		deps.PayProducts = service.NewPayProductService(deps.PayAudit)
 	}
+	if deps.PayQuotaPlans == nil && deps.Pay != nil {
+		deps.PayQuotaPlans = service.NewPayAiQuotaService(deps.PayAudit)
+	}
 
 	// Proxy trust is explicit: gin's default (trust everything) would let a
 	// client spoof X-Forwarded-For to sidestep the login throttle / logging.
@@ -152,6 +160,7 @@ func New(cfg *config.Config, deps Deps) *gin.Engine {
 		pay:            deps.Pay,
 		grants:         deps.Grants,
 		products:       deps.PayProducts,
+		quotaPlans:     deps.PayQuotaPlans,
 		console:        deps.Console,
 		ops:            deps.Ops,
 		payAudit:       deps.PayAudit,

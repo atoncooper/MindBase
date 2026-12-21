@@ -1,12 +1,10 @@
 # ProMax 会员
 
-¥248/月，Credits 额度约 ¥2,480 API 等值；年卡 ¥2,178，全年约 29.76 亿Credits。
+¥{{priceYuan}}/月，Credits 额度约 ¥{{valueYuanNumber}} API 等值。
 
-- AI 全能力共享Credits：5 小时 165.3 万 / 每日 826.7 万 / 每月 2.48 亿
-- ¥248/月按 10× 权益配置；年卡累计约 29.76 亿Credits（≈240.6 亿原始调用量，默认模型 5:1）
+- {{quota}}
 - ProMax 专属队列
-- 定时出题任务 60 个
-- 云盘存储：2TiB
+{{cloud}}
 - 专属 ProMax 标识，新功能优先体验
 
 适合重度使用、团队与高强度研究。

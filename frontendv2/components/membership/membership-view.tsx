@@ -10,6 +10,7 @@ import {
     payApi,
     type PayChannel,
     type PayChannelInfo,
+    type PayAiQuotaCatalog,
     type PayComparisonRow,
     type PayMembership,
     type PayOrder,
@@ -78,6 +79,7 @@ export function MembershipView() {
     const [channels, setChannels] = useState<PayChannelInfo[]>([]);
     const [tiers, setTiers] = useState<PayTierInfo[]>([]);
     const [comparison, setComparison] = useState<PayComparisonRow[]>([]);
+    const [quotaCatalog, setQuotaCatalog] = useState<PayAiQuotaCatalog | null>(null);
     // 升级换购报价（同档补差价，服务端计价）：商品卡据此显示差价与可升级态
     const [upgradeQuotes, setUpgradeQuotes] = useState<PayUpgradeQuote[]>([]);
     const [loading, setLoading] = useState(true);
@@ -106,13 +108,14 @@ export function MembershipView() {
 
     const refresh = useCallback(async () => {
         try {
-            const [m, p, c, t, cmp, uq] = await Promise.all([
+            const [m, p, c, t, cmp, uq, qp] = await Promise.all([
                 payApi.getMembership(),
                 payApi.products(),
                 payApi.channels(),
                 payApi.tiers(),
                 payApi.comparison(),
                 payApi.upgradeQuotes(),
+                payApi.aiQuotaPlans(),
             ]);
             setMembership(m);
             setProducts(p);
@@ -120,6 +123,7 @@ export function MembershipView() {
             setTiers(t);
             setComparison(cmp);
             setUpgradeQuotes(uq);
+            setQuotaCatalog(qp);
             setLoadError(null);
         } catch (err) {
             setLoadError(err instanceof Error ? err.message : "加载失败");
@@ -335,6 +339,7 @@ export function MembershipView() {
                     {/* 套餐选择（腾讯开通卡样式） */}
                     <PlanCards
                         products={products}
+                        quotaCatalog={quotaCatalog}
                         selectedCode={selectedProduct?.code ?? null}
                         currentTier={currentTier}
                         upgradeQuotes={upgradeQuotes}
@@ -452,6 +457,7 @@ function MembershipHero({ membership }: { membership: PayMembership | null }) {
 /** 套餐选择卡 —— 横排可选卡，金色选中环；月均价最低的档位标「最划算」。 */
 function PlanCards({
     products,
+    quotaCatalog,
     selectedCode,
     currentTier,
     upgradeQuotes,
@@ -459,6 +465,7 @@ function PlanCards({
     disabled,
 }: {
     products: PayProduct[];
+    quotaCatalog: PayAiQuotaCatalog | null;
     selectedCode: string | null;
     currentTier: string;
     upgradeQuotes: PayUpgradeQuote[];
@@ -472,14 +479,15 @@ function PlanCards({
         products[0]
     ).code;
     const targetTier = (code: string) => targetTierOf(code);
-    // 会员页的 Credits 权益提示按当前 SKU 价格推导（默认 VIP_MONTHLY = ¥48 → ¥480 等值）
-    const vipProduct = products.find((p) => p.code === "VIP_MONTHLY");
-    const vipYuanLabelNum = vipProduct ? vipProduct.priceCents / 100 : 48;
-    const vipYuanLabel = Number.isInteger(vipYuanLabelNum)
-        ? String(vipYuanLabelNum)
-        : vipYuanLabelNum.toFixed(2);
-    const vipValueYuan = vipYuanLabelNum * 10;
-    const vipValueLabel = Number.isInteger(vipValueYuan) ? String(vipValueYuan) : vipValueYuan.toFixed(2);
+    // Credits 提示全部来自后台额度方案（app-pay /pay/ai-quota-plans），页面不再写死倍率。
+    const fmtNum = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
+    const vipPlan = quotaCatalog?.plans.find((p) => p.tier === "vip");
+    const reference = quotaCatalog?.referencePricePerMTok ?? 0;
+    const vipValueYuan = vipPlan && reference > 0 ? (vipPlan.monthlyTokens * reference) / 1_000_000 : 0;
+    const vipBonus = vipPlan && vipPlan.priceYuan > 0 ? vipValueYuan / vipPlan.priceYuan : 0;
+    const quotaTagline = vipPlan
+        ? `AI 额度按 Credits 计量 · VIP ¥${fmtNum(vipPlan.priceYuan)} 档约 ¥${fmtNum(vipValueYuan)} 等值（${fmtNum(vipBonus)}×）· 不同模型按单价抵扣`
+        : "AI 额度按 Credits 计量 · 不同模型按单价抵扣";
     const currentRank = tierRank(currentTier);
     // 升级换购报价（同档补差价）：skuCode → quote；有报价的同档 SKU 可选（补差价升级）
     const quoteFor = (code: string) => upgradeQuotes.find((q) => q.skuCode === code);
@@ -496,7 +504,7 @@ function PlanCards({
             <div className="flex flex-wrap items-baseline gap-2">
                 <h2 className="text-[16px] font-semibold text-foreground">选择套餐</h2>
                 <span className="text-[12px] text-tertiary">
-                    AI 额度按 Credits 计量 · VIP ¥{vipYuanLabel} 档约 ¥{vipValueLabel} 等值（10×）· 不同模型按单价抵扣
+                    {quotaTagline}
                 </span>
             </div>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">

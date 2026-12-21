@@ -1,4 +1,4 @@
-import { config } from "../config/index.js";
+import { getActiveQuotaPolicy } from "../services/ai-quota-plans.js";
 
 /**
  * 降级阶梯（L1 省流）的进程内状态与取值口径，集中在此避免口径散落：
@@ -52,5 +52,5 @@ export function historyLimitFor(baseKeep: number, level: DegradeLevel): number {
 
 /** L1：单轮输出 token 预算（0 = 不设限）。 */
 export function maxOutputTokensFor(uid: string | undefined): number {
-  return currentTurnLevel(uid) === "L1" ? config.quota.l1MaxOutputTokens : 0;
+  return currentTurnLevel(uid) === "L1" ? (getActiveQuotaPolicy()?.l1MaxOutputTokens ?? 0) : 0;
 }

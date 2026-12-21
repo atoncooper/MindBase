@@ -130,6 +130,22 @@ export interface PayComparisonRow {
     promax: string;
 }
 
+/** One membership tier's AI Credits allowance (app-pay DB-backed, admin-editable). */
+export interface PayAiQuotaPlan {
+    tier: "free" | "vip" | "svip" | "promax";
+    /** Monthly list price (yuan) derived by app-pay from the active SKU catalog. */
+    priceYuan: number;
+    fiveHourTokens: number;
+    dailyTokens: number;
+    monthlyTokens: number;
+    codingPlanDailyTurns: number;
+}
+
+export interface PayAiQuotaCatalog {
+    referencePricePerMTok: number;
+    plans: PayAiQuotaPlan[];
+}
+
 /** Auth-required QR image path (fetched as a blob; <img src> cannot carry the Bearer header). */
 function orderQrPath(orderNo: string): string {
     return `/pay/orders/${encodeURIComponent(orderNo)}/qr`;
@@ -220,6 +236,11 @@ export const payApi = {
     /** 权益对照表（行 = 能力，列 = 免费/VIP/SVIP/ProMax）。 */
     comparison(): Promise<PayComparisonRow[]> {
         return request<PayComparisonRow[]>("/pay/comparison");
+    },
+
+    /** Membership AI Credits allowance per tier (backend catalog; no frontend constants). */
+    aiQuotaPlans(): Promise<PayAiQuotaCatalog> {
+        return request<PayAiQuotaCatalog>("/pay/ai-quota-plans");
     },
 
 /** 模拟支付成功（走完整的 PAID → DELIVERED 交付链路） */
