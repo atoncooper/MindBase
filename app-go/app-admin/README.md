@@ -14,7 +14,7 @@ MindBase 的统一管理后台 API：分享审核、支付运营（订单/会员
 - K8s：清单只部署 API（`app-admin`）；管理台 UI 不在 K8s 清单内，本地 `cd frontend-admin && pnpm dev` 或另行部署，详见 [app-admin 部署](../../docs/kubernetes/components/app-admin.md)。
 - 种子账户：`admin`，初始密码为 `.env` 的 `APPADMIN__SEED__PASSWORD`。**无默认口令**：缺失、为空、仅空白或等于已知弱口令 `app-admin` 时启动自检失败（fail-closed）；请显式设为随机强口令。首次登录强制改密。
 - 支付运营需要 `PAY_ADMIN_RDBMS_URL`（未配时由 `PAY_MYSQL_*` 推导）；退款复核需 `PAY_OPS_KEY`；沙箱面板需 `SANDBOX_ADMIN_TOKEN`。
-- MCP 动态 Key 校验/内部签发需 `APPADMIN__MCP__VERIFY_KEY`（与 app-content-mcp 的 `MCP_KEY_VERIFY_KEY` 相同）；留空时 verify/issue 内部接口返回 503，控制台其余功能不受影响。
+- MCP 动态 Key 校验需 `APPADMIN__MCP__VERIFY_KEY`（与 app-content-mcp 的 `MCP_KEY_VERIFY_KEY` 相同）；内部编程签发需独立的 `APPADMIN__MCP__ISSUE_KEY`（与 `MCP_KEY_ISSUE_KEY` 相同，**必须与 VERIFY_KEY 不同**）。对应 key 留空时仅该内部接口返回 503，控制台其余功能不受影响。
 
 ## MCP API Key 管理
 
@@ -26,11 +26,11 @@ MindBase 的统一管理后台 API：分享审核、支付运营（订单/会员
   - `PATCH /api/mcp-keys/:keyId`：修改 `name` / `allowedTools` / `expiresAt`（`""` 或 `null` 清空过期时间，省略则保持），返回 `{"key": View}`；已吊销 Key 不可修改（409）。
   - `POST /api/mcp-keys/:keyId/disable`、`/enable`、`/revoke`：状态流转，返回 `{"key": View}`；重复 disable/enable 幂等且不重复审计，revoke 不可逆、重复 revoke 返回 409。
   - `POST /api/mcp-keys/:keyId/rotate`：仅 active Key 可轮换；`graceSeconds` 默认 300、限制在 0..86400。返回 `{"key": 新 View, "secret": 新明文, "oldKey": 旧 View}`；旧 Key 在宽限期内保持 active 且可撤销，新 Key 继承元数据并记录 `rotatedFrom`。
-- 内部接口（不在 `/api` 会话门禁内，`X-Internal-Key` 与 `APPADMIN__MCP__VERIFY_KEY` 常量时间比较；免 CSRF Origin 校验，仍受 `security.ip_allowlist` 约束）：
-  - `POST /internal/mcp-keys/verify`：请求体 `{"digest": "<64 位小写 SHA-256 hex>"}`。
+- 内部接口（不在 `/api` 会话门禁内，`X-Internal-Key` 常量时间比较；免 CSRF Origin 校验，仍受 `security.ip_allowlist` 约束）：
+  - `POST /internal/mcp-keys/verify`：`X-Internal-Key` = `APPADMIN__MCP__VERIFY_KEY`；请求体 `{"digest": "<64 位小写 SHA-256 hex>"}`。
   - 有效时返回 `{"valid": true, "keyId", "callerType", "callerName", "allowedTools", "boundUid", "expiresAt", "lastUsedAt"}`；无效时返回 `{"valid": false, "reason": "not_found|disabled|revoked|expired"}`。`lastUsedAt` 最多每 60 秒写回一次。
-  - `POST /internal/mcp-keys/issue`：**内部编程签发**。请求体与 `POST /api/mcp-keys` 相同，可选 `X-Operator` 归属标签（写入 `created_by` / 审计为 `internal:<label>`，默认 `internal-api`）；成功 `201 {"key": View, "secret": "mcm_..."}`（明文仅返回一次），写 `mcp_key_create` 审计；参数错误 400；鉴权失败 401；未配置凭据 503 `{"detail":"MCP key issuance not configured"}`。
-  - 未配置 `APPADMIN__MCP__VERIFY_KEY` 时两个接口均 fail closed 返回 503（不阻塞启动）；请求头缺失或错误返回 401；verify 的 digest 格式错误返回 400。
+  - `POST /internal/mcp-keys/issue`：**内部编程签发**（`X-Internal-Key` = **`APPADMIN__MCP__ISSUE_KEY`**，与 verify 凭据分离；verify key 不能签发）。请求体与 `POST /api/mcp-keys` 相同，可选 `X-Operator` 归属标签（写入 `created_by` / 审计为 `internal:<label>`，默认 `internal-api`）；成功 `201 {"key": View, "secret": "mcm_..."}`（明文仅返回一次、`Cache-Control: no-store`），写 `mcp_key_create` 审计；参数错误 400；鉴权失败 401；未配置签发凭据 503 `{"detail":"MCP key issuance not configured"}`。
+  - 各自凭据未配置时对应接口 fail closed 返回 503（不阻塞启动）；请求头缺失或错误返回 401；verify 的 digest 格式错误返回 400；两把凭据相同时部署校验会报错（`scripts/check_compose_effective_env.py`）。
 - 审计动作：`mcp_key_create` / `mcp_key_update` / `mcp_key_disable` / `mcp_key_enable` / `mcp_key_revoke` / `mcp_key_rotate`；`targetType` 为 `mcp_key`，`targetID` 为 Key ID（rotate 记录新 Key ID，明细同时包含旧/新 Key ID），明细不含明文 Key 或摘要。完整凭据模型、校验链路与迁移步骤见 [MCP API Key 管理](../../docs/mcp-api-keys.md)。
 
 ## 本地运行与测试

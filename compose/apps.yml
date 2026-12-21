@@ -430,6 +430,8 @@ services:
       - APPADMIN__PAY__OPS__KEY=${PAY_OPS_KEY:-}
       # app-content-mcp 查询 MCP API Key 摘要/授权（内部接口 X-Internal-Key）；空 = 动态 Key 校验禁用
       - APPADMIN__MCP__VERIFY_KEY=${MCP_KEY_VERIFY_KEY:-}
+      # 内部编程签发 /internal/mcp-keys/issue 的独立凭据（不得与 VERIFY_KEY 相同）；空 = 签发禁用
+      - APPADMIN__MCP__ISSUE_KEY=${MCP_KEY_ISSUE_KEY:-}
       - APPADMIN__SERVER__TLS__ENABLED=true
       - APPADMIN__SERVER__TLS__CERT=/app/certs/server.crt
       - APPADMIN__SERVER__TLS__KEY=/app/certs/server.key

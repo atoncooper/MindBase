@@ -116,6 +116,10 @@ spec:
             - name: APPADMIN__MCP__VERIFY_KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: MCP_KEY_VERIFY_KEY, optional: true }
+            # 内部编程签发 /internal/mcp-keys/issue 的独立凭据（与 VERIFY_KEY 不同；缺省 = 签发 503）
+            - name: APPADMIN__MCP__ISSUE_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_KEY_ISSUE_KEY, optional: true }
           # 容器加固：禁止权限提升并移除全部 Linux capabilities。结合上方 Pod 级非 root
           # UID 与 fsGroup，/app/logs（emptyDir，见下方挂载）对 UID 65532 保持可写。
           securityContext:

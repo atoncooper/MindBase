@@ -85,7 +85,7 @@ compose 冒烟检查（CI 同样执行）：`docker compose config --format json
 | app-content | `app-go/app-content/default.yaml`（服务根目录，embed；进程级 + 唯一 database 段 + quiz 参数） | `CONTENT__`（数据源 `CONTENT__DATABASE__*`；旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 兼容但须一致） | `RDBMS__URL`/`MONGO__URI`/`REDIS__URL` 仍可作为共享来源；TLS 走 `CONTENT__SERVER__TLS__*` |
 | app-content-mcp（内容域 MCP：board/note/quiz 12 工具） | 代码内默认值（少量 env，无 embed YAML） | `CONTENTMCP__`（三域共用一份） | `APISIX_MCP_KEY`（compose 注入上游 `CONTENTMCP__UPSTREAM__API_KEY`）；`CONTENT_MCP_SERVICE_KEY`（旧静态入站 `SERVICE_API_KEY`）；`MCP_KEY_VERIFY_KEY`（动态 Key 校验 + app-admin 内部签发共用凭据，app-content-mcp 映射为 `CONTENTMCP__KEYSERVICE__API_KEY`，详见 [MCP API Key 管理](../mcp-api-keys.md)） |
 | app-pay | `application.yaml` + docker/test profile 变体（Flyway 管 schema） | 经 `${VAR:默认}` 占位符 | `PAY_MYSQL_*`/`ALIPAY_*`/`PAY_TLS_*` |
-| app-admin | `app-go/app-admin/default.yaml`（embed）+ `-config` 覆盖层 | `APPADMIN__` | `APPADMIN__RDBMS__URL`；`APPADMIN__SEED__USERNAME`/`APPADMIN__SEED__PASSWORD`（种子账户）；`APPADMIN__SESSION__TTL_MINUTES`；`APPADMIN__MCP__VERIFY_KEY`（内部 MCP Key 校验）；支付运营 `APPADMIN__PAY_RDBMS__URL`/`APPADMIN__PAY__OPS__KEY`/`APPADMIN__PAY__AUDIT_FILE` |
+| app-admin | `app-go/app-admin/default.yaml`（embed）+ `-config` 覆盖层 | `APPADMIN__` | `APPADMIN__RDBMS__URL`；`APPADMIN__SEED__USERNAME`/`APPADMIN__SEED__PASSWORD`（种子账户）；`APPADMIN__SESSION__TTL_MINUTES`；`APPADMIN__MCP__VERIFY_KEY`（内部 MCP Key 校验）；`APPADMIN__MCP__ISSUE_KEY`（内部 MCP Key 签发，须与 VERIFY_KEY 不同）；支付运营 `APPADMIN__PAY_RDBMS__URL`/`APPADMIN__PAY__OPS__KEY`/`APPADMIN__PAY__AUDIT_FILE` |
 | frontend | 构建期 `NEXT_PUBLIC_API_URL`/`NEXT_PUBLIC_APISIX_HOST`（compose 插值）；运行时 `SHARE_DOMAIN`/`SHARE_PUBLIC_IP`（分享域名链，见 [根 README](../../README.md)） | — | — |
 
 app-user 单进程监听 8006，认证与设置共用该端口。

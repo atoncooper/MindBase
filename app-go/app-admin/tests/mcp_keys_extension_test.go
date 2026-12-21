@@ -101,13 +101,16 @@ func TestMcpKeyThirdPartyCallerType(t *testing.T) {
 
 func TestMcpKeyInternalIssueEndpoint(t *testing.T) {
 	env := newMcpKeyEnv(t, "internal-verify-secret")
+	// Issuance has its OWN internal credential; the verify key must not mint keys.
+	env.cfg.MCP.IssueKey = "internal-issue-secret"
+	issueKey := env.cfg.MCP.IssueKey
 	body := `{"name":"Issued Partner Key","callerType":"third_party","callerName":"partner-issued","allowedTools":["list_notes","get_note"]}`
 
 	// Missing / wrong / truncated X-Internal-Key -> 401, before body parsing.
 	for _, tc := range []struct{ name, key string }{
 		{"missing", ""},
 		{"wrong", "not-the-key"},
-		{"truncated", env.cfg.MCP.VerifyKey[:len(env.cfg.MCP.VerifyKey)-1]},
+		{"truncated", issueKey[:len(issueKey)-1]},
 	} {
 		rec := internalIssue(env.engine, tc.key, "ops-bot", body)
 		mcpRequireDetail(t, rec, http.StatusUnauthorized, "invalid internal key", "issue header "+tc.name)
@@ -115,10 +118,15 @@ func TestMcpKeyInternalIssueEndpoint(t *testing.T) {
 	rec := internalIssue(env.engine, "wrong", "ops-bot", `{`)
 	mcpRequireDetail(t, rec, http.StatusUnauthorized, "invalid internal key", "issue wrong header malformed body")
 
-	// Valid internal credential, invalid payload -> 400.
-	rec = internalIssue(env.engine, env.cfg.MCP.VerifyKey, "ops-bot", `{`)
+	// The verification credential is deliberately not accepted for issuance:
+	// leaking app-content-mcp's verify key must not allow minting new API keys.
+	rec = internalIssue(env.engine, env.cfg.MCP.VerifyKey, "ops-bot", body)
+	mcpRequireDetail(t, rec, http.StatusUnauthorized, "invalid internal key", "verify key must not authorize issue")
+
+	// Valid issue credential, invalid payload -> 400.
+	rec = internalIssue(env.engine, issueKey, "ops-bot", `{`)
 	mcpRequireStatus(t, rec, http.StatusBadRequest, "issue malformed body")
-	rec = internalIssue(env.engine, env.cfg.MCP.VerifyKey, "ops-bot", `{"name":"K","callerType":"user","allowedTools":["list_notes"]}`)
+	rec = internalIssue(env.engine, issueKey, "ops-bot", `{"name":"K","callerType":"user","allowedTools":["list_notes"]}`)
 	mcpRequireStatus(t, rec, http.StatusBadRequest, "issue bad callerType")
 	if n := mcpKeyCount(t); n != 0 {
 		t.Fatalf("failed issues must not insert rows, got %d", n)
@@ -126,7 +134,7 @@ func TestMcpKeyInternalIssueEndpoint(t *testing.T) {
 
 	// Success: no admin session or Origin header is required; the raw secret is
 	// returned once and the created key verifies through the internal digest API.
-	rec = internalIssue(env.engine, env.cfg.MCP.VerifyKey, "ops-bot", body)
+	rec = internalIssue(env.engine, issueKey, "ops-bot", body)
 	mcpRequireStatus(t, rec, http.StatusCreated, "issue third_party key")
 	var created mcpKeyCreated
 	decodeJSON(t, rec.Body.String(), &created)
@@ -156,7 +164,7 @@ func TestMcpKeyInternalIssueEndpoint(t *testing.T) {
 	}
 
 	// Without X-Operator the actor defaults to internal-api.
-	rec = internalIssue(env.engine, env.cfg.MCP.VerifyKey, "", `{"name":"Issued External","callerType":"external","callerName":"partner-ext","allowedTools":["list_notes"],"boundUid":77}`)
+	rec = internalIssue(env.engine, issueKey, "", `{"name":"Issued External","callerType":"external","callerName":"partner-ext","allowedTools":["list_notes"],"boundUid":77}`)
 	mcpRequireStatus(t, rec, http.StatusCreated, "issue external key without operator")
 	var extCreated mcpKeyCreated
 	decodeJSON(t, rec.Body.String(), &extCreated)
@@ -167,13 +175,27 @@ func TestMcpKeyInternalIssueEndpoint(t *testing.T) {
 		t.Fatalf("issued keys must be distinct")
 	}
 
-	// Console listing sees keys issued through the internal API.
-	if all := env.mustList(t, ""); len(all.Items) != 2 {
-		t.Fatalf("console list after internal issue = %d items, want 2", len(all.Items))
+	// X-Operator is sanitized and capped so created_by stays within varchar(64).
+	longOp := strings.Repeat("x", 80)
+	rec = internalIssue(env.engine, issueKey, longOp, `{"name":"Issued Service","callerType":"service","callerName":"svc-issued","allowedTools":["list_notes"]}`)
+	mcpRequireStatus(t, rec, http.StatusCreated, "issue service key with long operator")
+	var svcCreated mcpKeyCreated
+	decodeJSON(t, rec.Body.String(), &svcCreated)
+	if want := "internal:" + strings.Repeat("x", 55); svcCreated.Key.CreatedBy != want || len([]rune(svcCreated.Key.CreatedBy)) != 64 {
+		t.Fatalf("long operator createdBy = %q, want %q", svcCreated.Key.CreatedBy, want)
 	}
 
-	// An empty internal credential fails closed (503) rather than accepting.
-	env.cfg.MCP.VerifyKey = ""
-	rec = internalIssue(env.engine, "internal-verify-secret", "", body)
+	// Console listing sees keys issued through the internal API.
+	if all := env.mustList(t, ""); len(all.Items) != 3 {
+		t.Fatalf("console list after internal issue = %d items, want 3", len(all.Items))
+	}
+
+	// Issuance fails closed (503) without its own issue key even though the
+	// verification key is still configured and works for digest verification.
+	env.cfg.MCP.IssueKey = ""
+	rec = internalIssue(env.engine, issueKey, "", body)
 	mcpRequireDetail(t, rec, http.StatusServiceUnavailable, "MCP key issuance not configured", "issue unconfigured")
+	if vv := env.mustVerifyValid(t, created.Secret); vv.KeyID != created.Key.KeyID {
+		t.Fatalf("verify must keep working when issue key is unset: %+v", vv)
+	}
 }

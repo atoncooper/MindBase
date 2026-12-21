@@ -46,13 +46,16 @@ curl -sS http://app-content-mcp:8019/mcp \
 - app-content-mcp 收到入站凭据后先计算 SHA-256 摘要，再调用 app-admin 的内部接口 `POST /internal/mcp-keys/verify`（请求体仅含摘要，`X-Internal-Key` 对应 `MCP_KEY_VERIFY_KEY`）。app-admin 校验状态和有效期，并更新 `last_used_at`。
 - app-content-mcp 在进程内缓存校验结果，默认有效期 15 秒；无效结果最多缓存 5 秒。缓存过期后 app-admin 不可用、超时或返回非 200 时，请求按失败处理（fail closed），不会复用过期授权。
 - 因此撤销/禁用/过期/权限变更的最长生效延迟约为缓存 TTL（默认 15 秒）；如需更快生效，可缩短 `CONTENTMCP__KEYSERVICE__CACHE_TTL_SECONDS`，代价是更频繁地调用校验接口。
-- `X-Internal-Key` 必须与 app-content-mcp 的 `CONTENTMCP__KEYSERVICE__API_KEY` 相同。`/internal/mcp-keys/verify` 与 `/internal/mcp-keys/issue` 都不经过 APISIX 或 OpenResty 暴露，只在内部网络由 app-admin API 提供；app-admin API 自身仍只绑定回环/集群内 Service。这两个路由免 CSRF Origin 校验（服务端调用不带 Origin），但仍受 `security.ip_allowlist` 约束：若启用了管理台 IP 白名单，请把 app-content-mcp 所在容器/集群网段加入白名单，或改用仅内网可达的网络策略保护。
+- 两个内部接口使用**两把独立凭据**：`/internal/mcp-keys/verify` 的 `X-Internal-Key` 必须等于 `MCP_KEY_VERIFY_KEY`（= app-content-mcp 的 `CONTENTMCP__KEYSERVICE__API_KEY`）；`/internal/mcp-keys/issue` 的 `X-Internal-Key` 必须等于另一把 `MCP_KEY_ISSUE_KEY`（app-admin 侧 `APPADMIN__MCP__ISSUE_KEY`）。**校验凭据不能签发 Key**，两把密钥必须不同；任一未配置时对应接口返回 503（fail closed），互不影响。
+- `/internal/mcp-keys/verify` 与 `/internal/mcp-keys/issue` 都不经过 APISIX 或 OpenResty 暴露，只在内部网络由 app-admin API 提供；app-admin API 自身仍只绑定回环/集群内 Service。这两个路由免 CSRF Origin 校验（服务端调用不带 Origin），但仍受 `security.ip_allowlist` 约束：若启用了管理台 IP 白名单，请把 app-content-mcp 所在容器/集群网段加入白名单，或改用仅内网可达的网络策略保护。
 
 校验返回的授权会约束工具调用：只有 `allowedTools` 中的工具可以被调用。`service` 与 `third_party` 的 UID 来自每次请求的 `X-Uid`（`service` 由受信内部服务填；`third_party` 代表其用户）；`external` 的 UID 来自 `boundUid`，请求中的 `X-Uid` 会被忽略。工具白名单为空或未包含目标工具时，工具调用返回拒绝信息。
 
 ## 凭据自检 / 内省：`POST /mcp/keys/verify`
 
 app-content-mcp 在同一个 MCP 监听端口上提供 `POST /mcp/keys/verify`，供内部服务与第三方服务在调用工具前确认“这个 Key 是否有效、代表谁、能调哪些工具、何时过期”。它不是 MCP 协议方法（不走 JSON-RPC），只是普通 JSON 接口；**鉴权链、限流、并发闸门与 `/mcp` 完全一致**，能通过本接口的凭据就是能调 `/mcp` 的凭据。
+
+> 网络可达性：第三方服务需要具备到 app-content-mcp 监听端口（默认 `8019`）的网络路径，与现有外部 MCP 宿主一致（Compose 默认仅绑定 `127.0.0.1`、K8s 为 ClusterIP；跨网络由部署侧的 VPN / 隧道 / 受控反向代理提供）。本仓库不为此新增 APISIX / OpenResty 公网路由。
 
 请求：
 
@@ -74,14 +77,14 @@ app-content-mcp 在同一个 MCP 监听端口上提供 `POST /mcp/keys/verify`�
 | `allowedTools` | `restricted=true` 时的工具白名单数组（`[]` 表示拒绝全部工具）；静态凭据为 `null` |
 | `expiresAt` | 动态 Key 的过期时间（RFC3339）；静态凭据或未设过期时省略 |
 
-失败状态与 `/mcp` 一致：`401` 凭据缺失/无效/类型不匹配/`third_party` 缺少有效 `X-Uid`；`403` Origin 不在白名单；`405` 非 POST（带 `Allow: POST`）；`503` Key 校验依赖不可用或限流/并发闸门拒绝。响应不包含原始 Key 或其摘要；内省走同一校验（并可能按节流刷新 `last_used_at`）。
+失败状态与 `/mcp` 一致（鉴权先于方法判断：未通过鉴权时任何方法都是 401）：`401` 凭据缺失/无效/类型不匹配/`third_party` 缺少有效 `X-Uid`；`403` Origin 不在白名单；`429` 全局或按 uid 令牌桶限流；`405` 已鉴权但非 POST（带 `Allow: POST`）；`503` Key 校验依赖不可用或并发闸门拒绝。响应不包含原始 Key 或其摘要；内省走同一校验（并可能按节流刷新 `last_used_at`）。
 
 ## 内部编程签发：`POST /internal/mcp-keys/issue`
 
 除管理台页面外，内部自动化（运维脚本、受信内部服务）可通过 app-admin 的内部签发 API 生成 API Key：
 
 - 路径：`POST /internal/mcp-keys/issue`（app-admin API，集群内 / 回环 HTTP(S)，不经 APISIX）
-- 鉴权：`X-Internal-Key: $MCP_KEY_VERIFY_KEY`（与 `/internal/mcp-keys/verify` 共用 `APPADMIN__MCP__VERIFY_KEY`）；无需管理员会话、无需 Origin。
+- 鉴权：`X-Internal-Key: $MCP_KEY_ISSUE_KEY`（app-admin 侧 `APPADMIN__MCP__ISSUE_KEY`）——**独立于 verify key**，校验凭据不能签发 Key；无需管理员会话、无需 Origin。
 - 请求体与 `POST /api/mcp-keys` 完全相同：
 
 ```json
@@ -99,8 +102,8 @@ app-content-mcp 在同一个 MCP 监听端口上提供 `POST /mcp/keys/verify`�
   - `allowedTools` 必填且非空；`expiresAt` 可选（RFC3339 或本地时间 `YYYY-MM-DDTHH:MM:SS`，必须晚于当前时间）。
 - 可选 `X-Operator: <label>`：写入 `mcp_api_keys.created_by` 与 `admin_audit.admin_name` 的归属标签，实际值为 `internal:<label>`（无标签时为 `internal-api`）；超过 64 字符会截断。
 - 成功：`201 {"key": <McpKeyView>, "secret": "mcm_..."}`，明文只返回这一次；同时写入一条 `mcp_key_create` 审计。
-- 失败：`401 {"detail":"invalid internal key"}`（缺失/错误 `X-Internal-Key`，在解析请求体之前判定）；`400` 参数校验失败（与 `POST /api/mcp-keys` 同一套校验）；`503 {"detail":"MCP key issuance not configured"}`（`APPADMIN__MCP__VERIFY_KEY` 未配置，fail closed）。
-- 该凭据具备**签发能力**，属于高权限密钥：仅发给受信内部调用方 / 运维自动化，纳入 `security.ip_allowlist` 与网络策略，不要交给第三方；如怀疑泄露，轮换 `MCP_KEY_VERIFY_KEY` 并审计 `mcp_key_create`。
+- 失败：`401 {"detail":"invalid internal key"}`（缺失/错误 `X-Internal-Key`，包括拿 verify key 来 issue，均在解析请求体之前判定）；`400` 参数校验失败（与 `POST /api/mcp-keys` 同一套校验）；`503 {"detail":"MCP key issuance not configured"}`（`APPADMIN__MCP__ISSUE_KEY` 未配置，fail closed；不影响 verify 与旧静态 key）。
+- 该凭据具备**签发能力**，属于高权限密钥：仅发给受信内部调用方 / 运维自动化，纳入 `security.ip_allowlist` 与网络策略，不要交给第三方；与 `MCP_KEY_VERIFY_KEY` 分开保管/轮换；如怀疑泄露，轮换 `MCP_KEY_ISSUE_KEY` 并审计 `mcp_key_create`。
 
 ## 管理台操作
 
@@ -122,8 +125,10 @@ app-content-mcp 在同一个 MCP 监听端口上提供 `POST /mcp/keys/verify`�
 
 | 变量/配置 | 服务 | 说明 |
 | --- | --- | --- |
-| `MCP_KEY_VERIFY_KEY`（`.env`） | app-admin / app-content-mcp | app-admin 内部 MCP Key 接口（verify + issue）凭据；`scripts/init-env.sh` 生成独立随机值。留空时动态 Key 校验/签发禁用，只接受旧静态 key |
-| `APPADMIN__MCP__VERIFY_KEY` | app-admin | 映射自 `MCP_KEY_VERIFY_KEY`；未配置时 `/internal/mcp-keys/verify` 与 `/internal/mcp-keys/issue` 均返回 503 |
+| `MCP_KEY_VERIFY_KEY`（`.env`） | app-admin / app-content-mcp | `/internal/mcp-keys/verify` 的 `X-Internal-Key` 凭据（app-content-mcp 动态 Key 校验）；`scripts/init-env.sh` 生成独立随机值。留空时动态 Key 校验禁用（issue 可独立配置），仍接受旧静态 key |
+| `APPADMIN__MCP__VERIFY_KEY` | app-admin | 映射自 `MCP_KEY_VERIFY_KEY`；未配置时 `/internal/mcp-keys/verify` 返回 503 |
+| `MCP_KEY_ISSUE_KEY`（`.env`） | app-admin（签发调用方自行持有） | `/internal/mcp-keys/issue` 的 `X-Internal-Key` 凭据；**必须与 `MCP_KEY_VERIFY_KEY` 不同**；`scripts/init-env.sh` 生成独立随机值。留空时内部签发禁用（503），不影响校验 |
+| `APPADMIN__MCP__ISSUE_KEY` | app-admin | 映射自 `MCP_KEY_ISSUE_KEY`；未配置时 `/internal/mcp-keys/issue` 返回 503 |
 | `CONTENTMCP__KEYSERVICE__API_KEY` | app-content-mcp | 映射自 `MCP_KEY_VERIFY_KEY` |
 | `CONTENTMCP__KEYSERVICE__URL` | app-content-mcp | 默认 `https://app-admin-api:8016`（Compose）；K8s 为 `http://app-admin:8016`；`deploy/docker` 为 `http://app-admin-api:8016`。Compose 使用 TLS 时证书 SAN 需包含 `app-admin-api`（`scripts/gen-certs.sh` 已加入）；若沿用未含该 SAN 的旧证书或改用其他主机名，请更新证书或显式覆盖此 URL |
 | `CONTENTMCP__KEYSERVICE__CACHE_TTL_SECONDS` | app-content-mcp | 校验结果缓存秒数，默认 15 |
@@ -133,7 +138,7 @@ Compose 与 K8s 默认保留旧静态 key（`CONTENT_MCP_SERVICE_KEY`、`CONTENT
 
 ## 迁移与双运行
 
-1. 部署包含 `mcp_api_keys` 表的新版 app-admin，并配置相同的 `MCP_KEY_VERIFY_KEY` 给 app-admin 与 app-content-mcp（`scripts/init-env.sh` 会生成；旧 `.env` 需手工补充并重建 Secret）。
+1. 部署包含 `mcp_api_keys` 表的新版 app-admin，并配置相同的 `MCP_KEY_VERIFY_KEY` 给 app-admin 与 app-content-mcp（`scripts/init-env.sh` 会生成；旧 `.env` 需手工补充并重建 Secret）。若要使用内部编程签发，再配置独立的 `MCP_KEY_ISSUE_KEY` → app-admin `APPADMIN__MCP__ISSUE_KEY`（`init-env.sh` 同样生成；不要与 `MCP_KEY_VERIFY_KEY` 相同）；仅用管理台签发可不配。
 2. 用管理员登录管理台，先为 app-ts 创建一个服务 Key，工具白名单至少包含 12 个内容域工具，把明文写入 app-ts 的 `CONTENT_MCP__API_KEY` 并重启/滚动更新；也可用 `POST /internal/mcp-keys/issue` 由内部自动化签发。其余服务 key 与外部 token 可继续使用旧值。
 3. 为外部宿主创建外部 Key（绑定 UID + 工具白名单），把调用方从 `Authorization: Bearer $CONTENT_MCP_AUTH_TOKEN` 切换到新 Key；调用方无需再传 `X-Uid`（传了也会被忽略）。
 4. 为需要代用户调用的可信第三方服务创建第三方服务 Key（`callerType=third_party`，不绑 UID，工具白名单 + 建议过期时间）；第三方每次请求传 `X-Uid`，并可在调用前用 `POST /mcp/keys/verify` 自检 Key/权限。
@@ -145,6 +150,6 @@ Compose 与 K8s 默认保留旧静态 key（`CONTENT_MCP_SERVICE_KEY`、`CONTENT
 - 动态 Key 的校验依赖 app-admin；app-admin 不可用时缓存过期后的新请求会失败。若需要更高可用性，可调大缓存 TTL（延长撤销延迟）或后续引入校验服务的多副本/共享缓存。
 - 服务 Key 代表受信内部调用方，由调用方通过 `X-Uid` 指定实际用户；不要把服务 Key 分发给外部客户端。外部单用户调用方使用外部 Key（固定 UID）。
 - **第三方服务 Key（`third_party`）可代表任意有效 `X-Uid` 调用**，信任等级等同于服务 Key：只签发给可信第三方服务，务必限制 `allowedTools`、设置过期时间，并在合作终止/泄露时立即禁用或吊销。只需要代表单一用户的第三方，优先用 `external`（`boundUid`）Key。
-- `/internal/mcp-keys/issue` 可生成 Key（与 verify 共用 `X-Internal-Key`），属于高权限内部能力，不得暴露给第三方；`/mcp/keys/verify` 仅对已持有有效凭据的调用方返回其自身授权范围，不提供匿名探测其他 Key 的能力。
+- `/internal/mcp-keys/issue` 可生成 Key，使用独立的 `MCP_KEY_ISSUE_KEY`（校验凭据 `MCP_KEY_VERIFY_KEY` 不能签发），属于高权限内部能力，不得暴露给第三方；如需更小爆炸半径，可按操作者拆分多把签发凭据或改为人工经管理台签发后停用该接口。`/mcp/keys/verify` 仅对已持有有效凭据的调用方返回其自身授权范围，不提供匿名探测其他 Key 的能力。
 - 工具白名单只约束 MCP 工具调用；调用方仍需遵守最小权限原则。写操作不自动重试，网络失败时由调用方确认结果后再决定是否重试。
 - 不把 Key 写入日志、审计详情、错误信息或前端状态；管理台只展示前缀。

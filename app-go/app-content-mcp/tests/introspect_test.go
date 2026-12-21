@@ -103,6 +103,12 @@ func TestVerifyKeyEndpointStaticCredentials(t *testing.T) {
 		t.Fatalf("unauthenticated verify: status=%d body=%s", code, raw)
 	}
 
+	// Auth runs before the method check: an unauthenticated GET is still 401.
+	code, _, raw = verifyKeyRequest(t, http.MethodGet, ts.URL, nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET verify: status=%d body=%s, want 401", code, raw)
+	}
+
 	// Only POST is accepted; a valid credential gets 405 with Allow: POST.
 	code, hdr, _ = verifyKeyRequest(t, http.MethodGet, ts.URL, map[string]string{
 		"Authorization": "Bearer " + handlerTestToken,
@@ -192,4 +198,26 @@ func TestVerifyKeyEndpointDynamicCredentials(t *testing.T) {
 	if code != http.StatusServiceUnavailable {
 		t.Fatalf("verifier outage verify: status=%d body=%s, want 503", code, raw)
 	}
+}
+
+// The introspection endpoint rides the same mcpChain as /mcp: the global token
+// bucket must throttle it with the same 429 + Retry-After behavior instead of
+// letting unlimited unauthenticated/authenticated probes through.
+func TestVerifyKeyEndpointSharesRateLimitChain(t *testing.T) {
+	reg := metrics.New()
+	cfg := handlerTestConfig(reg)
+	cfg.Server.RateLimitRPS = 0.001
+	cfg.Server.RateLimitBurst = 1
+	ts := startMCPHTTP(t, cfg)
+	headers := map[string]string{"Authorization": "Bearer " + handlerTestToken}
+
+	code, _, raw := verifyKeyRequest(t, http.MethodPost, ts.URL, headers)
+	if code != http.StatusOK {
+		t.Fatalf("first verify = %d %s, want 200", code, raw)
+	}
+	code, hdr, raw := verifyKeyRequest(t, http.MethodPost, ts.URL, headers)
+	if code != http.StatusTooManyRequests || hdr.Get("Retry-After") == "" {
+		t.Fatalf("second verify = %d retry=%q body=%s, want 429 + Retry-After", code, hdr.Get("Retry-After"), raw)
+	}
+	requireMetricLine(t, reg.Render(), `contentmcp_responses_total{code="429"} 1`)
 }

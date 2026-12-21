@@ -246,6 +246,7 @@ function productAuditDetail(action: string, raw: string): string {
 function mcpCallerTypeLabel(value: string): string {
   if (value === "service") return "服务";
   if (value === "external") return "外部";
+  if (value === "third_party") return "第三方服务";
   return value || "-";
 }
 

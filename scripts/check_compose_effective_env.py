@@ -68,6 +68,10 @@ def main() -> int:
     if admin_verify.strip() and admin_verify != mcp_verify:
         errors.append("app-admin and app-content-mcp disagree on MCP_KEY_VERIFY_KEY")
 
+    admin_issue = text_env(services.get("app-admin-api") or {}, "APPADMIN__MCP__ISSUE_KEY")
+    if admin_issue.strip() and admin_verify.strip() and admin_issue == admin_verify:
+        errors.append("APPADMIN__MCP__ISSUE_KEY must differ from APPADMIN__MCP__VERIFY_KEY")
+
     if errors:
         return fail(errors)
     print("[compose-env] OK: critical fallback keys are materialized and consistent")

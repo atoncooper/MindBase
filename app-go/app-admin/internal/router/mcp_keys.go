@@ -182,12 +182,13 @@ func (r *Router) apiVerifyMcpKey(c *gin.Context) {
 
 // apiIssueMcpKey POST /internal/mcp-keys/issue issues an API key on behalf of
 // trusted automation (internal services / operators) without an admin console
-// session. It reuses the internal MCP credential (X-Internal-Key) and the
-// exact same validation, key generation and audit path as POST /api/mcp-keys.
+// session. It authenticates with its OWN internal credential X-Internal-Key =
+// APPADMIN__MCP__ISSUE_KEY (never the verification key) and uses the exact same
+// validation, key generation and audit path as POST /api/mcp-keys.
 // The raw secret is returned exactly once in the 201 body; X-Operator is an
 // optional, audited attribution label (truncated to fit mcp_api_keys.created_by).
 func (r *Router) apiIssueMcpKey(c *gin.Context) {
-	configured := strings.TrimSpace(r.cfg.MCP.VerifyKey)
+	configured := strings.TrimSpace(r.cfg.MCP.IssueKey)
 	if configured == "" {
 		detail(c, http.StatusServiceUnavailable, "MCP key issuance not configured")
 		return

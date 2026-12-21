@@ -34,7 +34,8 @@
 
 - 内部服务与第三方服务可用它确认凭据是否有效、代表哪个 uid、能调哪些工具、何时过期。**不是 MCP 协议方法**（普通 JSON/HTTP，不走 JSON-RPC）；与 `/mcp` 共用同一套鉴权、限流、并发闸门与请求超时。
 - 请求：`POST`，无请求体；请求头与调用 MCP 完全一致（`Authorization: Bearer <key>` 或 `apikey: <key>`；`service` / `third_party` 仍需 `X-Uid`）。成功 200 返回：`valid:true`、`authMode`（`service`/`bearer`）、`callerType`（`static-service`/`static-bearer`/`service`/`external`/`third_party`）、`callerName`、`keyId`、`uid`、`restricted`、`allowedTools`（静态凭据为 `null`，受限 Key 为空数组表示拒绝全部）、`expiresAt`。
-- 失败与 `/mcp` 同构：401 凭据无效/缺 `X-Uid`、403 Origin 被拒、405 非 POST（`Allow: POST`）、503 校验依赖不可用或限流/并发拒绝；不返回原始 Key/摘要。详见 [MCP API Key 管理](../../docs/mcp-api-keys.md)。
+- 失败与 `/mcp` 同构：401 凭据无效/缺 `X-Uid`、403 Origin 被拒、429 全局/按 uid 限流、405 已鉴权但非 POST（`Allow: POST`；鉴权先于方法判断，未鉴权时一律 401）、503 校验依赖不可用或并发闸门拒绝；不返回原始 Key/摘要。
+- 第三方服务需具备到本服务监听端口（默认 8019）的网络路径（与现有外部 MCP 宿主一致；仓库不为本接口新增 APISIX/OpenResty 公网路由）。内部编程签发由 app-admin 的 `POST /internal/mcp-keys/issue` 提供，使用独立的 `MCP_KEY_ISSUE_KEY`（`APPADMIN__MCP__ISSUE_KEY`），与动态校验凭据分开。详见 [MCP API Key 管理](../../docs/mcp-api-keys.md)。
 
 ## 请求超时与并发控制
 
