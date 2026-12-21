@@ -14,7 +14,7 @@ kubectl -n mind-base get events --sort-by=.lastTimestamp | tail -30
 kubectl -n mind-base get pvc,svc,endpoints
 ```
 
-- **Pending**：节点资源不足、nodeSelector/taint 不匹配（node-split 主机名写错最常见）、PVC 未绑定/StorageClass 不存在；
+- **Pending**：节点资源不足、nodeSelector/taint 不匹配（数据节点没有 `mindbase.io/database=true` 标签最常见）、PVC 未绑定/StorageClass 不存在；
 - **Init 卡住**：所等依赖 Service 未 Ready/端口不通（看 `describe pod` 的 init 日志）；
 - **ImagePullBackOff**：镜像名/仓库/离线导入/`imagePullSecrets`；
 - **CrashLoopBackOff**：看上一次日志 `kubectl -n mind-base logs <pod> --previous`；常见为 Secret 键缺失、TLS 路径、DB 认证/URL 协议、主密钥文件权限；
@@ -37,7 +37,7 @@ kubectl -n mind-base get pvc,svc,endpoints
 | 应用调用 app-ts/app-cloud 超时/TLS 错误 | K8s 内网是 HTTP；检查组件清单中的 HTTP 显式 env（`APPCLOUD__APP_TS__BASE_URL`、`APPCLOUD__QUOTA__MEMBERSHIP_BASE_URL`、`APPAUTH__APP_PAY__BASE_URL`、`APPSETTINGS__APP_CLOUD__BASE_URL`、`APPADMIN__CLOUD_REVIEW__BASE_URL`）；不要只依赖镜像内 HTTPS 默认值 |
 | app-cloud 向量化/文档摘要失败 | `APPCLOUD__APP_TS__BASE_URL=http://app-ts:8000` 是否生效；`APPCLOUD__INTERNAL__API_KEY` 来自 APISIX key；app-ts `/internal/rag/*` 可达；看 app-cloud/app-ts 日志 |
 | APISIX 起不来/所有 API 404 | `kubectl -n mind-base logs deploy/apisix` 看渲染错误/占位符；`apisix-config` 是否来自 `config.k8s.yaml` + 模板 + render 脚本；`apisix-tls`/`app-board-certs` 是否存在；改模板后重建 ConfigMap 并重启。若 Pod 是 `CreateContainerConfigError`：`mindbase-env` 缺 `APISIX_CONSUMER_KEY`/`APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY` 等必需键（`kubectl describe pod` 会列出缺失 key） |
-| OpenResty 502/无法解析上游 | `openresty` initContainer 是否通过（frontend/app-ts/apisix/minio）；nginx.conf 的 resolver 是否替换为集群 DNS；Service 名/端口；`kubectl -n mind-base logs deploy/openresty` |
+| OpenResty 502/无法解析上游 | `openresty` initContainer 是否通过（frontend/app-ts/apisix/minio）；nginx.conf 的 resolver 是否替换为集群 DNS；启动脚本是否把 frontend/minio/app-cloud/app-user 上游改写为 K8s 的 HTTP 端口（frontend:3000、minio:9000、app-cloud:8007、app-user:8006）；Service 名/端口；`kubectl -n mind-base logs deploy/openresty` |
 | 入口无 EXTERNAL-IP | MetalLB 未装/地址池不在同网段/与节点 IP 冲突；`kubectl get svc nginx -o wide`；云集群用云 LB；查 `kubectl -n metallb-system logs` |
 | 入口 502，但 port-forward 正常 | 检查 OpenResty 到上游的 Service/端口、HTTPS/HTTP 协议、`openresty-tls` 与上游证书 |
 | 用户注册/登录失败 | 未配 `EMAIL__API_KEY` 且未启用 Google；Resend 域名未验证/发件人被限制；Google 启用与回调在 `app-go/app-user/default.yaml`（需重建镜像）或 env 覆盖；看 app-user 日志 |
@@ -49,7 +49,7 @@ kubectl -n mind-base get pvc,svc,endpoints
 | app-pay CrashLoop/SSL 失败 | `app-pay-tls` Secret 是否含 `pay.crt`/`pay.key`/`truststore.p12`；Dockerfile `JAVA_TOOL_OPTIONS` 指向 `/app/certs/truststore.p12`；缺 truststore 会 TLS 客户端失败；确认 Secret 挂载与文件路径 |
 | app-content HTTPS 请求失败 | Secret `app-board-certs` 是否含 `server.crt`/`server.key`/`dev-ca.crt`（app-content 自身 HTTPS 加载）；`app-content` 日志 TLS 加载；`curl -k https://.../health`。**注意**：APISIX→app-content 上游 HTTPS 当前仅加密、不校验证书；APISIX 挂载的 `dev-ca.crt` 只是并入 `/tmp/ca-bundle.crt` 的 cosocket trust store，不是上游校验锚；502 先查上游是否监听 8004、SNI/握手与服务健康 |
 | app-content-mcp 403/401 | `APISIX_MCP_KEY` 与 `CONTENTMCP__UPSTREAM__API_KEY` 一致；`CONTENT_MCP_SERVICE_KEY` 与 `CONTENTMCP__SERVER__SERVICE_API_KEY`、app-ts `CONTENT_MCP__API_KEY` 一致（入站/出站两组 key 相互独立）；管理台动态 Key 校验失败时检查 `MCP_KEY_VERIFY_KEY` 在 app-admin/app-content-mcp 两端一致、app-content-mcp 能访问 `CONTENTMCP__KEYSERVICE__URL`（Compose 为 `https://app-admin-api:8016`）；若同时出现会员查询 403，先按上文“APISIX consumer key 重复”排查（`internal_mcp` 与 `internal` 同 key 会互相覆盖）；外部宿主使用 `CONTENT_MCP_AUTH_TOKEN` 与 `CONTENTMCP__SERVER__AUTH_TOKEN`；TLS 默认关，确认客户端用 HTTP |
-| app-sandbox 一直 Init / ready 失败 | 未安装 OpenSandbox 或 `opensandbox-server` 未 Ready；`SANDBOX__RUNTIME__OPENSANDBOX__LIFECYCLE_BASE_URL` 与 `opensandbox-api-key`；看 app-sandbox / opensandbox-system 日志；不启用沙箱时注释 app-sandbox 并关闭 app-ts `SANDBOX__ENABLED` |
+| app-sandbox 一直 Init / ready 失败 | 未安装 OpenSandbox 或 `opensandbox-server` 未 Ready；`SANDBOX__RUNTIME__OPENSANDBOX__LIFECYCLE_BASE_URL` 与 `opensandbox-api-key`；看 app-sandbox / opensandbox-system 日志；不启用沙箱时改用最小 overlay（`kubectl apply -k deploy/k8s-overlays/minimal`，或 `bootstrap.sh` 默认部署），它不含 app-sandbox 且 app-ts `SANDBOX__ENABLED=false` |
 | app-ts 沙箱调用失败/run_code 未执行 | app-ts `SANDBOX__ENABLED=true`、`SANDBOX__BASE_URL=http://apisix:9080/internal/sandbox`；app-ts `SANDBOX__API_KEY`、app-sandbox `SANDBOX__AUTH__API_KEY` 与 APISIX `APISIX_SANDBOX_KEY` 三处同值（清单分别映射到 `APISIX_SANDBOX_KEY`）；APISIX `internal_sandbox` consumer/路由；`SANDBOX__RUNTIME__OPENSANDBOX__POOL_REF=pool-python`；OpenSandbox Pool/节点资源；sandbox smoke Job |
 | HLS 视频播放 403 | OpenResty HLS Redis 端口（K8s 6379、DB1 回退 db0）与 `REDIS__URL` 一致；app-cloud 已签发 token cookie；HLS Redis 认证密码；看 OpenResty 日志与 app-cloud HLS 队列 |
 | 前端页面正常但 API 指向错误域名 | `NEXT_PUBLIC_API_URL`/`NEXT_PUBLIC_APISIX_HOST`/`NEXT_PUBLIC_API_PREFIX` 是**构建期**变量；按 [components/frontend.md](components/frontend.md) 重新构建镜像；运行期 env 只影响 server-side rewrites |
@@ -61,7 +61,7 @@ kubectl -n mind-base get pvc,svc,endpoints
 ## 3. 已知限制（上线前评估）
 
 1. **内网默认未强制 TLS**：K8s 清单的 app-ts/app-user/app-cloud/app-admin/app-sandbox/app-content-mcp 监听 HTTP；入口、APISIX 9443、app-content、app-pay、PostgreSQL 使用 TLS；app-pay → app-pay-mysql 走 `sslMode=REQUIRED`（MySQL 8 自签证书，不校验证书）；APISIX→app-content/app-pay 虽走 HTTPS，但当前仅加密、不校验证书（见 item 12）；其他 MySQL/Redis/Mongo/MinIO 访问为明文；需在可信 VPC + NetworkPolicy 内运行。
-2. **K8s 与 Compose 的协议差异已通过显式 env 对齐**，但修改默认值时请同时检查两边：Compose 用 HTTPS 内部地址，K8s 组件清单显式覆盖为 HTTP；新增内部调用时必须在组件清单给出 HTTP 覆盖（或为 K8s 提供证书并启用 TLS）。协议矩阵见 [01-prerequisites.md](01-prerequisites.md) §4，其中已注明**共享网关配置（OpenResty/APISIX 模板）尚未完成 K8s HTTP 拓扑适配**（forward-auth/upstream 仍指向 HTTPS）；在网关切齐前，以实际清单显式 env 为准核对并排查（协议适配见 01 的警告）。
+2. **K8s 与 Compose 的协议差异已对齐**：Compose 用 HTTPS 内网；K8s 组件清单显式覆盖为 HTTP，网关共享配置在 K8s 运行时做定向改写（APISIX `APISIX_TOPOLOGY=k8s`；OpenResty 启动脚本改写上游 map）。新增内部调用时必须在组件清单给出 HTTP 覆盖（或为 K8s 提供证书并启用 TLS）；改共享网关模板时请同时检查这两处改写。协议矩阵见 [01-prerequisites.md](01-prerequisites.md) §4。
 3. **单副本/无 HA**：MySQL、app-pay-mysql、Mongo、Redis、Postgres、MinIO 均为单 StatefulSet；app-sandbox 单副本；OpenSandbox lifecycle server 单副本；app-pay/app-admin 单副本。生产高可用需外置托管/Operator 并调整连接与配置。
 4. **`local-path` 节点绑定**：数据库 PVC 绑定首次调度节点；节点故障/迁移需按 [04-operations.md](04-operations.md) §2.2 处理；无自动漂移。
 5. **备份、监控、NetworkPolicy、cert-manager 未内置**：需自行补齐；其中备份是硬要求。

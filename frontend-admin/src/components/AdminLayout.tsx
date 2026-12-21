@@ -13,6 +13,7 @@ import {
   PayCircleOutlined,
   ProfileOutlined,
   RollbackOutlined,
+  SlidersOutlined,
   ShareAltOutlined,
   TagsOutlined,
   TeamOutlined,
@@ -40,6 +41,7 @@ function selectedKeyFor(pathname: string): string {
     "/pay/memberships",
     "/pay/events",
     "/pay/products",
+    "/pay/ai-quota-plans",
     "/pay/grants",
     "/pay/refunds",
     "/accounts",
@@ -96,6 +98,7 @@ export default function AdminLayout() {
     { key: "/pay/memberships", icon: <TeamOutlined />, label: "会员" },
     { key: "/pay/events", icon: <HistoryOutlined />, label: "权益事件" },
     { key: "/pay/products", icon: <TagsOutlined />, label: "SKU" },
+        { key: "/pay/ai-quota-plans", icon: <SlidersOutlined />, label: "会员额度" },
     ...(isAdmin
       ? [
           { key: "/pay/grants", icon: <GiftOutlined />, label: "补偿开通" },

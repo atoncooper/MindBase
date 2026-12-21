@@ -117,6 +117,15 @@ func (r *ShareRepo) IncrView(db *gorm.DB, id int64) error {
 		UpdateColumn("view_count", gorm.Expr("view_count + 1")).Error
 }
 
+// IncrViewBy adds a batch of views (async counter flush).
+func (r *ShareRepo) IncrViewBy(db *gorm.DB, id, n int64) error {
+	if n <= 0 {
+		return nil
+	}
+	return db.Model(&model.CloudShare{}).Where("id = ?", id).
+		UpdateColumn("view_count", gorm.Expr("view_count + ?", n)).Error
+}
+
 // TryIncrDownload atomically bumps download_count only while the share is
 // still under its max_downloads cap — check and increment are one statement,
 // so concurrent accesses cannot jointly overshoot the cap (the old

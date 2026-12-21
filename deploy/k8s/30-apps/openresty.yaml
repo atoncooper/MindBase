@@ -78,6 +78,15 @@ spec:
               NS=$(awk '/^nameserver/{print $2; exit}' /etc/resolv.conf)
               cp /usr/local/openresty/nginx/conf/nginx.conf /tmp/nginx.conf
               sed -i "s/127\.0\.0\.11/${NS}/g" /tmp/nginx.conf
+              # K8s 内网拓扑适配：共享 nginx.conf 按 Compose 的 HTTPS 上游编写（frontend:8443、
+              # minio/app-cloud/app-user 为 HTTPS），而 K8s Service 为明文 HTTP 端口。只改写
+              # 副本里的 map 上游值；apisix_backend 仍走 https://apisix:9443。
+              sed -i \
+                -e 's#https://frontend:8443#http://frontend:3000#' \
+                -e 's#https://minio:9000#http://minio:9000#' \
+                -e 's#https://app-cloud:8007#http://app-cloud:8007#' \
+                -e 's#https://app-user:8006#http://app-user:8006#' \
+                /tmp/nginx.conf
               mkdir -p /var/cache/openresty && chmod 0777 /var/cache/openresty
               exec /usr/local/openresty/bin/openresty -g 'daemon off;' -c /tmp/nginx.conf
           ports:

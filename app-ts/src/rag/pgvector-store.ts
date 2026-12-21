@@ -2,11 +2,22 @@ import type { Pool, PoolClient, QueryResult, QueryResultRow } from "pg";
 import { config } from "../config/index.js";
 import type { PostgresConnection } from "../infra/postgres.js";
 import { createLogger } from "../logger.js";
+import { escapeLikePattern } from "./grep.js";
 import { rrfMerge } from "./rrf.js";
 import type {
   Document,
   DocumentMetadata,
+  GrepDocumentRow,
+  GrepOptions,
+  GrepRow,
+  GrepStoreResult,
+  InsertDocumentRow,
+  InsertNodeRow,
   InsertRow,
+  NodeRange,
+  NodeSearchOptions,
+  NodeSummaryRow,
+  RagNodeHit,
   VectorSearchOptions,
   VectorSearchResult,
 } from "./types.js";
@@ -57,6 +68,48 @@ function toPositiveInt(value: unknown, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : fallback;
 }
 
+function toStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === "string");
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      return trimmed
+        .slice(1, -1)
+        .split(",")
+        .map((item) => item.trim().replace(/^"|"$/g, ""))
+        .filter((item) => item.length > 0);
+    }
+  }
+  return [];
+}
+
+/** RRF fusion for node routing lists (keyed by upload_uuid + node_id). */
+function fuseNodeHits(a: RagNodeHit[], b: RagNodeHit[], k = 60): RagNodeHit[] {
+  const scores = new Map<string, number>();
+  const nodes = new Map<string, RagNodeHit>();
+  const add = (list: RagNodeHit[]) => {
+    list.forEach((node, index) => {
+      const key = `${node.uploadUuid}:${node.nodeId}`;
+      scores.set(key, (scores.get(key) ?? 0) + 1 / (k + index + 1));
+      if (!nodes.has(key)) nodes.set(key, node);
+    });
+  };
+  add(a);
+  add(b);
+  return [...scores.entries()]
+    .sort((x, y) => y[1] - x[1])
+    .map(([key, score]) => ({ ...(nodes.get(key) as RagNodeHit), score }));
+}
+
+/** PostgreSQL SQLSTATE 2201B = invalid_regular_expression. */
+function isInvalidRegexError(err: unknown): boolean {
+  if (err === null || typeof err !== "object") return false;
+  const record = err as { code?: unknown; message?: unknown };
+  return record.code === "2201B" || /invalid regular expression/i.test(String(record.message ?? ""));
+}
+
 function normalizeIterativeScan(value: unknown): "off" | "relaxed_order" | "strict_order" {
   return value === "relaxed_order" || value === "strict_order" ? value : "off";
 }
@@ -88,6 +141,8 @@ function normalizeIterativeScan(value: unknown): "off" | "relaxed_order" | "stri
 export class PgVectorStore {
   private readonly pool: Pool | null;
   private readonly tableName: string;
+  private readonly nodeTableName: string;
+  private readonly documentTableName: string;
   private readonly dimension: number;
   private readonly indexMode: "none" | "hnsw";
   private readonly hnswM: number;
@@ -113,6 +168,16 @@ export class PgVectorStore {
   constructor(connection: PostgresConnection | null, overrides?: { tableName?: string; dimension?: number }) {
     this.pool = connection?.pool ?? null;
     this.tableName = overrides?.tableName ?? config.vector.table;
+    const baseNodeTable = (config.vector.nodes.table || "cloud_drive_nodes").trim();
+    this.nodeTableName =
+      this.tableName === config.vector.table
+        ? baseNodeTable
+        : withSuffix(baseNodeTable, `_${this.tableName.replace(/[^a-zA-Z0-9_]/g, "_")}`);
+    const baseDocumentTable = `${baseNodeTable.replace(/nodes$/u, "documents")}`;
+    this.documentTableName =
+      this.tableName === config.vector.table
+        ? baseDocumentTable
+        : withSuffix(baseDocumentTable, `_${this.tableName.replace(/[^a-zA-Z0-9_]/g, "_")}`);
     this.dimension = toPositiveInt(overrides?.dimension ?? config.embedding.dimension, config.embedding.dimension);
     this.indexMode = config.vector.indexMode === "hnsw" ? "hnsw" : "none";
     this.hnswM = toPositiveInt(config.vector.hnswM, 16);
@@ -176,9 +241,20 @@ export class PgVectorStore {
         } else {
           await client.query(`DROP TABLE IF EXISTS ${quoteIdent(this.tableName)}`);
         }
+        // Section-node embeddings share the same model dimension; rebuild them with
+        // the chunks instead of leaving vectors from the incompatible space behind.
+        await client.query(`DROP TABLE IF EXISTS ${quoteIdent(this.nodeTableName)}`);
         this._wasRecreated = true;
       }
       await client.query(this.createTableSql());
+      await client.query(
+        `ALTER TABLE ${quoteIdent(this.tableName)} ADD COLUMN IF NOT EXISTS body_text text NOT NULL DEFAULT ''`,
+      );
+      await client.query(
+        `ALTER TABLE ${quoteIdent(this.tableName)} ADD COLUMN IF NOT EXISTS section_path text NOT NULL DEFAULT ''`,
+      );
+      await client.query(this.createNodeTableSql());
+      await client.query(this.createDocumentTableSql());
       await client.query(
         `CREATE INDEX IF NOT EXISTS ${this.indexName("idx_cdc_tenant_doc")} ON ${quoteIdent(this.tableName)} (uid, upload_uuid)`,
       );
@@ -188,6 +264,12 @@ export class PgVectorStore {
       if (config.vector.lexical.enabled && config.vector.lexical.indexEnabled && this.lexicalExtensionReady) {
         await client.query(
           `CREATE INDEX IF NOT EXISTS ${this.indexName("idx_cdc_trgm")} ON ${quoteIdent(this.tableName)} USING gin (text gin_trgm_ops)`,
+        );
+        await client.query(
+          `CREATE INDEX IF NOT EXISTS ${this.indexName("idx_cdc_body_trgm")} ON ${quoteIdent(this.tableName)} USING gin (lower(COALESCE(NULLIF(body_text, ''), text)) gin_trgm_ops)`,
+        );
+        await client.query(
+          `CREATE INDEX IF NOT EXISTS ${this.indexName("idx_cdd_body_trgm")} ON ${quoteIdent(this.documentTableName)} USING gin (lower(body_text) gin_trgm_ops)`,
         );
       }
       if (this.indexMode === "hnsw") {
@@ -314,9 +396,45 @@ export class PgVectorStore {
   content_type varchar(32) NOT NULL DEFAULT 'content',
   source_type varchar(16) NOT NULL DEFAULT 'document',
   text text NOT NULL,
+  body_text text NOT NULL DEFAULT '',
+  section_path text NOT NULL DEFAULT '',
   embedding vector(${this.dimension}) NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 ) WITH (fillfactor = 90)`;
+  }
+
+  private createNodeTableSql(): string {
+    return `CREATE TABLE IF NOT EXISTS ${quoteIdent(this.nodeTableName)} (
+  uid bigint NOT NULL,
+  upload_uuid varchar(64) NOT NULL,
+  node_id varchar(128) NOT NULL,
+  title varchar(512) NOT NULL DEFAULT '',
+  section_path text NOT NULL DEFAULT '',
+  chunk_start integer NOT NULL DEFAULT 0,
+  chunk_end integer NOT NULL DEFAULT 0,
+  summary text NOT NULL DEFAULT '',
+  keywords text[] NOT NULL DEFAULT '{}',
+  entities text[] NOT NULL DEFAULT '{}',
+  questions text[] NOT NULL DEFAULT '{}',
+  summary_hash varchar(64) NOT NULL DEFAULT '',
+  summary_model varchar(64) NOT NULL DEFAULT '',
+  content_version varchar(128) NOT NULL DEFAULT '',
+  embedding vector,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (uid, upload_uuid, node_id)
+)`;
+  }
+
+  private createDocumentTableSql(): string {
+    return `CREATE TABLE IF NOT EXISTS ${quoteIdent(this.documentTableName)} (
+  uid bigint NOT NULL,
+  upload_uuid varchar(64) NOT NULL,
+  title varchar(512) NOT NULL DEFAULT '',
+  content_version varchar(128) NOT NULL DEFAULT '',
+  body_text text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (uid, upload_uuid)
+)`;
   }
 
   /**
@@ -338,14 +456,22 @@ export class PgVectorStore {
    * number of rows written; a failure rolls back and rethrows (never leaves a
    * half-written document, and never erases the previous version on failure).
    */
-  async replaceDocument(rows: InsertRow[]): Promise<number> {
+  async replaceDocument(
+    rows: InsertRow[],
+    nodes?: InsertNodeRow[],
+    document?: InsertDocumentRow,
+  ): Promise<number> {
     const pool = this.pool;
     if (!pool || !this._available || rows.length === 0) return 0;
     const table = quoteIdent(this.tableName);
+    const nodeTable = quoteIdent(this.nodeTableName);
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
       await client.query(`DELETE FROM ${table} WHERE upload_uuid = $1`, [rows[0].uploadUuid]);
+      if (nodes !== undefined) {
+        await client.query(`DELETE FROM ${nodeTable} WHERE upload_uuid = $1`, [rows[0].uploadUuid]);
+      }
       for (let offset = 0; offset < rows.length; offset += INSERT_BATCH_SIZE) {
         const batch = rows.slice(offset, offset + INSERT_BATCH_SIZE);
         const params: unknown[] = [];
@@ -363,16 +489,63 @@ export class PgVectorStore {
             row.contentType ?? "content",
             row.sourceType ?? "document",
             row.text,
+            row.bodyText ?? row.text,
+            row.sectionPath ?? row.sectionTitle ?? "",
             vectorLiteral(row.embedding),
           );
           tuples.push(
-            `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9},$${base + 10},$${base + 11}::vector)`,
+            `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9},$${base + 10},$${base + 11},$${base + 12},$${base + 13}::vector)`,
           );
         }
         await client.query(
-          `INSERT INTO ${table} (uid, upload_uuid, chunk_id, chunk_index, title, source, section_title, content_type, source_type, text, embedding) ` +
+          `INSERT INTO ${table} (uid, upload_uuid, chunk_id, chunk_index, title, source, section_title, content_type, source_type, text, body_text, section_path, embedding) ` +
             `VALUES ${tuples.join(", ")}`,
           params,
+        );
+      }
+      if (nodes !== undefined && nodes.length > 0) {
+        for (let offset = 0; offset < nodes.length; offset += 100) {
+          const batch = nodes.slice(offset, offset + 100);
+          const params: unknown[] = [];
+          const tuples: string[] = [];
+          for (const node of batch) {
+            const base = params.length;
+            params.push(
+              node.uid,
+              node.uploadUuid,
+              node.nodeId,
+              node.title,
+              node.sectionPath,
+              node.chunkStart,
+              node.chunkEnd,
+              node.summary,
+              node.keywords,
+              node.entities,
+              node.questions,
+              node.summaryHash,
+              node.summaryModel,
+              node.contentVersion,
+              node.embedding ? vectorLiteral(node.embedding) : null,
+            );
+            tuples.push(
+              `($${base + 1},$${base + 2},$${base + 3},$${base + 4},$${base + 5},$${base + 6},$${base + 7},$${base + 8},` +
+                `$${base + 9}::text[],$${base + 10}::text[],$${base + 11}::text[],$${base + 12},$${base + 13},$${base + 14},$${base + 15}::vector)`,
+            );
+          }
+          await client.query(
+            `INSERT INTO ${nodeTable} (uid, upload_uuid, node_id, title, section_path, chunk_start, chunk_end, summary, keywords, entities, questions, summary_hash, summary_model, content_version, embedding) ` +
+              `VALUES ${tuples.join(", ")}`,
+            params,
+          );
+        }
+      }
+      if (document !== undefined) {
+        await client.query(
+          `INSERT INTO ${quoteIdent(this.documentTableName)} (uid, upload_uuid, title, content_version, body_text) ` +
+            "VALUES ($1, $2, $3, $4, $5) " +
+            "ON CONFLICT (uid, upload_uuid) DO UPDATE SET " +
+            "title = EXCLUDED.title, content_version = EXCLUDED.content_version, body_text = EXCLUDED.body_text, updated_at = now()",
+          [document.uid, document.uploadUuid, document.title, document.contentVersion, document.bodyText],
         );
       }
       await client.query("COMMIT");
@@ -396,6 +569,8 @@ export class PgVectorStore {
     if (!pool || !this._available) return;
     try {
       await pool.query(`DELETE FROM ${quoteIdent(this.tableName)} WHERE upload_uuid = $1`, [uploadUuid]);
+      await pool.query(`DELETE FROM ${quoteIdent(this.nodeTableName)} WHERE upload_uuid = $1`, [uploadUuid]);
+      await pool.query(`DELETE FROM ${quoteIdent(this.documentTableName)} WHERE upload_uuid = $1`, [uploadUuid]);
       this.invalidateStats();
     } catch (err) {
       log.error(`[PGVECTOR] delete failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -407,6 +582,8 @@ export class PgVectorStore {
     const pool = this.pool;
     if (!pool || !this._available) return;
     await pool.query(`TRUNCATE TABLE ${quoteIdent(this.tableName)} RESTART IDENTITY`);
+    await pool.query(`TRUNCATE TABLE ${quoteIdent(this.nodeTableName)} RESTART IDENTITY`);
+    await pool.query(`TRUNCATE TABLE ${quoteIdent(this.documentTableName)} RESTART IDENTITY`);
     this.invalidateStats();
   }
 
@@ -471,7 +648,7 @@ export class PgVectorStore {
     params.push(Math.max(1, Math.trunc(opts.k)));
     const limitParam = `$${params.length}`;
     const sql =
-      "SELECT chunk_id, chunk_index, title, section_title, content_type, text, upload_uuid, uid, source_type, " +
+      "SELECT chunk_id, chunk_index, title, section_title, content_type, text, body_text, section_path, upload_uuid, uid, source_type, " +
       `1 - (embedding <=> $1::vector) AS score ` +
       `FROM ${quoteIdent(this.tableName)} WHERE uid = $2::bigint${scope} ` +
       `ORDER BY embedding <=> $1::vector LIMIT ${limitParam}`;
@@ -494,7 +671,7 @@ export class PgVectorStore {
     params.push(Math.max(1, toPositiveInt(config.vector.lexical.candidateLimit, 30)));
     const limitParam = `$${params.length}`;
     const sql =
-      "SELECT chunk_id, chunk_index, title, section_title, content_type, text, upload_uuid, uid, source_type, " +
+      "SELECT chunk_id, chunk_index, title, section_title, content_type, text, body_text, section_path, upload_uuid, uid, source_type, " +
       `similarity(text, $1::text) AS lex_score ` +
       `FROM ${quoteIdent(this.tableName)} WHERE uid = $2::bigint${scope} ` +
       `AND (position(lower($1::text) in lower(text)) > 0 OR similarity(text, $1::text) >= ${minParam}::float8) ` +
@@ -502,8 +679,11 @@ export class PgVectorStore {
     return { sql, params };
   }
 
-  /** Shared tenant/file filters (uploadUuids ANY + excludeUploadUuid <>) appended to params. */
-  private buildScope(opts: VectorSearchOptions, params: unknown[]): string {
+  /** Shared tenant/file filters (uploadUuids ANY + excludeUploadUuid <> + node ranges) appended to params. */
+  private buildScope(
+    opts: { uploadUuids?: string[]; excludeUploadUuid?: string; nodeRanges?: NodeRange[] },
+    params: unknown[],
+  ): string {
     let scope = "";
     if (opts.uploadUuids && opts.uploadUuids.length > 0) {
       params.push(opts.uploadUuids);
@@ -513,6 +693,26 @@ export class PgVectorStore {
     if (exclude.length > 0) {
       params.push(exclude);
       scope += ` AND upload_uuid <> $${params.length}::text`;
+    }
+    if (opts.nodeRanges && opts.nodeRanges.length > 0) {
+      const ranges = opts.nodeRanges.filter(
+        (range) =>
+          typeof range.uploadUuid === "string" &&
+          range.uploadUuid.trim().length > 0 &&
+          Number.isFinite(range.chunkStart) &&
+          Number.isFinite(range.chunkEnd),
+      );
+      if (ranges.length > 0) {
+        params.push(ranges.map((range) => range.uploadUuid.trim()));
+        const uploadsParam = params.length;
+        params.push(ranges.map((range) => Math.trunc(range.chunkStart)));
+        const startsParam = params.length;
+        params.push(ranges.map((range) => Math.trunc(range.chunkEnd)));
+        const endsParam = params.length;
+        scope +=
+          ` AND EXISTS (SELECT 1 FROM unnest($${uploadsParam}::text[], $${startsParam}::int[], $${endsParam}::int[]) AS nr(u, s, e) ` +
+          "WHERE nr.u = upload_uuid AND chunk_index BETWEEN nr.s AND nr.e)";
+      }
     }
     return scope;
   }
@@ -607,7 +807,7 @@ export class PgVectorStore {
         uidScope = ` AND uid = $${params.length}::bigint`;
       }
       const result = await pool.query(
-        "SELECT chunk_id, chunk_index, title, section_title, content_type, text, upload_uuid, uid, source_type " +
+        "SELECT chunk_id, chunk_index, title, section_title, content_type, text, body_text, section_path, upload_uuid, uid, source_type " +
           `FROM ${quoteIdent(this.tableName)} ` +
           "WHERE (upload_uuid, chunk_index) IN " +
           "(SELECT u, i FROM unnest($1::text[], $2::int[]) AS req(u, i))" +
@@ -669,6 +869,8 @@ export class PgVectorStore {
         uid: r.uid !== undefined && r.uid !== null ? String(r.uid) : undefined,
         sourceType: (r.source_type as string) || undefined,
       };
+      if (typeof r.body_text === "string" && r.body_text.length > 0) metadata.bodyText = r.body_text;
+      if (typeof r.section_path === "string" && r.section_path.length > 0) metadata.sectionPath = r.section_path;
       const score = r.score ?? r.lex_score;
       return {
         text: String(r.text ?? ""),
@@ -676,6 +878,248 @@ export class PgVectorStore {
         metadata,
       };
     });
+  }
+
+  // ---------- Section nodes ----------
+
+  /** Existing cached section summaries for one upload (used to reuse unchanged sections on re-ingest). */
+  async loadNodeSummaries(uploadUuid: string, uid?: string): Promise<NodeSummaryRow[]> {
+    const pool = this.pool;
+    if (!pool || !this._available) return [];
+    try {
+      const params: unknown[] = [uploadUuid];
+      let uidScope = "";
+      if (typeof uid === "string" && uid.trim().length > 0) {
+        params.push(uid.trim());
+        uidScope = ` AND uid = $${params.length}::bigint`;
+      }
+      const result = await pool.query(
+        "SELECT summary_hash, summary, keywords, entities, questions, summary_model " +
+          `FROM ${quoteIdent(this.nodeTableName)} WHERE upload_uuid = $1::text${uidScope}`,
+        params,
+      );
+      return result.rows.map((row) => {
+        const r = row as Record<string, unknown>;
+        return {
+          summaryHash: String(r.summary_hash ?? ""),
+          summary: String(r.summary ?? ""),
+          keywords: toStringArray(r.keywords),
+          entities: toStringArray(r.entities),
+          questions: toStringArray(r.questions),
+          summaryModel: String(r.summary_model ?? ""),
+        };
+      });
+    } catch (err) {
+      log.warn(
+        `[PGVECTOR] load node summaries failed upload=${uploadUuid}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return [];
+    }
+  }
+
+  /**
+   * Coarse section routing: dense (summary embedding) + lexical (title/summary/keywords)
+   * fused with RRF. Failures are non-fatal and return no nodes so chunk retrieval falls
+   * back to the global search path.
+   */
+  async searchNodes(queryVector: number[], opts: NodeSearchOptions): Promise<{ nodes: RagNodeHit[] }> {
+    const pool = this.pool;
+    if (!pool || !this._available) return { nodes: [] };
+    const candidateLimit = Math.max(
+      1,
+      toPositiveInt(config.vector.nodes.routeCandidateLimit, 16),
+      toPositiveInt(opts.k, 8),
+    );
+    try {
+      const denseParams: unknown[] = [vectorLiteral(queryVector), opts.uid];
+      const denseScope = this.buildScope(opts, denseParams);
+      denseParams.push(candidateLimit);
+      const dense = await pool.query(
+        "SELECT node_id, upload_uuid, title, section_path, summary, keywords, chunk_start, chunk_end, " +
+          "1 - (embedding <=> $1::vector) AS score " +
+          `FROM ${quoteIdent(this.nodeTableName)} WHERE uid = $2::bigint${denseScope} AND embedding IS NOT NULL ` +
+          `ORDER BY embedding <=> $1::vector LIMIT $${denseParams.length}`,
+        denseParams,
+      );
+      let lexicalRows: QueryResultRow[] = [];
+      const queryText = (opts.queryText ?? "").trim();
+      if (queryText.length > 0 && config.vector.lexical.enabled && this.lexicalExtensionReady) {
+        try {
+          const lexicalParams: unknown[] = [queryText, opts.uid];
+          const lexicalScope = this.buildScope(opts, lexicalParams);
+          lexicalParams.push(Math.max(0, Number(config.vector.lexical.minSimilarity) || 0));
+          const minParam = `$${lexicalParams.length}`;
+          lexicalParams.push(candidateLimit);
+          const lexicalResult = await pool.query(
+            "SELECT node_id, upload_uuid, title, section_path, summary, keywords, chunk_start, chunk_end, " +
+              "greatest(similarity(title, $1::text), similarity(summary, $1::text)) AS lex_score " +
+              `FROM ${quoteIdent(this.nodeTableName)} WHERE uid = $2::bigint${lexicalScope} ` +
+              "AND (position(lower($1::text) in lower(title || ' ' || section_path || ' ' || summary || ' ' || array_to_string(keywords, ' '))) > 0 " +
+              `OR greatest(similarity(title, $1::text), similarity(summary, $1::text)) >= ${minParam}::float8) ` +
+              `ORDER BY lex_score DESC LIMIT $${lexicalParams.length}`,
+            lexicalParams,
+          );
+          lexicalRows = lexicalResult.rows;
+        } catch (err) {
+          log.warn(
+            `[PGVECTOR] node lexical search failed, using dense only: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      const denseHits = dense.rows.map((row) => this.mapNodeRow(row));
+      const lexicalHits = lexicalRows.map((row) => this.mapNodeRow(row));
+      const fused = lexicalHits.length > 0 ? fuseNodeHits(denseHits, lexicalHits) : denseHits;
+      return { nodes: fused.slice(0, Math.max(1, toPositiveInt(opts.k, 8))) };
+    } catch (err) {
+      log.warn(
+        `[PGVECTOR] node search failed, chunk routing skipped: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return { nodes: [] };
+    }
+  }
+
+  private mapNodeRow(row: QueryResultRow): RagNodeHit {
+    const r = row as Record<string, unknown>;
+    const score = r.score ?? r.lex_score;
+    return {
+      uploadUuid: String(r.upload_uuid ?? ""),
+      nodeId: String(r.node_id ?? ""),
+      title: String(r.title ?? ""),
+      sectionPath: String(r.section_path ?? ""),
+      summary: String(r.summary ?? ""),
+      keywords: toStringArray(r.keywords),
+      chunkStart: Number(r.chunk_start ?? 0),
+      chunkEnd: Number(r.chunk_end ?? 0),
+      ...(score !== undefined && score !== null ? { score: Number(score) } : {}),
+    };
+  }
+
+  // ---------- Exact grep ----------
+
+  /**
+   * Exact literal/regex search: full parsed document text first (document-level
+   * matches with original line numbers), then chunk bodies of legacy documents
+   * that have no full-text row yet. Always scope-filtered by uid; returns
+   * degraded=true when the store/query failed and invalidPattern=true when
+   * PostgreSQL rejects the regex syntax.
+   */
+  async grep(opts: GrepOptions): Promise<GrepStoreResult> {
+    const pool = this.pool;
+    const empty = { documents: [], rows: [], totalDocumentMatches: 0, totalChunkMatches: 0 };
+    if (!pool || !this._available) return { ...empty, degraded: true };
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const timeoutMs = Math.max(
+        100,
+        Math.min(30000, Math.trunc(Number(config.search.grep.timeoutMs) || 5000)),
+      );
+      await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
+      const limit = Math.max(1, Math.min(100, toPositiveInt(opts.maxResults, 20)));
+      const offset = Math.max(0, Math.min(10000, Math.trunc(Number(opts.offset) || 0)));
+      const parameter = opts.regex
+        ? opts.pattern
+        : `%${escapeLikePattern(opts.pattern.toLowerCase())}%`;
+
+      // Document-level search: line-oriented over the full parsed text (no chunk-boundary
+      // misses, document line numbers, and matching stays entirely inside PostgreSQL so
+      // POSIX-only regex syntax is evaluated by the same engine as the filter).
+      const docParams: unknown[] = [parameter, opts.uid];
+      const docScope = this.buildScope(opts, docParams);
+      docParams.push(limit);
+      const docLimitParam = docParams.length;
+      docParams.push(offset);
+      const docOffsetParam = docParams.length;
+      const lineMatch = opts.regex
+        ? "t.line_text ~* $1::text"
+        : "lower(t.line_text) LIKE $1::text ESCAPE '\\'";
+      const bodyPrefilter = opts.regex
+        ? ""
+        : " AND lower(d.body_text) LIKE $1::text ESCAPE '\\'";
+      const docSql =
+        "SELECT d.upload_uuid, d.title, l.line_no, l.line_text, count(*) OVER() AS total_matches " +
+        `FROM ${quoteIdent(this.documentTableName)} d ` +
+        "CROSS JOIN LATERAL (" +
+        "SELECT ordinality AS line_no, t.line_text " +
+        "FROM unnest(string_to_array(d.body_text, E'\\n')) WITH ORDINALITY AS t(line_text, ordinality) " +
+        `WHERE ${lineMatch}` +
+        ") l " +
+        `WHERE d.uid = $2::bigint${docScope}${bodyPrefilter} ` +
+        `ORDER BY d.upload_uuid, l.line_no LIMIT $${docLimitParam} OFFSET $${docOffsetParam}`;
+      const docResult = await client.query(docSql, docParams);
+      const documents: GrepDocumentRow[] = docResult.rows.map((row) => {
+        const r = row as Record<string, unknown>;
+        return {
+          uploadUuid: String(r.upload_uuid ?? ""),
+          ...(typeof r.title === "string" && r.title.length > 0 ? { title: r.title } : {}),
+          line: Number(r.line_no ?? 1),
+          bodyText: String(r.line_text ?? ""),
+        };
+      });
+      const totalDocumentMatches =
+        docResult.rows.length > 0
+          ? toNumber((docResult.rows[0] as Record<string, unknown>).total_matches)
+          : 0;
+
+      // Legacy chunk fallback: documents ingested before full-text rows existed.
+      const chunkParams: unknown[] = [parameter, opts.uid];
+      const chunkScope = this.buildScope(opts, chunkParams);
+      chunkParams.push(limit);
+      const chunkLimitParam = chunkParams.length;
+      chunkParams.push(offset);
+      const chunkOffsetParam = chunkParams.length;
+      const bodyExpr = "COALESCE(NULLIF(body_text, ''), text)";
+      const chunkMatch = opts.regex
+        ? `${bodyExpr} ~* $1::text`
+        : `lower(${bodyExpr}) LIKE $1::text ESCAPE '\\'`;
+      const chunkSql =
+        "SELECT c.chunk_id, c.chunk_index, c.title, c.section_title, c.section_path, c.body_text, c.text, c.upload_uuid, c.uid, " +
+        "count(*) OVER() AS total_matches " +
+        `FROM ${quoteIdent(this.tableName)} c WHERE c.uid = $2::bigint${chunkScope} AND ${chunkMatch} ` +
+        `AND NOT EXISTS (SELECT 1 FROM ${quoteIdent(this.documentTableName)} d ` +
+        "WHERE d.uid = c.uid AND d.upload_uuid = c.upload_uuid) " +
+        `ORDER BY c.upload_uuid, c.chunk_index LIMIT $${chunkLimitParam} OFFSET $${chunkOffsetParam}`;
+      const chunkResult = await client.query(chunkSql, chunkParams);
+      const rows: GrepRow[] = chunkResult.rows.map((row) => {
+        const r = row as Record<string, unknown>;
+        const bodyText =
+          typeof r.body_text === "string" && r.body_text.length > 0 ? r.body_text : String(r.text ?? "");
+        return {
+          uploadUuid: String(r.upload_uuid ?? ""),
+          chunkId: String(r.chunk_id ?? ""),
+          ...(r.chunk_index !== undefined && r.chunk_index !== null
+            ? { chunkIndex: Number(r.chunk_index) }
+            : {}),
+          ...(typeof r.title === "string" && r.title.length > 0 ? { title: r.title } : {}),
+          ...(typeof r.section_title === "string" && r.section_title.length > 0
+            ? { sectionTitle: r.section_title }
+            : {}),
+          ...(typeof r.section_path === "string" && r.section_path.length > 0
+            ? { sectionPath: r.section_path }
+            : {}),
+          bodyText,
+        };
+      });
+      const totalChunkMatches =
+        chunkResult.rows.length > 0
+          ? toNumber((chunkResult.rows[0] as Record<string, unknown>).total_matches)
+          : 0;
+      await client.query("COMMIT");
+      return { documents, rows, totalDocumentMatches, totalChunkMatches, degraded: false };
+    } catch (err) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // connection already broken
+      }
+      if (opts.regex && isInvalidRegexError(err)) {
+        return { ...empty, degraded: false, invalidPattern: true };
+      }
+      log.error(`[PGVECTOR] grep failed: ${err instanceof Error ? err.message : String(err)}`);
+      return { ...empty, degraded: true };
+    } finally {
+      client.release();
+    }
   }
 
   // ---------- Stats ----------

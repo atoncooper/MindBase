@@ -103,6 +103,22 @@ func TestShareAlterWhitelistShape(t *testing.T) {
 	}
 }
 
+// Guard: the extra performance indexes only ever ADD INDEX on tables app-cloud
+// owns (cloud_files is in ownedTables); no other DDL shape is allowed.
+func TestExtraIndexAltersShape(t *testing.T) {
+	allowed := allowMap()
+	for _, idx := range extraIndexAlters() {
+		if !allowed[idx.table] {
+			t.Fatalf("extra index table %q is not owned by app-cloud", idx.table)
+		}
+		prefix := "alter table " + idx.table + " add index " + idx.name + " "
+		fulltextPrefix := "alter table " + idx.table + " add fulltext index " + idx.name + " "
+		if !strings.HasPrefix(idx.stmt, prefix) && !strings.HasPrefix(idx.stmt, fulltextPrefix) {
+			t.Fatalf("extra index statement has unexpected shape: %s", idx.stmt)
+		}
+	}
+}
+
 // Runtime guard (graceful skip): against a REAL MySQL (set
 // APPCLOUD_TEST_MYSQL_DSN, e.g.
 // root:pass@tcp(127.0.0.1:3306)/mind_base_test) Migrate must be re-runnable:

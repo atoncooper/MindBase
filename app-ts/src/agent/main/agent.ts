@@ -59,6 +59,7 @@ export function createMainAgent(
     runtime,
     toolNames: [
       "vector_search",
+      "cloud_grep",
       "save_memory",
       "list_memories",
       "update_memory",

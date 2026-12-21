@@ -35,10 +35,19 @@ func (s *AdminService) StorageOverview(ctx context.Context) (StorageOverview, er
 	overview.WorkspaceQuotaByTier = make(map[string]int64, len(storageTiers))
 	overview.ArtifactQuotaByTier = make(map[string]int64, len(storageTiers))
 	overview.ArtifactTTLByTier = make(map[string]int64, len(storageTiers))
+	if s.quota != nil {
+		s.quota.RefreshQuotaCatalog(ctx)
+	}
 	for _, tier := range storageTiers {
-		overview.WorkspaceQuotaByTier[tier] = s.cfg.WorkspaceQuotaBytes(tier)
-		overview.ArtifactQuotaByTier[tier] = s.cfg.ArtifactQuotaBytes(tier)
-		overview.ArtifactTTLByTier[tier] = int64(s.cfg.ArtifactTTL(tier) / time.Second)
+		if s.quota != nil {
+			overview.WorkspaceQuotaByTier[tier] = s.quota.WorkspaceQuotaBytes(tier)
+			overview.ArtifactQuotaByTier[tier] = s.quota.ArtifactQuotaBytes(tier)
+			overview.ArtifactTTLByTier[tier] = int64(s.quota.ArtifactTTL(tier) / time.Second)
+		} else {
+			overview.WorkspaceQuotaByTier[tier] = s.cfg.WorkspaceQuotaBytes(tier)
+			overview.ArtifactQuotaByTier[tier] = s.cfg.ArtifactQuotaBytes(tier)
+			overview.ArtifactTTLByTier[tier] = int64(s.cfg.ArtifactTTL(tier) / time.Second)
+		}
 	}
 	overview.WorkspaceTTLSeconds = int(s.cfg.WorkspaceTTL() / time.Second)
 	overview.WorkspaceSweepSeconds = int(s.cfg.WorkspaceSweepInterval() / time.Second)

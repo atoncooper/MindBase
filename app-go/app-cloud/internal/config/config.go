@@ -225,6 +225,10 @@ type HLSConfig struct {
 	// status lost to TTL). Before this, such videos reported a fake "processing"
 	// state forever. A nil pointer keeps the recommended default (on).
 	LazyEnqueue *bool `yaml:"lazy_enqueue"`
+	// EagerEnqueue packages every uploaded video immediately (default OFF):
+	// transcoding on upload burns CPU/storage for videos that are never played.
+	// The lazy path starts packaging on the first viewer request instead.
+	EagerEnqueue *bool `yaml:"eager"`
 }
 
 // ABREnabled defaults to on unless explicitly disabled.
@@ -232,6 +236,9 @@ func (h HLSConfig) ABREnabled() bool { return h.ABR == nil || *h.ABR }
 
 // LazyEnqueueOnView defaults to on unless explicitly disabled.
 func (h HLSConfig) LazyEnqueueOnView() bool { return h.LazyEnqueue == nil || *h.LazyEnqueue }
+
+// EagerEnqueueOnUpload defaults to off unless explicitly enabled.
+func (h HLSConfig) EagerEnqueueOnUpload() bool { return h.EagerEnqueue != nil && *h.EagerEnqueue }
 
 // ThumbnailsEnabled defaults to on unless explicitly disabled.
 func (h HLSConfig) ThumbnailsEnabled() bool { return h.Thumbnails == nil || *h.Thumbnails }

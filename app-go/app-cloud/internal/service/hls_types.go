@@ -22,12 +22,11 @@ const (
 	hlsPlaylistKey   = "index.m3u8"
 	hlsMasterKey     = "master.m3u8"
 
-	// Status TTL is both the cache lifetime and the "already packaged" memory.
-	// 30 days (refreshed on every successful playback descriptor mint) keeps a
-	// watched file from being re-packaged just because it sat idle for a week;
-	// once it does expire, GET /hls lazily re-enqueues instead of faking a
-	// perpetual "processing" state. Output objects live in MinIO regardless.
-	hlsStatusTTL   = 30 * 24 * time.Hour
+	// Status is persistent (0 = no expiry): a ready descriptor is the only
+	// record that the MinIO versioned output already exists. Expiring it forced
+	// an idle file to be re-transcoded on its next view. Purge/replace removes
+	// the key explicitly; Redis eviction/loss still degrades to lazy enqueue.
+	hlsStatusTTL   = 0
 	hlsJobKeyTTL   = 24 * time.Hour
 	hlsGoneTTL     = 24 * time.Hour
 	hlsAttemptsTTL = 24 * time.Hour

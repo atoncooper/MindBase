@@ -63,6 +63,9 @@ SERVICE_OWNED_TABLES = {
     "cloud_refs",
     "cloud_shares",
     "cloud_vector_tasks",
+    "cloud_ai_cleanup",
+    "cloud_derived_usage",
+    "cloud_meta",
     # app-user settings domain
     "coding_plan_defaults",
     "coding_plans",

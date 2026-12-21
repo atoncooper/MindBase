@@ -112,6 +112,38 @@ jobs:
           print(f"rendered routes={len(routes)} upstreams={len(doc['upstreams'])} consumers={len(doc['consumers'])}")
           PY
 
+      - name: Render template for K8s topology and assert HTTP upstreams
+        env:
+          APISIX_CONSUMER_KEY: ci-dummy-consumer-key
+          PAY_READONLY_KEY: ci-dummy-pay-readonly
+          PAY_OPS_KEY: ci-dummy-pay-ops
+          PAY_INTERNAL_KEY: ci-dummy-pay-internal
+          APISIX_TLS_CERT_FILE: /tmp/ci-tls.crt
+          APISIX_TLS_KEY_FILE: /tmp/ci-tls.key
+          APISIX_TOPOLOGY: k8s
+        run: |
+          sh apisix/render-config.sh apisix/apisix.yaml.template /tmp/apisix-k8s.yaml
+          python - <<'PY'
+          import yaml
+
+          with open("/tmp/apisix-k8s.yaml", encoding="utf-8") as f:
+              doc = yaml.safe_load(f)
+          upstreams = {u["id"]: u for u in doc["upstreams"]}
+          # K8s 中这些服务监听明文 HTTP（见 deploy/k8s/30-apps/*.yaml 与文档协议矩阵）
+          for uid in ("upstream-app-ts", "upstream-app-cloud", "upstream-app-user-auth", "upstream-app-user-settings"):
+              assert upstreams[uid]["scheme"] == "http", (uid, upstreams[uid]["scheme"])
+              active = upstreams[uid].get("checks", {}).get("active", {})
+              if active:
+                  assert active.get("type") == "http", (uid, active.get("type"))
+          for uid, expected in (("upstream-app-content-note", "https"), ("upstream-app-pay", "https"), ("upstream-app-sandbox", "http")):
+              assert upstreams[uid]["scheme"] == expected, (uid, upstreams[uid]["scheme"])
+          for route in doc["routes"]:
+              fa = route.get("plugins", {}).get("forward-auth")
+              if fa:
+                  assert fa["uri"] == "http://app-user:8006/internal/auth/verify", (route.get("id"), fa["uri"])
+          print("k8s topology render OK")
+          PY
+
   k8s-manifests:
     name: deploy/k8s YAML parse
     runs-on: ubuntu-latest
@@ -123,6 +155,11 @@ jobs:
       - name: Install PyYAML
         run: python -m pip install --quiet pyyaml
 
+      - name: Shell syntax checks
+        run: |
+          bash -n deploy/k8s/bootstrap.sh
+          sh -n apisix/render-config.sh
+
       - name: Parse every YAML document under deploy/k8s
         run: |
           python - <<'PY'
@@ -130,9 +167,10 @@ jobs:
           import sys
           import yaml
 
-          files = [p for p in sorted(pathlib.Path("deploy/k8s").rglob("*")) if p.suffix in (".yaml", ".yml")]
+          roots = [pathlib.Path("deploy/k8s"), pathlib.Path("deploy/k8s-overlays")]
+          files = [p for root in roots if root.exists() for p in sorted(root.rglob("*")) if p.suffix in (".yaml", ".yml")]
           if not files:
-              sys.exit("no YAML files under deploy/k8s")
+              sys.exit("no YAML files under deploy/k8s or deploy/k8s-overlays")
           docs, errors = 0, []
           for p in files:
               try:

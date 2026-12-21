@@ -5,10 +5,19 @@ import { resolveTier, resolveTierDetailed, type ResolvedTier } from "../utils/me
 import { costMicroYuan, type UsagePrices } from "../repository/usage-ledger.js";
 import type { QuotaCounterStore } from "../repository/quota.js";
 import type { DegradeLevel } from "../utils/degrade.js";
+import {
+  QUOTA_TIERS,
+  getActiveQuotaCatalog,
+  getActiveQuotaPolicy,
+  setActiveQuotaCatalog,
+  type AiQuotaPlanCatalog,
+  type AiQuotaPlanProvider,
+  type QuotaTier,
+} from "./ai-quota-plans.js";
 
 const log = createLogger("QUOTA");
 
-export type QuotaTier = "free" | "vip" | "svip" | "promax";
+export type { QuotaTier } from "./ai-quota-plans.js";
 export type { DegradeLevel };
 
 /** 三层窗口：滚动 5 小时 / 自然日 / 自然月（上海时区）。 */
@@ -294,13 +303,21 @@ function clampWeight(weight: number): number {
 /**
  * A model's quota weight: list price / reference price. Expensive models burn
  * the shared token budget faster; cheap models stretch it. Explicit
- * quota.modelWeights overrides the derivation (promo / negotiated rates).
+ * policy.modelWeights overrides the derivation (promo / negotiated rates).
  */
-export function modelQuotaRate(model: string): { inputWeight: number; outputWeight: number } {
+export function modelQuotaRate(
+  model: string,
+  referencePricePerMTok?: number,
+): { inputWeight: number; outputWeight: number } {
+  const policy = getActiveQuotaPolicy();
+  if (!policy) return { inputWeight: 1, outputWeight: 1 };
   if (isExternalModel(model)) return { inputWeight: 0, outputWeight: 0 };
-  const explicit = config.quota.modelWeights?.[model];
-  const reference = config.quota.referencePricePerMTok > 0 ? config.quota.referencePricePerMTok : 10;
-  const price = config.quota.prices?.[model] ?? config.quota.prices?.[config.llm.model];
+  const explicit = policy.modelWeights?.[model];
+  const reference =
+    referencePricePerMTok && referencePricePerMTok > 0
+      ? referencePricePerMTok
+      : (getActiveQuotaCatalog()?.referencePricePerMTok ?? 1);
+  const price = policy.prices?.[model] ?? policy.prices?.[config.llm.model];
   const derivedInput = price && price.input > 0 ? price.input / reference : 1;
   const derivedOutput = price && price.output > 0 ? price.output / reference : 1;
   // Explicit 0 is meaningful (a free/promo model); derived values fall back to 1.
@@ -314,12 +331,13 @@ export function modelQuotaRate(model: string): { inputWeight: number; outputWeig
 
 /** Models paid outside the platform (Coding Plan) never consume platform quota. */
 export function isExternalModel(model: string): boolean {
-  return (config.quota.externalModels ?? []).includes(model);
+  return (getActiveQuotaPolicy()?.externalModels ?? []).includes(model);
 }
 
 /** The model list price used for cost accounting (falls back to the service default). */
 export function priceFor(model: string): UsagePrices | undefined {
-  return config.quota.prices?.[model] ?? config.quota.prices?.[config.llm.model];
+  const prices = getActiveQuotaPolicy()?.prices;
+  return prices?.[model] ?? prices?.[config.llm.model];
 }
 
 /**
@@ -327,14 +345,18 @@ export function priceFor(model: string): UsagePrices | undefined {
  * turn (ceil): partial tokens are never free, and a failed turn never reaches
  * this function (consume-on-success).
  */
-export function quotaTokensFor(model: string, usage: TurnUsage | undefined): number {
-  if (!usage || isExternalModel(model)) return 0;
+export function quotaTokensFor(
+  model: string,
+  usage: TurnUsage | undefined,
+  referencePricePerMTok?: number,
+): number {
+  if (!usage || !getActiveQuotaPolicy() || isExternalModel(model)) return 0;
   const input = Math.max(0, usage.inputTokens ?? 0);
   let output = Math.max(0, usage.outputTokens ?? 0);
   const total = Math.max(0, usage.totalTokens ?? 0);
   if (output === 0 && total > input) output = total - input;
   if (input === 0 && output === 0 && total > 0) output = total;
-  const rate = modelQuotaRate(model);
+  const rate = modelQuotaRate(model, referencePricePerMTok);
   const raw = input * rate.inputWeight + output * rate.outputWeight;
   if (!Number.isFinite(raw) || raw <= 0) return 0;
   return Math.ceil(raw - 1e-9);
@@ -378,6 +400,7 @@ interface TierPlan {
   dailyTokens: number;
   monthlyTokens: number;
   valueYuan: number;
+  codingPlanDailyTurns: number;
 }
 
 /**
@@ -395,6 +418,7 @@ export class QuotaService {
   private readonly tierOf: (uid: string | undefined) => Promise<string>;
   private readonly nowFn: () => Date;
   private readonly tierDetailOf: (uid: string | undefined) => Promise<ResolvedTier>;
+  private readonly planCatalog?: AiQuotaPlanProvider;
   /** 进程内见过的 Coding Plan 模型 id（Redis 计数键无法枚举，仅作 byModel 的键名候选）。 */
   private readonly externalModelsSeen = new Set<string>();
 
@@ -402,6 +426,8 @@ export class QuotaService {
     counter: QuotaCounterStore;
     resolveTier?: (uid: string | undefined) => Promise<string>;
     now?: () => Date;
+    /** Backend-loaded membership quota catalog (app-pay); absent → fail open. */
+    planCatalog?: AiQuotaPlanProvider;
   }) {
     this.counter = opts.counter;
     this.tierOf = opts.resolveTier ?? resolveTier;
@@ -409,40 +435,57 @@ export class QuotaService {
       ? async (uid) => ({ tier: await opts.resolveTier!(uid), source: "app-pay" })
       : resolveTierDetailed;
     this.nowFn = opts.now ?? (() => new Date());
+    this.planCatalog = opts.planCatalog;
   }
 
   private tierNormalize(raw: string): QuotaTier {
     return raw === "vip" || raw === "svip" || raw === "promax" ? raw : "free";
   }
 
-  private planFor(tier: QuotaTier): TierPlan {
-    const raw = config.quota.plans?.[tier] ?? config.quota.plans?.free;
-    if (!raw) {
-      return { priceYuan: 0, fiveHourTokens: -1, dailyTokens: -1, monthlyTokens: -1, valueYuan: 0 };
+  private async loadPlanCatalog(): Promise<AiQuotaPlanCatalog | null> {
+    if (!this.planCatalog) return null;
+    try {
+      const catalog = await this.planCatalog.get();
+      if (catalog) setActiveQuotaCatalog(catalog);
+      return catalog;
+    } catch (err) {
+      log.warn(
+        "[QUOTA] plan catalog provider failed (quota fails open): " +
+          (err instanceof Error ? err.message : String(err)),
+      );
+      return null;
     }
-    const priceYuan = raw.priceYuan ?? 0;
-    const reference = config.quota.referencePricePerMTok > 0 ? config.quota.referencePricePerMTok : 10;
-    const derivedMonthly = Math.max(
-      0,
-      Math.round(((priceYuan * Math.max(0, config.quota.planBonus ?? 0)) / reference) * 1_000_000),
-    );
-    // Partial local.yaml overrides must not silently block traffic: missing
-    // windows are unlimited (-1), not zero.
-    const dailyTokens = raw.dailyTokens ?? -1;
-    const fiveHourTokens = raw.fiveHourTokens ?? (dailyTokens > 0 ? Math.ceil(dailyTokens / 5) : -1);
-    const monthlyTokens = raw.monthlyTokens ?? (priceYuan > 0 ? derivedMonthly : -1);
+  }
+
+  /** Backend-loaded membership quota catalog (ops diagnostics only). */
+  async getPlanCatalog(): Promise<AiQuotaPlanCatalog | null> {
+    return this.loadPlanCatalog();
+  }
+
+  /** Credits allowance of one tier; the catalog is validated to contain every tier. */
+  private planFor(catalog: AiQuotaPlanCatalog, tier: QuotaTier): TierPlan {
+    const row = catalog.plans[tier];
+    const reference = catalog.referencePricePerMTok;
     return {
-      priceYuan,
-      fiveHourTokens,
-      dailyTokens,
-      monthlyTokens,
-      valueYuan: monthlyTokens > 0 ? (monthlyTokens * reference) / 1_000_000 : 0,
+      priceYuan: row.priceYuan,
+      fiveHourTokens: row.fiveHourTokens,
+      dailyTokens: row.dailyTokens,
+      monthlyTokens: row.monthlyTokens,
+      valueYuan: row.monthlyTokens > 0 ? (row.monthlyTokens * reference) / 1_000_000 : 0,
+      codingPlanDailyTurns: row.codingPlanDailyTurns,
     };
   }
 
-  /** Legacy count cap lookup — stock caps + Coding Plan only. */
-  limitFor(kind: QuotaKind, tier: QuotaTier): number {
-    return config.quota.limits?.[kind]?.[tier] ?? -1;
+  /** Used only when the catalog is unavailable: no windows, no plan summary. */
+  private unlimitedPlan(): TierPlan {
+    return {
+      priceYuan: 0,
+      fiveHourTokens: -1,
+      dailyTokens: -1,
+      monthlyTokens: -1,
+      valueYuan: 0,
+      codingPlanDailyTurns: -1,
+    };
   }
 
   private tokenBase(id: string): string {
@@ -451,8 +494,8 @@ export class QuotaService {
 
   /** Rolling-window bucket keys: platform token and external (Coding Plan) counters share the scheme. */
   private rollingKeys(prefix: string, now: Date): string[] {
-    const bucketMinutes = Math.max(1, config.quota.bucketMinutes || 5);
-    const windowMinutes = Math.max(bucketMinutes, config.quota.fiveHourMinutes || 300);
+    const bucketMinutes = this.policyBucketMinutes();
+    const windowMinutes = Math.max(bucketMinutes, this.policyWindowMinutes());
     const bucketCount = Math.max(1, Math.ceil(windowMinutes / bucketMinutes));
     const bucket = Math.floor(now.getTime() / (bucketMinutes * 60_000));
     const keys: string[] = [];
@@ -465,13 +508,21 @@ export class QuotaService {
   }
 
   private fiveHourTtlSeconds(): number {
-    const windowMinutes = Math.max(1, config.quota.fiveHourMinutes || 300);
-    const bucketMinutes = Math.max(1, config.quota.bucketMinutes || 5);
+    const windowMinutes = this.policyWindowMinutes();
+    const bucketMinutes = this.policyBucketMinutes();
     return (windowMinutes + bucketMinutes) * 60 + 3600;
   }
 
   private fiveHourResetAt(now: Date): number {
-    return now.getTime() + Math.max(1, config.quota.fiveHourMinutes || 300) * 60_000;
+    return now.getTime() + this.policyWindowMinutes() * 60_000;
+  }
+
+  private policyWindowMinutes(): number {
+    return Math.max(1, getActiveQuotaPolicy()?.fiveHourMinutes || 300);
+  }
+
+  private policyBucketMinutes(): number {
+    return Math.max(1, getActiveQuotaPolicy()?.bucketMinutes || 5);
   }
 
   private dayKey(id: string, now: Date): string {
@@ -529,7 +580,7 @@ export class QuotaService {
   }
 
   private kindCost(kind: QuotaKind): number {
-    return Math.max(0, config.quota.kindTokenCost?.[kind] ?? 0);
+    return Math.max(0, getActiveQuotaPolicy()?.kindTokenCost?.[kind] ?? 0);
   }
 
   /** uid → logged-in; clientKey(IP hash) → anon; neither → unattributable. */
@@ -541,10 +592,9 @@ export class QuotaService {
 
   private async readWindows(
     id: string,
-    tier: QuotaTier,
+    plan: TierPlan,
     now: Date,
   ): Promise<{ windows: QuotaWindowState[]; unavailable: boolean }> {
-    const plan = this.planFor(tier);
     const [five, day, month] = await Promise.all([
       this.counter.sum(this.fiveHourKeys(id, now)),
       this.counter.count(this.dayKey(id, now)),
@@ -577,11 +627,13 @@ export class QuotaService {
    */
   async beginChatTurn(uid: string | undefined, clientKey?: string): Promise<QuotaGate | null> {
     const identity = this.identity(uid, clientKey);
-    if (!config.quota.enabled || !identity) return null;
+    if (!identity) return null;
+    const catalog = await this.loadPlanCatalog();
+    if (!catalog || !catalog.policy.enabled) return null;
     const now = this.nowFn();
     const tier = this.tierNormalize(await this.tierOf(uid));
-    const plan = this.planFor(tier);
-    const { windows, unavailable } = await this.readWindows(identity.id, tier, now);
+    const plan = this.planFor(catalog, tier);
+    const { windows, unavailable } = await this.readWindows(identity.id, plan, now);
     const day = windows[1] ?? {
       window: "day" as const,
       used: 0,
@@ -610,8 +662,8 @@ export class QuotaService {
     const level = this.degradeLevel(tier, day.used, day.limit);
     const costVal = (await this.counter.count(this.costKey(identity.id, now))) ?? 0;
     const blocked = windows.find((w) => w.limit >= 0 && w.used >= w.limit);
-    if (!blocked && config.quota.costGuardEnabled) {
-      const guard = config.quota.costGuardMicroYuan?.[tier] ?? 0;
+    if (!blocked && catalog.policy.costGuardEnabled) {
+      const guard = catalog.policy.costGuardMicroYuan?.[tier] ?? 0;
       if (guard > 0 && costVal >= guard) {
         return { ...base, verdict: "cost_guard", level, costMicroYuan: costVal };
       }
@@ -640,10 +692,12 @@ export class QuotaService {
     usage: TurnUsage | undefined,
     model: string,
   ): Promise<number> {
-    if (!config.quota.enabled) return 0;
     const identity = this.identity(uid, clientKey);
     if (!identity) return 0;
-    const tokens = quotaTokensFor(model, usage);
+    const catalog = await this.loadPlanCatalog();
+    if (!catalog || !catalog.policy.enabled) return 0;
+    const reference = catalog.referencePricePerMTok;
+    const tokens = quotaTokensFor(model, usage, reference);
     const now = this.nowFn();
     if (tokens > 0) {
       await this.addUsage(identity.id, identity.kind, tokens, now);
@@ -678,7 +732,7 @@ export class QuotaService {
    * kind 明细。token 为 provider 实际上报的 input + output（缺失时调用方用与
    * 平台轮次相同的估算兜底），不做平台权重归一。
    *
-   * 不受 quota.enabled 门禁影响：这是「用户自付套餐」的用量账本，只统计、不限额。
+ * 不受 AI 额度开关影响：这是「用户自付套餐」的用量账本，只统计、不限额。
    */
   async recordExternalTurn(
     uid: string | undefined,
@@ -718,7 +772,7 @@ export class QuotaService {
   /** byModel 的键名候选 = 本进程见过的模型 ∪ 配置里的 externalModels。 */
   private externalModelCandidates(): string[] {
     const models = new Set<string>(this.externalModelsSeen);
-    for (const model of config.quota.externalModels ?? []) {
+    for (const model of getActiveQuotaPolicy()?.externalModels ?? []) {
       if (model) models.add(model);
     }
     return [...models];
@@ -772,14 +826,17 @@ export class QuotaService {
     kind: QuotaKind,
     n: number,
   ): Promise<boolean> {
-    if (!config.quota.enabled || n <= 0) return true;
+    if (n <= 0) return true;
     const identity = this.identity(uid, clientKey);
     if (!identity) return true;
     const cost = this.kindCost(kind) * n;
     if (cost <= 0) return true;
+    const catalog = await this.loadPlanCatalog();
+    if (!catalog || !catalog.policy.enabled) return true;
     const now = this.nowFn();
     const tier = this.tierNormalize(await this.tierOf(uid));
-    const { windows, unavailable } = await this.readWindows(identity.id, tier, now);
+    const plan = this.planFor(catalog, tier);
+    const { windows, unavailable } = await this.readWindows(identity.id, plan, now);
     if (unavailable) return true;
     return !windows.some((w) => w.limit >= 0 && w.used + cost > w.limit);
   }
@@ -789,16 +846,18 @@ export class QuotaService {
    * Returns null when quota is disabled or the store is unavailable.
    */
   async peekKind(uid: string, kind: QuotaKind, n = 1): Promise<QuotaGate | null> {
-    if (!config.quota.enabled || !uid) return null;
+    if (!uid) return null;
+    const catalog = await this.loadPlanCatalog();
+    if (!catalog || !catalog.policy.enabled) return null;
     const now = this.nowFn();
     const tier = this.tierNormalize(await this.tierOf(uid));
-    const plan = this.planFor(tier);
+    const plan = this.planFor(catalog, tier);
 
     if (kind === "coding_plan") {
-      const limit = this.limitFor(kind, tier);
+      const limit = plan.codingPlanDailyTurns;
       const count = await this.counter.count(this.codingPlanKey(uid, now));
       if (count === null) return null;
-      const { windows } = await this.readWindows(uid, tier, now);
+      const { windows } = await this.readWindows(uid, plan, now);
       const day = windows[1];
       return {
         verdict: limit >= 0 && count + Math.max(1, n) > limit ? "quota_exceeded" : "allow",
@@ -816,7 +875,7 @@ export class QuotaService {
     }
 
     const cost = this.kindCost(kind) * Math.max(1, n);
-    const { windows, unavailable } = await this.readWindows(uid, tier, now);
+    const { windows, unavailable } = await this.readWindows(uid, plan, now);
     if (unavailable) return null;
     const day = windows[1] ?? {
       window: "day" as const,
@@ -848,12 +907,15 @@ export class QuotaService {
    * the operation would overflow any window, nothing written.
    */
   async consumeKind(uid: string, kind: QuotaKind, n = 1): Promise<boolean> {
-    if (!config.quota.enabled || !uid || n <= 0) return true;
+    if (!uid || n <= 0) return true;
+    const catalog = await this.loadPlanCatalog();
+    if (!catalog || !catalog.policy.enabled) return true;
     const now = this.nowFn();
     const tier = this.tierNormalize(await this.tierOf(uid));
+    const plan = this.planFor(catalog, tier);
 
     if (kind === "coding_plan") {
-      const limit = this.limitFor(kind, tier);
+      const limit = plan.codingPlanDailyTurns;
       if (limit < 0) return true;
       for (let i = 0; i < n; i += 1) {
         const res = await this.counter.consume(this.codingPlanKey(uid, now), limit, DAY_TTL_SECONDS);
@@ -865,18 +927,12 @@ export class QuotaService {
 
     const cost = this.kindCost(kind) * n;
     if (cost <= 0) return true;
-    const { windows, unavailable } = await this.readWindows(uid, tier, now);
+    const { windows, unavailable } = await this.readWindows(uid, plan, now);
     if (unavailable) return true;
     const blocked = windows.find((w) => w.limit >= 0 && w.used + cost > w.limit);
     if (blocked) return false;
     await this.addUsage(uid, kind, cost, now);
     return true;
-  }
-
-  /** Stock caps (e.g. active scheduled-quiz tasks): the tier's ceiling, -1 = unlimited. */
-  async stockLimit(uid: string, kind: QuotaKind): Promise<number> {
-    const tier = this.tierNormalize(await this.tierOf(uid));
-    return this.limitFor(kind, tier);
   }
 
   /**
@@ -887,35 +943,38 @@ export class QuotaService {
     const now = this.nowFn();
     const detail = await this.tierDetailOf(uid);
     const tier = this.tierNormalize(detail.tier);
-    const plan = this.planFor(tier);
-    const planSummary = this.planSummary(plan);
-    const planCatalog: QuotaPlanOption[] = (["free", "vip", "svip", "promax"] as QuotaTier[]).map((t) => ({
-      tier: t,
-      ...this.planSummary(this.planFor(t)),
-    }));
+    const catalog = await this.loadPlanCatalog();
+    const reference = catalog?.referencePricePerMTok ?? 0;
+    const policy = catalog?.policy ?? null;
+    const enabled = policy?.enabled ?? false;
+    const plan = catalog ? this.planFor(catalog, tier) : null;
+    const planSummary = plan ? this.planSummary(plan, reference) : this.emptyPlanSummary(reference);
+    const planCatalog: QuotaPlanOption[] = catalog
+      ? QUOTA_TIERS.map((t) => ({ tier: t, ...this.planSummary(this.planFor(catalog, t), reference) }))
+      : [];
     const identity = this.identity(uid, clientKey);
-    // Coding Plan 用量是「用户自付」的独立账：不受 quota.enabled 门禁影响。
+    // Coding Plan 用量是「用户自付」的独立账：不受 AI 额度开关影响。
     const codingPlan = await this.readCodingPlanUsage(identity?.id, now);
     const resetAt = nextMidnight(now);
     const costBase = {
       microYuan: 0,
-      softMicroYuan: config.quota.costSoftMicroYuan?.[tier] ?? 0,
-      guardMicroYuan: config.quota.costGuardMicroYuan?.[tier] ?? 0,
-      guardEnabled: config.quota.costGuardEnabled,
+      softMicroYuan: policy?.costSoftMicroYuan?.[tier] ?? 0,
+      guardMicroYuan: policy?.costGuardMicroYuan?.[tier] ?? 0,
+      guardEnabled: policy?.costGuardEnabled ?? false,
       level: "L0" as DegradeLevel,
       resetAt,
     };
 
-    if (!config.quota.enabled || !identity) {
+    if (!enabled || !identity) {
       return {
-        enabled: config.quota.enabled,
+        enabled,
         tier,
         tierSource: detail.source,
         unit: "credit",
-        windows: this.zeroWindows(plan, now),
+        windows: this.zeroWindows(plan ?? this.unlimitedPlan(), now),
         plan: planSummary,
         kinds: [],
-        models: this.modelRates(),
+        models: this.modelRates(reference),
         planCatalog,
         cost: costBase,
         codingPlan,
@@ -923,12 +982,13 @@ export class QuotaService {
       };
     }
 
-    const { windows, unavailable } = await this.readWindows(identity.id, tier, now);
+    const effectivePlan = plan ?? this.unlimitedPlan();
+    const { windows, unavailable } = await this.readWindows(identity.id, effectivePlan, now);
     const kinds: QuotaKindSummary[] = [];
     for (const kind of TRACKED_KINDS) {
       if (identity.kind === "chat_anon" ? kind === "chat" : kind === "chat_anon") continue;
       const used = (await this.counter.count(this.kindKey(kind, identity.id, now))) ?? 0;
-      const usedPercent = plan.dailyTokens > 0 ? quotaPercent(used, plan.dailyTokens) : null;
+      const usedPercent = effectivePlan.dailyTokens > 0 ? quotaPercent(used, effectivePlan.dailyTokens) : null;
       kinds.push({
         kind,
         used,
@@ -948,7 +1008,7 @@ export class QuotaService {
       windows,
       plan: planSummary,
       kinds,
-      models: this.modelRates(),
+      models: this.modelRates(reference),
       planCatalog,
       cost: {
         ...costBase,
@@ -978,8 +1038,7 @@ export class QuotaService {
     });
   }
 
-  private planSummary(plan: TierPlan): QuotaPlanSummary {
-    const reference = config.quota.referencePricePerMTok > 0 ? config.quota.referencePricePerMTok : 10;
+  private planSummary(plan: TierPlan, reference: number): QuotaPlanSummary {
     return {
       priceYuan: plan.priceYuan,
       monthlyTokens: plan.monthlyTokens,
@@ -991,14 +1050,29 @@ export class QuotaService {
     };
   }
 
-  private modelRates(): QuotaModelRate[] {
+  /** Summary placeholder before the backend catalog has ever loaded. */
+  private emptyPlanSummary(reference: number): QuotaPlanSummary {
+    return {
+      priceYuan: 0,
+      monthlyTokens: -1,
+      valueYuan: 0,
+      bonus: 0,
+      referencePricePerMTok: reference,
+      fiveHourTokens: -1,
+      dailyTokens: -1,
+    };
+  }
+
+  private modelRates(reference: number): QuotaModelRate[] {
+    const policy = getActiveQuotaPolicy();
+    if (!policy) return [];
     const models = new Set([
-      ...Object.keys(config.quota.prices ?? {}),
-      ...Object.keys(config.quota.modelWeights ?? {}),
+      ...Object.keys(policy.prices ?? {}),
+      ...Object.keys(policy.modelWeights ?? {}),
     ]);
     return [...models].sort().map((model) => {
-      const rate = modelQuotaRate(model);
-      const price = config.quota.prices?.[model];
+      const rate = modelQuotaRate(model, reference);
+      const price = policy.prices?.[model];
       return { model, ...rate, ...(price ? { price: { input: price.input, output: price.output } } : {}) };
     });
   }
@@ -1006,7 +1080,7 @@ export class QuotaService {
   /** Degrade ladder: switch to L1 when the day's token budget is mostly spent. */
   private degradeLevel(tier: QuotaTier, dayUsed: number, dayLimit: number): DegradeLevel {
     if (dayLimit <= 0) return "L0";
-    const threshold = config.quota.degradeAtPercent?.[tier] ?? 100;
+    const threshold = getActiveQuotaPolicy()?.degradeAtPercent?.[tier] ?? 100;
     return (dayUsed / dayLimit) * 100 >= threshold ? "L1" : "L0";
   }
 

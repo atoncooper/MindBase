@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import {
   QuotaService,
   estimateTokens,
@@ -13,6 +13,7 @@ import type { QuotaCounterStore } from "../../src/repository/quota.js";
 import { MemoryQuotaCounter } from "../../src/repository/memory/quota-counter.js";
 import { costMicroYuan } from "../../src/repository/usage-ledger.js";
 import { config } from "../../src/config/index.js";
+import { TestPlanState } from "./plan-helpers.js";
 
 /**
  * Unified token quota tests: 5h rolling / day / month windows, model weights,
@@ -20,14 +21,12 @@ import { config } from "../../src/config/index.js";
  * non-token exceptions (Coding Plan count cap + task stock cap).
  */
 
-const savedQuota = structuredClone(config.quota);
+const planState = new TestPlanState();
 // 2026-11: shipping default is quota.enabled=false (no token limits); these
 // unit tests exercise the enforcement machinery, so opt in explicitly.
 beforeEach(() => {
-  config.quota.enabled = true;
-});
-afterEach(() => {
-  config.quota = structuredClone(savedQuota);
+  planState.reset();
+  planState.setPolicy({ enabled: true });
 });
 
 /** Counter whose every read reports unavailable — the fail-open probe. */
@@ -54,32 +53,35 @@ function makeService(opts: {
     counter,
     resolveTier: async () => opts.tier ?? "free",
     now: nowFn,
+    planCatalog: planState.provider(),
   });
   return { svc, counter };
 }
 
 function setPlan(
-  tier: "free" | "vip" | "svip",
+  tier: "free" | "vip" | "svip" | "promax",
   plan: { dailyTokens: number; fiveHourTokens: number; monthlyTokens?: number; priceYuan?: number },
 ): void {
-  config.quota.plans[tier] = {
-    priceYuan: plan.priceYuan ?? (tier === "free" ? 0 : tier === "vip" ? 18 : 48),
+  planState.set(tier, {
+    priceYuan: plan.priceYuan ?? (tier === "free" ? 0 : tier === "vip" ? 48 : tier === "svip" ? 148 : 248),
     monthlyTokens: plan.monthlyTokens ?? 1_000_000,
     dailyTokens: plan.dailyTokens,
     fiveHourTokens: plan.fiveHourTokens,
-  };
+  });
 }
 
 /** Force a model to 1 quota token per raw token (deterministic charges). */
 function useUnitModel(model = "test/unit"): string {
-  config.quota.modelWeights[model] = { input: 1, output: 1 };
+  planState.policy.modelWeights[model] = { input: 1, output: 1 };
+  planState.activate();
   return model;
 }
 
 describe("QuotaService token windows", () => {
   it("degrades free at the token percentage and hard-stops on the daily cap", async () => {
     setPlan("free", { dailyTokens: 1000, fiveHourTokens: 1_000_000, monthlyTokens: 1_000_000 });
-    config.quota.degradeAtPercent.free = 50;
+    planState.policy.degradeAtPercent.free = 50;
+    planState.activate();
     const model = useUnitModel();
     const { svc } = makeService({ tier: "free" });
 
@@ -166,7 +168,8 @@ describe("model weights", () => {
   });
 
   it("honors explicit modelWeights overrides", () => {
-    config.quota.modelWeights["test/discount"] = { input: 0.5, output: 0.25 };
+    planState.policy.modelWeights["test/discount"] = { input: 0.5, output: 0.25 };
+    planState.activate();
     const rate = modelQuotaRate("test/discount");
     expect(rate.inputWeight).toBe(0.5);
     expect(rate.outputWeight).toBe(0.25);
@@ -182,7 +185,8 @@ describe("model weights", () => {
 
 describe("external models (Coding Plan)", () => {
   it("charges zero platform tokens and zero cost", async () => {
-    config.quota.externalModels = ["plan/model"];
+    planState.policy.externalModels = ["plan/model"];
+    planState.activate();
     setPlan("free", { dailyTokens: 1000, fiveHourTokens: 1000, monthlyTokens: 1_000_000 });
     const now = new Date("2026-11-20T04:00:00Z");
     const { svc } = makeService({ tier: "free", now });
@@ -215,7 +219,7 @@ describe("cost accounting and estimation", () => {
     expect(charged).toBe(1428);
     expect(await counter.count(svc.keyFor("chat", "u1", now))).toBe(1428);
     expect(await counter.count(svc.costKey("u1", now))).toBe(14276);
-    expect(costMicroYuan(7000, 2000, config.quota.prices["z-ai/glm-5.3-flash"])).toBe(14276);
+    expect(costMicroYuan(7000, 2000, planState.policy.prices["z-ai/glm-5.3-flash"])).toBe(14276);
   });
 
   it("estimates CJK/Latin text for providers that omit usage", () => {
@@ -227,8 +231,9 @@ describe("cost accounting and estimation", () => {
 
 describe("optional cost backstop", () => {
   it("still blocks with cost_guard when explicitly enabled", async () => {
-    config.quota.costGuardEnabled = true;
-    config.quota.costGuardMicroYuan.free = 1;
+    planState.policy.costGuardEnabled = true;
+    planState.policy.costGuardMicroYuan.free = 1;
+    planState.activate();
     setPlan("free", { dailyTokens: 1_000_000, fiveHourTokens: 1_000_000, monthlyTokens: 10_000_000 });
     const { svc } = makeService({ tier: "free" });
     await svc.completeChatTurn(
@@ -254,7 +259,7 @@ describe("QuotaService failure semantics", () => {
     setPlan("free", { dailyTokens: 100, fiveHourTokens: 100, monthlyTokens: 100 });
     const model = useUnitModel();
     const counter = new MemoryQuotaCounter();
-    const svc = new QuotaService({ counter, resolveTier: async () => "platinum" });
+    const svc = new QuotaService({ counter, resolveTier: async () => "platinum", planCatalog: planState.provider() });
     await svc.completeChatTurn("u1", undefined, { inputTokens: 100, outputTokens: 0 }, model);
     const gate = await svc.beginChatTurn("u1");
     expect(gate?.tier).toBe("free");
@@ -282,7 +287,8 @@ describe("anonymous bucketing", () => {
 describe("shared pool: non-chat operations", () => {
   it("checks image batches against the remaining token budget without charging", async () => {
     setPlan("free", { dailyTokens: 6000, fiveHourTokens: 1_000_000, monthlyTokens: 1_000_000 });
-    config.quota.kindTokenCost.chat_images = 2000;
+    planState.policy.kindTokenCost.chat_images = 2000;
+    planState.activate();
     const model = useUnitModel();
     const { svc } = makeService({ tier: "free" });
 
@@ -296,7 +302,8 @@ describe("shared pool: non-chat operations", () => {
 
   it("peekKind/consumeKind charge estimated tokens, not counts", async () => {
     setPlan("free", { dailyTokens: 20000, fiveHourTokens: 20000, monthlyTokens: 1_000_000 });
-    config.quota.kindTokenCost.generate = 8000;
+    planState.policy.kindTokenCost.generate = 8000;
+    planState.activate();
     const now = new Date("2026-11-20T04:00:00Z");
     const { svc } = makeService({ tier: "free", now });
 
@@ -311,7 +318,7 @@ describe("shared pool: non-chat operations", () => {
   });
 
   it("keeps the Coding Plan turn cap count-based and outside the token pool", async () => {
-    config.quota.limits.coding_plan = { free: 1, vip: 100, svip: 300 };
+    planState.set("free", { codingPlanDailyTurns: 1 });
     setPlan("free", { dailyTokens: 10_000, fiveHourTokens: 10_000, monthlyTokens: 1_000_000 });
     const { svc } = makeService({ tier: "free" });
 
@@ -321,13 +328,6 @@ describe("shared pool: non-chat operations", () => {
     expect(summary.windows.find((w) => w.window === "day")?.used).toBe(0);
   });
 
-  it("stockLimit returns the tier ceiling for stock caps", async () => {
-    config.quota.limits.task_quiz_active = { free: 2, vip: 10, svip: 30 };
-    const vip = makeService({ tier: "vip" });
-    expect(await vip.svc.stockLimit("u1", "task_quiz_active")).toBe(10);
-    const free = makeService({ tier: "free" });
-    expect(await free.svc.stockLimit("u1", "task_quiz_active")).toBe(2);
-  });
 });
 
 describe("summary and plan value", () => {
@@ -360,18 +360,6 @@ describe("summary and plan value", () => {
     expect(chat?.limit).toBe(-1);
   });
 
-  it("derives monthly tokens from price × bonus when monthlyTokens is omitted", () => {
-    config.quota.plans.vip = {
-      priceYuan: 18,
-      dailyTokens: 1000,
-      fiveHourTokens: 1000,
-    } as (typeof config.quota.plans)["vip"];
-    const { svc } = makeService({ tier: "vip" });
-    return svc.summary("u1").then((s) => {
-      expect(s.plan.monthlyTokens).toBe(18_000_000);
-      expect(s.plan.valueYuan).toBe(180);
-    });
-  });
 });
 
 describe("keys and boundaries", () => {

@@ -111,6 +111,88 @@ export interface PayProductDeleteResult {
   product?: PayProductItem;
 }
 
+/** AI Credits allowance per membership tier (pay_ai_quota_plan; admin-editable). */
+export type AiQuotaTier = "FREE" | "VIP" | "SVIP" | "PROMAX";
+
+export interface PayAiQuotaPlanItem {
+  tier: AiQuotaTier;
+  fiveHourTokens: number;
+  dailyTokens: number;
+  monthlyTokens: number;
+  codingPlanDailyTurns: number;
+  updatedAt: string;
+}
+
+export interface PayAiQuotaCatalog {
+  referencePricePerMTok: number;
+  plans: PayAiQuotaPlanItem[];
+}
+
+export interface PayAiQuotaPlanWrite {
+  tier: AiQuotaTier;
+  fiveHourTokens: number;
+  dailyTokens: number;
+  monthlyTokens: number;
+  codingPlanDailyTurns: number;
+}
+
+export interface PayAiQuotaCatalogWrite {
+  referencePricePerMTok: number;
+  plans: PayAiQuotaPlanWrite[];
+}
+
+/** Model list price (yuan per million tokens) in the AI quota policy. */
+export interface PayAiQuotaModelPrice {
+  input: number;
+  output: number;
+}
+
+/** Optional explicit quota-weight override; omitted sides use price/reference. */
+export interface PayAiQuotaModelWeight {
+  input?: number;
+  output?: number;
+}
+
+/** pay_ai_quota_policy JSON: switch, windows, degrade/cost rules, prices, per-op costs. */
+export interface PayAiQuotaPolicy {
+  enabled: boolean;
+  fiveHourMinutes: number;
+  bucketMinutes: number;
+  degradeAtPercent: Record<string, number>;
+  l1MaxOutputTokens: number;
+  costSoftMicroYuan: Record<string, number>;
+  costGuardEnabled: boolean;
+  costGuardMicroYuan: Record<string, number>;
+  prices: Record<string, PayAiQuotaModelPrice>;
+  modelWeights: Record<string, PayAiQuotaModelWeight>;
+  kindTokenCost: Record<string, number>;
+  externalModels: string[];
+}
+
+/** One tier's cloud + sandbox quotas (pay_tier_resource_quota). */
+export interface PayTierResourceQuotaItem {
+  tier: AiQuotaTier;
+  cloudStorageBytes: number;
+  sandboxAcademicRun: number;
+  sandboxConcurrent: number;
+  sandboxCpuSeconds: number;
+  sandboxArtifactBytes: number;
+  sandboxWorkspaceBytes: number;
+  sandboxArtifactQuotaBytes: number;
+  sandboxArtifactTtlSeconds: number;
+  updatedAt: string;
+}
+
+export interface PayTierResourceQuotaList {
+  items: PayTierResourceQuotaItem[];
+}
+
+export type PayTierResourceQuotaWrite = Omit<PayTierResourceQuotaItem, "updatedAt">;
+
+export interface PayTierResourceQuotaUpdateRequest {
+  items: PayTierResourceQuotaWrite[];
+}
+
 /** 补偿开通请求（uid 允许 number|string，后端按 bigint 解析）。 */
 export interface PayGrantRequest {
   uid: number | string;
@@ -229,6 +311,36 @@ export const payApi = {
   /** 删除 SKU（admin）：无订单引用物理删除，有引用则自动下架为 DISABLED */
   deleteProduct: (id: number) =>
     request<PayProductDeleteResult>(`/api/pay/products/${enc(String(id))}`, { method: "DELETE" }),
+
+  /** 会员 AI 额度方案（后台权威；viewer 只读） */
+  aiQuotaPlans: () => request<PayAiQuotaCatalog>("/api/pay/ai-quota-plans"),
+
+  /** 全量更新四档额度 + 参考价（admin；写审计） */
+  updateAiQuotaPlans: (body: PayAiQuotaCatalogWrite) =>
+    request<PayAiQuotaCatalog>("/api/pay/ai-quota-plans", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+
+  /** AI 额度策略（开关/窗口/降级/成本/单价/权重/按次扣费；viewer 只读） */
+  aiQuotaPolicy: () => request<PayAiQuotaPolicy>("/api/pay/ai-quota-policy"),
+
+  /** 全量更新 AI 额度策略（admin；写审计） */
+  updateAiQuotaPolicy: (body: PayAiQuotaPolicy) =>
+    request<PayAiQuotaPolicy>("/api/pay/ai-quota-policy", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+
+  /** 云盘 + 沙箱分档额度（viewer 只读） */
+  tierResourceQuotas: () => request<PayTierResourceQuotaList>("/api/pay/tier-resource-quotas"),
+
+  /** 全量更新云盘 + 沙箱分档额度（admin；写审计） */
+  updateTierResourceQuotas: (body: PayTierResourceQuotaUpdateRequest) =>
+    request<PayTierResourceQuotaList>("/api/pay/tier-resource-quotas", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
 
   /** 运营补偿开通（admin；日额度超限 429） */
   grant: (body: PayGrantRequest) => post<PayGrantResult>("/api/pay/grants", body),

@@ -194,3 +194,32 @@ type CloudVectorTask struct {
 }
 
 func (CloudVectorTask) TableName() string { return "cloud_vector_tasks" }
+
+// CloudAICleanup is the durable outbox for removing a file's AI derivatives
+// (pgvector chunks in app-ts) after the file enters the trash. Soft delete
+// inserts a row in the same transaction as the cloud_files update; the cleanup
+// worker retries until app-ts confirms deletion. Restore/purge removes the row.
+type CloudAICleanup struct {
+	ID          int64      `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
+	UploadUUID  string     `gorm:"column:upload_uuid" json:"upload_uuid"`
+	UID         int64      `gorm:"column:uid" json:"uid"`
+	Attempts    int        `gorm:"column:attempts" json:"attempts"`
+	NextRetryAt *time.Time `gorm:"column:next_retry_at" json:"next_retry_at"`
+	LastError   *string    `gorm:"column:last_error" json:"last_error"`
+	CreatedAt   *time.Time `gorm:"column:created_at" json:"created_at"`
+	UpdatedAt   *time.Time `gorm:"column:updated_at" json:"updated_at"`
+}
+
+func (CloudAICleanup) TableName() string { return "cloud_ai_cleanup" }
+
+// CloudDerivedUsage records the bytes of HLS/other derived objects owned by a
+// source file. Derived storage is charged to the owner's quota in addition to
+// the source file, and is released when the derived objects are purged/GC'd.
+type CloudDerivedUsage struct {
+	UploadUUID string     `gorm:"column:upload_uuid;primaryKey" json:"upload_uuid"`
+	UID        int64      `gorm:"column:uid" json:"uid"`
+	Bytes      int64      `gorm:"column:bytes" json:"bytes"`
+	UpdatedAt  *time.Time `gorm:"column:updated_at" json:"updated_at"`
+}
+
+func (CloudDerivedUsage) TableName() string { return "cloud_derived_usage" }

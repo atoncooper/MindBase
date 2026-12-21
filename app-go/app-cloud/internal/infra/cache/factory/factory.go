@@ -24,20 +24,43 @@ const (
 // Config describes the selected backend. Backend-specific fields are added
 // here as backends appear; callers only need the fields relevant to them.
 type Config struct {
-	Backend    Backend
-	MaxEntries int
-	DefaultTTL time.Duration
+	Backend     Backend
+	MaxEntries  int
+	DefaultTTL  time.Duration
+	AsyncWrites bool
 }
 
 // New constructs a LoadingCache for the requested backend.
 func New[K cache.Key, V any](cfg Config) (cache.LoadingCache[K, V], error) {
 	switch cfg.Backend {
 	case "", Local:
-		return local.New[K, V](
+		opts := []local.Option{
 			local.WithMaxEntries(cfg.MaxEntries),
 			local.WithDefaultTTL(cfg.DefaultTTL),
-		), nil
+		}
+		if cfg.AsyncWrites {
+			opts = append(opts, local.WithAsyncWrites())
+		}
+		return local.New[K, V](opts...), nil
 	default:
 		return nil, fmt.Errorf("cache: unsupported backend %q", cfg.Backend)
 	}
+}
+
+// NewWithCost builds a byte-budgeted local cache: maxCost bounds the sum of
+// value costs, while cfg.MaxEntries/numCounters size Ristretto's admission
+// counters. It is a separate constructor so existing Config callers stay
+// source-compatible (Config is not generic).
+func NewWithCost[K cache.Key, V any](cfg Config, maxCost, numCounters int64, cost func(V) int64) (cache.LoadingCache[K, V], error) {
+	if cfg.Backend != "" && cfg.Backend != Local {
+		return nil, fmt.Errorf("cache: unsupported backend %q", cfg.Backend)
+	}
+	opts := []local.Option{
+		local.WithMaxEntries(cfg.MaxEntries),
+		local.WithDefaultTTL(cfg.DefaultTTL),
+	}
+	if cfg.AsyncWrites {
+		opts = append(opts, local.WithAsyncWrites())
+	}
+	return local.NewWithCost[K, V](maxCost, numCounters, cost, opts...), nil
 }

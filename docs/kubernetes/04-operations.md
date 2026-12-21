@@ -6,6 +6,7 @@
 
 | 变更 | 做法 | 生效 |
 |---|---|---|
+| 首次部署/前置资源 | `bash deploy/k8s/bootstrap.sh`（默认最小部署；`--with-sandbox` 含沙箱；`--database-node` 指定数据节点） | 幂等创建 Secret/ConfigMap 并 apply（不删除资源） |
 | 密钥/DSN 变更（`.env`） | 重建 `mindbase-env` Secret → 重启相关 Deployment | 滚动重启 |
 | 普通配置（端口/阈值/开关） | 改服务 YAML（需重建镜像）或 K8s 显式 env/ConfigMap | 重建镜像或重启 Pod |
 | APISIX 路由/插件 | 改 `apisix/apisix.yaml.template` / `config.k8s.yaml` → 重建 `apisix-config` ConfigMap → 重启 `deploy/apisix` | 重启后渲染 |
@@ -17,11 +18,11 @@
 
 ## 2. 数据层节点分工（`components/node-split`）
 
-`kustomization.yaml` 的 `components:` 常驻启用 `components/node-split`，将 6 个带 PVC 的 StatefulSet（mysql、app-pay-mysql、mongo、redis、minio、postgres）钉到 `database1`：
+`kustomization.yaml` 的 `components:` 常驻启用 `components/node-split`，将 6 个带 PVC 的 StatefulSet（mysql、app-pay-mysql、mongo、redis、minio、postgres）固定到带 label `mindbase.io/database=true` 的节点：
 
 ```yaml
 nodeSelector:
-  kubernetes.io/hostname: ip-172-31-38-145
+  mindbase.io/database: "true"
 tolerations:
   - key: dedicated
     operator: Equal
@@ -29,28 +30,34 @@ tolerations:
     effect: NoSchedule
 ```
 
-### 2.1 首次部署前改节点名
+### 2.1 首次部署前给数据节点打标签
 
-把 `deploy/k8s/components/node-split/patches/*.yaml` 里的 hostname 全部改成实际数据库节点名：
+单节点集群直接执行 `bash deploy/k8s/bootstrap.sh`（自动选择唯一节点并打标签）。多节点集群用脚本或手工打标签：
 
 ```bash
 kubectl get nodes -o wide
-# 例：sed -i "s/ip-172-31-38-145/<实际 node name>/g" deploy/k8s/components/node-split/patches/*.yaml
-# 若打污点：
-kubectl label node <db-node> dedicated=database --overwrite
+bash deploy/k8s/bootstrap.sh --database-node <db-node>
+# 或手工：
+kubectl label node <db-node> mindbase.io/database=true --overwrite
+# 可选污点（阻止其他 Pod 调度到数据节点）：
 kubectl taint node <db-node> dedicated=database:NoSchedule --overwrite
 ```
 
-不打污点也可以（toleration 无副作用），只是不能阻止其他 Pod 调度到数据库节点；生产建议打污点。应用 Pod 自带 `topologySpreadConstraints` 时仍可能调度到 db 节点（若未加污点），属正常。
+只给一个节点打 `mindbase.io/database=true`（打多个会让数据层分散，`local-path` PVC 仍各自绑定首次调度节点）。不打污点也可以（toleration 无副作用），只是不能阻止其他 Pod 调度到数据库节点；生产建议打污点。应用 Pod 自带 `topologySpreadConstraints` 时仍可能调度到 db 节点（若未加污点），属正常。
 
 ### 2.2 搬移数据库节点
 
-⚠️ `local-path` 等节点本地 PV 绑定在首次调度的节点上；改 hostname 前必须先备份并处理 PVC，否则 Pod 会永久 Pending 或挂到旧盘。
+⚠️ `local-path` 等节点本地 PV 绑定在首次调度的节点上；改标签前必须先备份并处理 PVC，否则 Pod 会永久 Pending 或挂到旧盘。
 
 1. 备份全部数据（§4），并记录当前容器镜像/节点；
 2. 按依赖停止写入：先停应用层（`scale deploy --replicas=0` 或 `kubectl apply` 用临时 overlay），再 `kubectl -n mind-base scale statefulset/<db> --replicas=0`；
 3. 删除旧 PVC（会删除对应本地卷数据；确认备份已校验）：`kubectl -n mind-base delete pvc <name>-0`；使用动态卷的还要确认 PV 的 reclaimPolicy（Delete/Retain）与旧盘；
-4. 改 patches 的 hostname（以及需要时污点/标签）并 `kubectl apply -k deploy/k8s`；
+4. 把 label 从旧节点移到新节点（只保留一个 `mindbase.io/database=true`），按需调整污点，再 apply：
+   ```bash
+   kubectl label node <old-db-node> mindbase.io/database-
+   kubectl label node <new-db-node> mindbase.io/database=true --overwrite
+   kubectl apply -k deploy/k8s   # 或重跑 bash deploy/k8s/bootstrap.sh --database-node <new-db-node>
+   ```
 5. 等 PVC Bound、Pod Running，按 §4 恢复数据；
 6. 启动应用层，执行 [03-deploy-and-verify.md](03-deploy-and-verify.md) 验收。
 

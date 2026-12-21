@@ -23,6 +23,7 @@ func registerCloud(e *gin.Engine, d Deps) {
 
 	// ── upload ──
 	g.POST("/upload/init", initUpload(d))
+	g.POST("/upload/:upload_uuid/presign", presignUpload(d))
 	g.POST("/upload/heartbeat", heartbeat(d))
 	g.POST("/upload/:upload_uuid/complete", completeUpload(d))
 	g.POST("/upload/:upload_uuid/resume", resumeUpload(d))
@@ -70,8 +71,15 @@ func initUpload(d Deps) gin.HandlerFunc {
 			apiErr(c, http.StatusUnprocessableEntity, "请求参数不合法")
 			return
 		}
-		res, err := d.Upload.InitUpload(c.Request.Context(), uid,
-			req.Filename, req.FileSize, req.MimeType, req.FolderID)
+		var res *service.UploadInitResult
+		var err error
+		if req.LazyPresign {
+			res, err = d.Upload.InitUploadLazy(c.Request.Context(), uid,
+				req.Filename, req.FileSize, req.MimeType, req.FolderID)
+		} else {
+			res, err = d.Upload.InitUpload(c.Request.Context(), uid,
+				req.Filename, req.FileSize, req.MimeType, req.FolderID)
+		}
 		if err != nil {
 			if errors.Is(err, service.ErrUploadConcurrency) {
 				apiErr(c, http.StatusTooManyRequests, err.Error())
@@ -85,6 +93,27 @@ func initUpload(d Deps) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, uploadInitResponse(res))
+	}
+}
+
+func presignUpload(d Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		uid := middleware.UIDFrom(c)
+		var req dto.UploadPresignRequest
+		if err := c.ShouldBindJSON(&req); err != nil || len(req.Chunks) == 0 || len(req.Chunks) > 64 {
+			apiErr(c, http.StatusUnprocessableEntity, "请求参数不合法")
+			return
+		}
+		items, err := d.Upload.PresignChunks(c.Request.Context(), c.Param("upload_uuid"), uid, req.Chunks)
+		if err != nil {
+			apiErr(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		out := make([]dto.UploadPresignedItem, 0, len(items))
+		for _, p := range items {
+			out = append(out, dto.UploadPresignedItem{ChunkIndex: p.ChunkIndex, ChunkSize: p.ChunkSize, URL: p.URL})
+		}
+		c.JSON(http.StatusOK, dto.UploadPresignResponse{UploadUUID: c.Param("upload_uuid"), Chunks: out})
 	}
 }
 
@@ -139,7 +168,7 @@ func completeUpload(d Deps) gin.HandlerFunc {
 			return
 		}
 		invalidateFolderCache(d, c)
-		if d.HLS != nil {
+		if d.HLS != nil && d.Cfg.HLS.EagerEnqueueOnUpload() {
 			d.HLS.Enqueue(c.Request.Context(), uid, c.Param("upload_uuid"))
 		}
 		c.JSON(http.StatusOK, dto.UploadCompleteResponse{
@@ -210,31 +239,68 @@ func invalidateFolderCache(d Deps, c *gin.Context) {
 	}
 }
 
-// buildFolderTree assembles the FolderItem forest from a flat list.
+// buildFolderTree assembles the FolderItem forest from a flat list in O(n).
+// The previous implementation re-scanned every row per node (O(n²)) and had no
+// depth guard. parent=nil builds the root forest; a non-nil parent builds that
+// folder's children (kept for callers/tests).
 func buildFolderTree(rows []model.CloudFolder, parent *int64) []dto.FolderItem {
-	items := make([]dto.FolderItem, 0)
+	children := make(map[int64][]model.CloudFolder)
+	roots := make([]model.CloudFolder, 0)
 	for i := range rows {
 		row := rows[i]
-		// match parent: both nil (root) or equal ids
-		if (row.ParentID == nil) != (parent == nil) {
+		if row.ParentID == nil {
+			roots = append(roots, row)
 			continue
 		}
-		if parent != nil && (row.ParentID == nil || *row.ParentID != *parent) {
-			continue
-		}
-		count := 0
-		if row.VideoCount != nil {
-			count = *row.VideoCount
-		}
-		items = append(items, dto.FolderItem{
-			ID:         row.ID,
-			ParentID:   row.ParentID,
-			Name:       row.Name,
-			VideoCount: count,
-			Children:   buildFolderTree(rows, &row.ID),
-		})
+		children[*row.ParentID] = append(children[*row.ParentID], row)
 	}
-	return items
+	var build func([]model.CloudFolder, int) []dto.FolderItem
+	build = func(list []model.CloudFolder, depth int) []dto.FolderItem {
+		items := make([]dto.FolderItem, 0, len(list))
+		if depth > 64 {
+			return items
+		}
+		for i := range list {
+			row := list[i]
+			count := 0
+			if row.VideoCount != nil {
+				count = *row.VideoCount
+			}
+			items = append(items, dto.FolderItem{
+				ID:         row.ID,
+				ParentID:   row.ParentID,
+				Name:       row.Name,
+				VideoCount: count,
+				Children:   build(children[row.ID], depth+1),
+			})
+		}
+		return items
+	}
+	if parent == nil {
+		return build(roots, 0)
+	}
+	return build(children[*parent], 0)
+}
+
+// isDescendantFolder reports whether candidate is folderID itself or lies
+// below it. Walking the parent chain (depth-capped) is O(depth) and also
+// terminates on legacy cyclic data.
+func isDescendantFolder(d Deps, uid, folderID, candidate int64) (bool, error) {
+	cur := candidate
+	for depth := 0; depth < 64 && cur > 0; depth++ {
+		if cur == folderID {
+			return true, nil
+		}
+		folder, err := d.Folders.GetByID(d.DB, cur, uid)
+		if err != nil {
+			return false, err
+		}
+		if folder == nil || folder.ParentID == nil {
+			return false, nil
+		}
+		cur = *folder.ParentID
+	}
+	return false, nil
 }
 
 func createFolder(d Deps) gin.HandlerFunc {
@@ -307,6 +373,17 @@ func updateFolder(d Deps) gin.HandlerFunc {
 					apiErr(c, http.StatusBadRequest, "目标文件夹不存在")
 					return
 				}
+				// Moving a folder into one of its descendants would create a cycle;
+				// recursive subtree queries would then explode/stop working.
+				descendant, derr := isDescendantFolder(d, uid, folderID, pid)
+				if derr != nil {
+					apiErr(c, http.StatusInternalServerError, "服务异常，请稍后重试")
+					return
+				}
+				if descendant {
+					apiErr(c, http.StatusBadRequest, "不能将文件夹移动到其子文件夹中")
+					return
+				}
 				fields["parent_id"] = pid
 			}
 		}
@@ -338,9 +415,40 @@ func deleteFolder(d Deps) gin.HandlerFunc {
 			return
 		}
 		force := c.Query("force") == "true"
-		ids, err := d.Folders.SubtreeIDs(d.DB, folderID, uid, force)
+		// Always resolve the full subtree: a non-force delete must not strand
+		// children under a soft-deleted parent (they would become invisible).
+		ids, err := d.Folders.SubtreeIDs(d.DB, folderID, uid, true)
 		if err != nil || len(ids) == 0 {
 			apiErr(c, http.StatusForbidden, "文件夹不存在")
+			return
+		}
+		if !force {
+			var children, files int64
+			if err := d.DB.Model(&model.CloudFolder{}).
+				Where("uid = ? AND parent_id IN ? AND deleted_at IS NULL", uid, ids).
+				Count(&children).Error; err != nil {
+				apiErr(c, http.StatusInternalServerError, "服务异常，请稍后重试")
+				return
+			}
+			if err := d.DB.Model(&model.CloudFile{}).
+				Where("uid = ? AND folder_id IN ? AND deleted_at IS NULL", uid, ids).
+				Count(&files).Error; err != nil {
+				apiErr(c, http.StatusInternalServerError, "服务异常，请稍后重试")
+				return
+			}
+			if children > 0 || files > 0 {
+				apiErr(c, http.StatusBadRequest, "文件夹非空，请先清空或使用 force=true 递归删除")
+				return
+			}
+		}
+		// Snapshot the affected files before the cascade so their HLS tokens and
+		// per-file shares can be revoked as well (folder deletes are subtree
+		// deletes now; there is no folder-restore API).
+		var affectedFiles []model.CloudFile
+		if err := d.DB.Select("id, upload_uuid").
+			Where("uid = ? AND folder_id IN ? AND deleted_at IS NULL", uid, ids).
+			Find(&affectedFiles).Error; err != nil {
+			apiErr(c, http.StatusInternalServerError, "服务异常，请稍后重试")
 			return
 		}
 		// Trash semantics: soft-delete folder subtree; files inside are
@@ -355,11 +463,14 @@ func deleteFolder(d Deps) gin.HandlerFunc {
 			return
 		}
 		invalidateFolderCache(d, c)
-		// A force-deleted subtree's folder shares are dropped (the subtree ids
-		// cover shares pointing at any level). Soft deletes stay restorable and
-		// are NOT revoked; their shares resolve uniformly as 404 until restore.
-		if force {
-			_ = d.Share.RevokeAllForFolders(ids)
+		// Revoke every share for the subtree/files. A trashed file must not
+		// resurrect a previously issued link when restored.
+		_ = d.Share.RevokeAllForFolders(ids)
+		for i := range affectedFiles {
+			_ = d.Share.RevokeAllForFile(affectedFiles[i].ID)
+			if d.HLS != nil {
+				d.HLS.RevokeTokens(c.Request.Context(), affectedFiles[i].UploadUUID)
+			}
 		}
 		c.JSON(http.StatusOK, dto.FolderDeleteResponse{Deleted: true, AffectedFiles: affected})
 	}

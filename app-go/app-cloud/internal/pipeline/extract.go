@@ -79,10 +79,35 @@ func Extract(mimeType, filename string, data []byte) (*Parsed, error) {
 }
 
 // VectorizableMime reports whether the pipeline can process the file at all
-// (parity with the Python is_vectorizable mime whitelist minus videos).
+// (parity with the Python is_vectorizable mime whitelist minus videos). It is
+// a type/extension decision only: never call Extract with empty bytes here —
+// PDF parsing fails on empty data and would falsely classify every PDF as
+// non-vectorizable.
 func VectorizableMime(mimeType, filename string) bool {
-	_, err := Extract(mimeType, filename, []byte{})
-	return err == nil || errors.Is(err, ErrEncryptedPDF) || errors.Is(err, ErrEmptyPDFText)
+	m := strings.ToLower(strings.TrimSpace(mimeType))
+	name := strings.ToLower(strings.TrimSpace(filename))
+	switch {
+	case m == "application/pdf" || strings.HasSuffix(name, ".pdf"):
+		return true
+	case m == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || strings.HasSuffix(name, ".docx"):
+		return true
+	case m == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" || strings.HasSuffix(name, ".xlsx"):
+		return true
+	case m == "application/vnd.openxmlformats-officedocument.presentationml.presentation" || strings.HasSuffix(name, ".pptx"):
+		return true
+	case m == "text/markdown" || m == "text/x-markdown" || strings.HasSuffix(name, ".md"):
+		return true
+	case m == "text/html" || strings.HasSuffix(name, ".html") || strings.HasSuffix(name, ".htm"):
+		return true
+	case strings.HasPrefix(m, "text/") || m == "application/json" || m == "application/xml" || m == "application/x-yaml":
+		return true
+	case strings.HasPrefix(m, "image/"):
+		// Images are vectorizable via vision OCR when OCR is configured; if OCR
+		// is disabled the pipeline marks them not_supported after an attempt.
+		return true
+	default:
+		return false
+	}
 }
 
 // ── PDF ──────────────────────────────────────────────────────────────

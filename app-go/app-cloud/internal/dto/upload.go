@@ -9,6 +9,20 @@ type UploadInitRequest struct {
 	FileSize int64  `json:"fileSize" binding:"required"`
 	MimeType string `json:"mimeType" binding:"required"`
 	FolderID *int64 `json:"folderId"`
+	// LazyPresign asks init to skip signing every chunk; the client then
+	// fetches URLs in bounded batches via POST /upload/{uuid}/presign.
+	LazyPresign bool `json:"lazyPresign"`
+}
+
+// UploadPresignRequest asks for presigned URLs for specific chunk indexes.
+type UploadPresignRequest struct {
+	Chunks []int64 `json:"chunks" binding:"required"`
+}
+
+// UploadPresignResponse is the batch-presign response.
+type UploadPresignResponse struct {
+	UploadUUID string                `json:"uploadUuid"`
+	Chunks     []UploadPresignedItem `json:"chunks"`
 }
 
 // UploadHeartbeatRequest is the POST /cloud/upload/heartbeat body.

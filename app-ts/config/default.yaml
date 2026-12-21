@@ -182,6 +182,29 @@ vector:
     enabled: true
     radius: 1
     maxChunks: 12
+  # 节点摘要路由：文档按章节切成节点，摘要/标题向量用于先粗筛章节，再在节点范围内做 chunk 检索
+  nodes:
+    enabled: true
+    # 节点表名（与 chunk 表同库，节点只存路由摘要，不替代 chunk 证据）
+    table: cloud_drive_nodes
+    # 单文档最多保留的章节节点数；超过时把后续章节合并进最后一个节点
+    maxPerDocument: 24
+    # 单个节点生成摘要时的正文输入上限（字符）
+    maxInputChars: 1600
+    # 节点摘要模型：空 = 复用 llm.model
+    summaryModel: ""
+    # 节点摘要生成的并发数
+    summaryConcurrency: 2
+    # 单节点摘要调用超时（毫秒）
+    summaryTimeoutMs: 15000
+    # 单文档节点摘要总时间预算（毫秒）；超出后剩余节点保留空摘要，不阻塞入库
+    summaryBudgetMs: 30000
+    # 路由阶段最多选中的节点数
+    routeTopN: 8
+    # 路由节点检索每路候选数
+    routeCandidateLimit: 16
+    # 节点范围内命中的 chunk 少于该值时回退全局检索
+    fallbackMinHits: 2
 
 mongo:
   uri: ${MONGO__URI}
@@ -339,6 +362,15 @@ search:
   defaultK: 8
   # 文件级检索结果的正文预览长度（字符）
   previewChars: 50000
+  grep:
+    # 云盘精确检索默认返回条数（每条 = 命中的 chunk）
+    maxResults: 20
+    # 检索模式长度上限（字符）
+    maxPatternChars: 500
+    # 命中片段的最大显示字符数
+    maxSnippetChars: 240
+    # 单次精确检索的查询超时（毫秒）
+    timeoutMs: 5000
 
 web:
   # 单页抓取大小上限（字节）与重定向跳数
@@ -435,6 +467,7 @@ agent:
       - fetch_webpage
       - cloud_doc_summary
       - cloud_semantic_search
+      - cloud_grep
       - save_note
       - list_notes
       - get_note
@@ -534,91 +567,14 @@ officeRender:
   visionModel: ""
 
 quota:
-  # ── 统一 AI 额度（token 口径，不是条数）────────────────────────────────
-  # 产品参照 Codex / Claude Code / Kimi / 豆包：
-  #   · 三层窗口：滚动 5 小时 + 自然日 + 自然月（上海时区）；
-  #   · 所有 AI 能力共享一个额度池；聊天按真实 usage，其他能力按估算扣减；
-  #   · 额度单位 = 标准 token，按模型单价归一（贵模型每个真实 token 扣更多）；
-  #   · 订阅价值放大：¥48 VIP ≈ ¥480 等值（默认 planBonus=10）；SVIP ¥148、ProMax ¥248。
-  # 失败方向：Redis 不可用 → 放行（可用性优先）；app-pay 不可用 → tier=free（防超卖）。
-  # 2026-11：产品要求不做 token 限额（只保留用量记账），因此关闭门禁。
-  enabled: false
-  # 标准 token 参考价（元/百万 token）；模型权重 = 模型单价 / 该值
-  referencePricePerMTok: 10
-  # 订阅权益倍率：额度价值 = 价格 × planBonus（1 = 不放大；10 = 48 元档给 480 元等值）
-  planBonus: 10
-  # 5 小时滚动窗口：60 个 5 分钟桶求和（误差 ≤ bucketMinutes）
-  fiveHourMinutes: 300
-  bucketMinutes: 5
-  # 各档 token 预算（标准 token）。monthly 缺省可由 priceYuan 推导，显式写出便于运营直接调。
-  plans:
-    free:
-      priceYuan: 0
-      monthlyTokens: 300000      # ≈ ¥3 等值
-      dailyTokens: 30000         # ≈ ¥0.3/日；约 80 个 GLM Flash 轻量轮次
-      fiveHourTokens: 6000
-    vip:
-      priceYuan: 48
-      monthlyTokens: 48000000    # 48 × 10 / 10 = 4800 万标准 token ≈ ¥480 等值
-      dailyTokens: 1600000       # ≈ ¥16/日
-      fiveHourTokens: 320000     # ≈ ¥3.2/5h
-    svip:
-      priceYuan: 148
-      monthlyTokens: 148000000   # 148 × 10 / 10 = 1.48 亿标准 token ≈ ¥1,480 等值
-      dailyTokens: 4933333       # ≈ ¥49.3/日
-      fiveHourTokens: 986667     # ≈ ¥9.9/5h
-    promax:
-      priceYuan: 248
-      monthlyTokens: 248000000   # 248 × 10 / 10 = 2.48 亿标准 token ≈ ¥2,480 等值
-      dailyTokens: 8266667       # ≈ ¥82.7/日
-      fiveHourTokens: 1653333    # ≈ ¥16.5/5h
-  # 仅保留两类「非用量」的按次口径；AI 能力不再有 per-kind 每日条数限额。
-  limits:
-    coding_plan: { free: 0, vip: 100, svip: 300, promax: 600 }   # 用户自带套餐每日轮次上限（不占平台 token）
-  # 当日额度使用率 → L1 省流（按 token 百分比；free 前 50% 全量）
-  degradeAtPercent: { free: 50, vip: 80, svip: 90, promax: 95 }
-  # L1 省流的单轮输出 token 预算（截断思考与长答；0 = 不设限）
-  l1MaxOutputTokens: 2048
-  # 成本软阈值（微元 1e-6 元）→ L1；0 = 关闭（token 窗口是主口径）
-  costSoftMicroYuan: { free: 0, vip: 0, svip: 0, promax: 0 }
-  # 成本熔断（兜底）：token 窗口之外的最后一道闸；默认关闭以免早于额度触发
-  costGuardEnabled: false
-  costGuardMicroYuan: { free: 3000000, vip: 480000000, svip: 1480000000, promax: 2480000000 }  # ¥3 / ¥480 / ¥1,480 / ¥2,480
+  # ── 会员额度策略完全由 app-pay 后台承载 ──────────────────────────────
+  # 各档 Credits、参考价、限额开关、窗口、L1 降级、模型单价/权重、按次扣费、
+  # externalModels 都在后台表 pay_ai_quota_plan / pay_ai_quota_setting /
+  # pay_ai_quota_policy（管理台 支付运营 → AI 额度），app-ts 运行时经
+  # GET /internal/pay/ai-quota-plans 加载（TTL 缓存；未加载成功则 fail-open）。
+  # 这里只保留账本集合、对账周期、网关上报令牌等基础设施项。
   # 双账本对账周期（毫秒；0 = 关闭）：业务面 ai_usage_daily vs 网关面 ai_gateway_usage
   reconIntervalMs: 21600000
-  # 模型单价（元/百万 token）：成本账本 + 额度权重共用。
-  # ⚠️ 除默认模型外为示意价，运营应按网关/供应商实际结算价校准；
-  #    未列出的模型回退默认模型价（成本不中断，权重按默认模型）。
-  prices:
-    "z-ai/glm-5.3-flash": { input: 0.188, output: 6.48 }
-    "z-ai/glm-5.3": { input: 0.5, output: 12 }
-    "openai/gpt-6.1-terra": { input: 1.5, output: 20 }
-    "openai/gpt-6.1-sol": { input: 2.5, output: 30 }
-    "openai/gpt-6.1-terra-pro": { input: 5, output: 60 }
-    "anthropic/claude-sonnet-5.5": { input: 2, output: 25 }
-    "google/gemini-4-carbon": { input: 1, output: 15 }
-    "deepseek/deepseek-v4.1-flash": { input: 0.2, output: 2 }
-    "qwen/qwen3.8-max-prime": { input: 1.2, output: 18 }
-    "moonshotai/kimi-k3.1-pro": { input: 1.5, output: 20 }
-    "x-ai/grok-4.7": { input: 1.5, output: 20 }
-  # 显式额度权重覆盖（缺省 = 单价 / referencePricePerMTok）；只影响扣额度，不影响成本账本。
-  modelWeights: {}
-  # 非聊天 AI 操作的估算标准 token 消耗（一次操作扣多少；共享同一 token 池）
-  kindTokenCost:
-    chat_images: 2000
-    generate: 8000
-    grade: 3000
-    ocr: 1500
-    board: 2500
-    academic_analysis: 12000
-    academic_validation: 6000
-    academic_export: 2000
-    academic_experiment: 30000
-    office_export: 1500
-    coding_plan: 0
-  # 平台代付之外的模型（Coding Plan）；列表中的模型同样按 external 处理（零额度/零成本），
-  # 聊天请求里的 req.model 也会在解析命中时单独标记。
-  externalModels: []
   # 成本账本集合：业务面日聚合 + 网关面原始上报（每日对账）
   usageDailyCollection: ai_usage_daily
   gatewayUsageCollection: ai_gateway_usage

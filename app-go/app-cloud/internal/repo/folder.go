@@ -88,15 +88,26 @@ func (r *FolderRepo) SubtreeIDs(db *gorm.DB, id int64, uid int64, includeChildre
 	var ids []int64
 	err := db.Raw(`
 		WITH RECURSIVE subtree AS (
-			SELECT id FROM cloud_folders
+			SELECT id, 0 AS depth FROM cloud_folders
 				WHERE id = ? AND uid = ? AND deleted_at IS NULL
-			UNION ALL
-			SELECT c.id FROM cloud_folders c
+			UNION
+			SELECT c.id, s.depth + 1 FROM cloud_folders c
 				JOIN subtree s ON c.parent_id = s.id
-				WHERE c.deleted_at IS NULL
+				WHERE c.deleted_at IS NULL AND s.depth < 64
 		)
 		SELECT id FROM subtree`, id, uid).Scan(&ids).Error
 	return ids, err
+}
+
+// ListByIDs returns the active folders of one user restricted to ids. Used to
+// label a shared subtree without loading the owner's entire folder tree.
+func (r *FolderRepo) ListByIDs(db *gorm.DB, uid int64, ids []int64) ([]model.CloudFolder, error) {
+	var rows []model.CloudFolder
+	if len(ids) == 0 {
+		return rows, nil
+	}
+	err := db.Where("uid = ? AND deleted_at IS NULL AND id IN ?", uid, ids).Find(&rows).Error
+	return rows, err
 }
 
 // SoftDeleteTree soft-deletes the folder (and its subtree when includeChildren,
@@ -114,9 +125,11 @@ func (r *FolderRepo) SoftDeleteTree(db *gorm.DB, ids []int64, uid int64) (int64,
 func (r *FolderRepo) UpdateCounts(db *gorm.DB, uid int64) error {
 	return db.Exec(`
 		UPDATE cloud_folders f
-		SET video_count = (
-			SELECT COUNT(*) FROM cloud_files cf
-			WHERE cf.folder_id = f.id AND cf.deleted_at IS NULL
-		)
-		WHERE f.uid = ? AND f.deleted_at IS NULL`, uid).Error
+		LEFT JOIN (
+			SELECT folder_id, COUNT(*) AS c FROM cloud_files
+			WHERE uid = ? AND deleted_at IS NULL AND folder_id IS NOT NULL
+			GROUP BY folder_id
+		) x ON x.folder_id = f.id
+		SET f.video_count = COALESCE(x.c, 0)
+		WHERE f.uid = ? AND f.deleted_at IS NULL`, uid, uid).Error
 }

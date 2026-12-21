@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -55,14 +56,25 @@ func (s *PurgeService) PurgeFile(ctx context.Context, uploadUUID string, uid int
 
 // PurgeAllForUser empties the user's trash; returns the purged count.
 func (s *PurgeService) PurgeAllForUser(ctx context.Context, uid int64) (int, error) {
-	var rows []model.CloudFile
-	if err := s.db.Where("uid = ? AND deleted_at IS NOT NULL", uid).Find(&rows).Error; err != nil {
-		return 0, err
-	}
 	count := 0
-	for i := range rows {
-		if err := s.purgeRow(ctx, &rows[i]); err == nil {
-			count++
+	lastID := int64(0)
+	for {
+		if err := ctx.Err(); err != nil {
+			return count, err
+		}
+		var rows []model.CloudFile
+		if err := s.db.Where("uid = ? AND deleted_at IS NOT NULL AND id > ?", uid, lastID).
+			Order("id").Limit(200).Find(&rows).Error; err != nil {
+			return count, err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for i := range rows {
+			lastID = rows[i].ID
+			if err := s.purgeRow(ctx, &rows[i]); err == nil {
+				count++
+			}
 		}
 	}
 	return count, nil
@@ -73,7 +85,7 @@ func (s *PurgeService) PurgeAllForUser(ctx context.Context, uid int64) (int, err
 func (s *PurgeService) PurgeExpired(ctx context.Context, olderThan time.Time, batch int) (int, error) {
 	var rows []model.CloudFile
 	if err := s.db.Where("deleted_at IS NOT NULL AND deleted_at < ?", olderThan).
-		Limit(batch).Find(&rows).Error; err != nil {
+		Order("deleted_at").Limit(batch).Find(&rows).Error; err != nil {
 		return 0, err
 	}
 	count := 0
@@ -86,29 +98,35 @@ func (s *PurgeService) PurgeExpired(ctx context.Context, olderThan time.Time, ba
 }
 
 func (s *PurgeService) purgeRow(ctx context.Context, f *model.CloudFile) error {
-	// 1. MinIO object (source of truth for the bytes)
-	if err := s.minio.DeleteObject(ctx, f.ObjectKey); err != nil {
-		slog.Warn("[CLOUD_PURGE] minio delete failed", "upload_uuid", f.UploadUUID, "err", err)
-		// keep the row so the sweeper retries; do NOT hard-delete on failure
-		return err
-	}
-	// 1b. HLS derived assets + Redis state + playback tokens. Best-effort:
-	// a derived-artifact failure must not block deleting the source row.
-	if s.hls != nil {
-		s.hls.DeleteAssets(ctx, f.UID, f.UploadUUID)
-	}
-	// 2. AI-core vectors (app-ts /internal/rag/delete)
+	// Erasure must be verified before the ledger row disappears. Any failure
+	// keeps the soft-deleted row so the sweeper/user can retry — hard-deleting
+	// first would leave vectors or parsed text with no retry handle forever.
+	// 1. AI-core vectors (app-ts /internal/rag/delete)
 	if s.pipeline != nil {
 		if err := s.pipeline.DeleteVectors(ctx, f.UploadUUID); err != nil {
 			slog.Warn("[CLOUD_PURGE] vector delete failed", "upload_uuid", f.UploadUUID, "err", err)
+			return fmt.Errorf("delete vectors: %w", err)
 		}
 	}
-	// 3. Mongo parsed text
+	// 2. Mongo parsed text
 	if err := s.mongo.DeleteParsedDocument(ctx, f.UploadUUID); err != nil {
 		slog.Warn("[CLOUD_PURGE] mongo delete failed", "upload_uuid", f.UploadUUID, "err", err)
+		return fmt.Errorf("delete parsed document: %w", err)
 	}
-	// 4. DB row
-	if err := s.files.HardDelete(s.db, f.ID); err != nil {
+	// 3. HLS derived assets + Redis state + playback tokens
+	if s.hls != nil {
+		if err := s.hls.DeleteAssets(ctx, f.UID, f.UploadUUID); err != nil {
+			slog.Warn("[CLOUD_PURGE] HLS delete failed", "upload_uuid", f.UploadUUID, "err", err)
+			return fmt.Errorf("delete HLS assets: %w", err)
+		}
+	}
+	// 4. MinIO source object
+	if err := s.minio.DeleteObject(ctx, f.ObjectKey); err != nil {
+		slog.Warn("[CLOUD_PURGE] minio delete failed", "upload_uuid", f.UploadUUID, "err", err)
+		return fmt.Errorf("delete object: %w", err)
+	}
+	// 5. DB row + quota release + cleanup/task rows, in one transaction
+	if err := s.files.HardDelete(s.db, f); err != nil {
 		slog.Warn("[CLOUD_PURGE] db hard delete failed", "upload_uuid", f.UploadUUID, "err", err)
 		return err
 	}

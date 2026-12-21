@@ -62,7 +62,7 @@ func (l *ArtifactLifecycle) Tier(ctx context.Context, uid int64) Tier {
 
 // ExpiresAt computes the row TTL of one artifact (nil = never expires).
 func (l *ArtifactLifecycle) ExpiresAt(ctx context.Context, uid int64) *time.Time {
-	ttl := l.cfg.ArtifactTTL(string(l.Tier(ctx, uid)))
+	ttl := l.artifactTTL(l.Tier(ctx, uid))
 	if ttl <= 0 {
 		return nil
 	}
@@ -128,7 +128,7 @@ func (l *ArtifactLifecycle) CheckAndPrune(ctx context.Context, uid, incoming int
 // QuotaBytes returns the standing artifact byte cap of the uid's tier
 // (0 = unlimited).
 func (l *ArtifactLifecycle) QuotaBytes(ctx context.Context, uid int64) int64 {
-	return l.cfg.ArtifactQuotaBytes(string(l.Tier(ctx, uid)))
+	return l.artifactQuotaBytes(l.Tier(ctx, uid))
 }
 
 // Touch refreshes last_access_at so LRU eviction reflects real reads.
@@ -184,7 +184,7 @@ func firstUID(uid *int64) int64 {
 // removed by the normal expiry pass on the same sweep. TTLs disabled (<= 0)
 // keep legacy rows permanent, mirroring current-row semantics.
 func (l *ArtifactLifecycle) BackfillLegacyExpiry(ctx context.Context, now time.Time) (int, error) {
-	ttl := l.cfg.ArtifactTTL("free")
+	ttl := l.artifactTTL(TierFree)
 	if ttl <= 0 {
 		return 0, nil
 	}
@@ -254,7 +254,7 @@ func (l *ArtifactLifecycle) Sweep(ctx context.Context, now time.Time) (ArtifactS
 	}
 	for _, usage := range usages {
 		tier := l.Tier(ctx, usage.UID)
-		limit := l.cfg.ArtifactQuotaBytes(string(tier))
+		limit := l.artifactQuotaBytes(tier)
 		if limit <= 0 || usage.Bytes <= limit {
 			continue
 		}
@@ -414,6 +414,20 @@ func (l *ArtifactLifecycle) count(reason string, n int) {
 		return
 	}
 	l.metrics.Inc("sandbox_artifact_pruned_total", map[string]string{"reason": reason, "count": "rows"})
+}
+
+func (l *ArtifactLifecycle) artifactTTL(tier Tier) time.Duration {
+	if l.quota != nil {
+		return l.quota.ArtifactTTL(string(tier))
+	}
+	return l.cfg.ArtifactTTL(string(tier))
+}
+
+func (l *ArtifactLifecycle) artifactQuotaBytes(tier Tier) int64 {
+	if l.quota != nil {
+		return l.quota.ArtifactQuotaBytes(string(tier))
+	}
+	return l.cfg.ArtifactQuotaBytes(string(tier))
 }
 
 func (l *ArtifactLifecycle) auditRow(ctx context.Context, uid int64, action, outcome, detail string) {

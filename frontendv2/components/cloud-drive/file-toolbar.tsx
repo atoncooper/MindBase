@@ -262,6 +262,13 @@ export function FileToolbar({
                         onClick={onShareClick}
                         disabled={!canShare}
                         title={canShare ? "分享选中文件" : "先选中一个文件"}
+                        aria-label={
+                            canShare
+                                ? selection && selection.count > 0
+                                    ? `分享选中的 ${selection.count} 个文件`
+                                    : "分享选中文件"
+                                : "先选中一个文件"
+                        }
                         className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] text-secondary transition-colors hover:bg-border-subtle hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
                     >
                         <Share2 className="h-3.5 w-3.5" />

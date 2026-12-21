@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 import static com.mindbase.pay.dto.PayDtos.ChannelView;
+import static com.mindbase.pay.dto.PayDtos.AiQuotaPlanCatalog;
 import static com.mindbase.pay.dto.PayDtos.CreateOrderRequest;
 import static com.mindbase.pay.dto.PayDtos.CreateOrderResponse;
 import static com.mindbase.pay.dto.PayDtos.MembershipView;
@@ -59,6 +60,7 @@ public class PayUserController {
     private final MembershipService membershipService;
     private final PayChannelRouter channelRouter;
     private final TierCatalogService tierCatalogService;
+    private final com.mindbase.pay.service.AiQuotaPlanService aiQuotaPlanService;
 
     @GetMapping("/products")
     public List<ProductView> products() {
@@ -75,6 +77,12 @@ public class PayUserController {
     @GetMapping("/comparison")
     public List<ComparisonRow> comparison() {
         return tierCatalogService.comparison();
+    }
+
+    /** AI Credits allowance per membership tier (backend-owned catalog). */
+    @GetMapping("/ai-quota-plans")
+    public AiQuotaPlanCatalog aiQuotaPlans() {
+        return aiQuotaPlanService.catalog();
     }
 
     /** Currently available payment channels (the frontend renders MOCK simulation / ALIPAY QR code from this). */

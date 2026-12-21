@@ -47,6 +47,15 @@ type QuotaService struct {
 
 	mu    sync.Mutex
 	cache map[int64]tierCacheEntry
+
+	// Admin-owned per-tier quotas (pay_tier_resource_quota via
+	// GET /internal/pay/quota-catalog). YAML quota/workspace/artifacts maps
+	// remain bootstrap fallbacks until the catalog loads.
+	catalogMu           sync.RWMutex
+	catalogFetchMu      sync.Mutex
+	catalogResources    map[Tier]tierResourceQuota
+	catalogExpires      time.Time
+	catalogFailureUntil time.Time
 }
 
 // NewQuotaService wires the quota service.
@@ -90,6 +99,18 @@ func (s *QuotaService) ResetAt(now time.Time) time.Time {
 
 // Limit returns the configured limit of one kind for a tier (0 = unlimited).
 func (s *QuotaService) Limit(kind string, tier Tier) int64 {
+	if row, ok := s.resourceForTier(tier); ok {
+		switch kind {
+		case config.QuotaAcademicRun:
+			return row.SandboxAcademicRun
+		case config.QuotaConcurrent:
+			return row.SandboxConcurrent
+		case config.QuotaCPUSeconds:
+			return row.SandboxCpuSeconds
+		case config.QuotaArtifactBytes:
+			return row.SandboxArtifactBytes
+		}
+	}
 	row := s.cfg.QuotaLimit(kind)
 	switch tier {
 	case TierPROMAX:
@@ -123,6 +144,7 @@ func (s *QuotaService) TierFor(ctx context.Context, uid int64) Tier {
 	if strings.TrimSpace(s.cfg.Quota.AppPay.BaseURL) == "" {
 		return TierFree
 	}
+	s.refreshQuotaCatalog(ctx)
 	now := s.now()
 	s.mu.Lock()
 	if entry, ok := s.cache[uid]; ok && now.Before(entry.expiresAt) {

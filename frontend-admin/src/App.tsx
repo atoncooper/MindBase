@@ -18,6 +18,7 @@ import PayMemberEvents from "./pages/pay/MemberEvents";
 import PayMemberships from "./pages/pay/Memberships";
 import PayOrderDetail from "./pages/pay/OrderDetail";
 import PayOrders from "./pages/pay/Orders";
+import PayAiQuotaPlans from "./pages/pay/AiQuotaPlans";
 import PayProducts from "./pages/pay/Products";
 import Refunds from "./pages/pay/Refunds";
 
@@ -59,6 +60,7 @@ export default function App() {
           <Route path="pay/memberships/:uid/events" element={<PayMemberEvents />} />
           <Route path="pay/events" element={<PayEvents />} />
           <Route path="pay/products" element={<PayProducts />} />
+          <Route path="pay/ai-quota-plans" element={<PayAiQuotaPlans />} />
           <Route path="pay/grants" element={<Grants />} />
           <Route path="pay/refunds" element={<Refunds />} />
           {/* 统一控制台账户管理 */}

@@ -157,9 +157,11 @@ func (c *Client) CompleteMultipartUpload(ctx context.Context, objectKey, uploadI
 	return strings.Trim(result.ETag, "\""), nil
 }
 
-// AbortMultipartUpload cancels an in-flight upload (best-effort).
-func (c *Client) AbortMultipartUpload(ctx context.Context, objectKey, uploadID string) {
-	_ = c.core.AbortMultipartUpload(ctx, c.cfg.Bucket, objectKey, uploadID)
+// AbortMultipartUpload cancels an in-flight upload and releases its
+// incomplete parts. Callers that can retry (the upload sweeper) must see the
+// error instead of silently leaking storage.
+func (c *Client) AbortMultipartUpload(ctx context.Context, objectKey, uploadID string) error {
+	return c.core.AbortMultipartUpload(ctx, c.cfg.Bucket, objectKey, uploadID)
 }
 
 // PresignGet returns a browser-usable presigned GET URL. responseContentType,
@@ -214,6 +216,41 @@ func (c *Client) GetObjectWithType(ctx context.Context, objectKey string) (strin
 	return stat.ContentType, data, nil
 }
 
+// OpenObject streams one object without buffering it. The caller must Close
+// the returned reader. Used by the M2M download path where a multi-hundred-MB
+// file must not be loaded into the API process's memory at once.
+func (c *Client) OpenObject(ctx context.Context, objectKey string) (io.ReadCloser, int64, string, error) {
+	obj, err := c.sdk.GetObject(ctx, c.cfg.Bucket, objectKey, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, 0, "", err
+	}
+	stat, err := obj.Stat()
+	if err != nil {
+		_ = obj.Close()
+		return nil, 0, "", err
+	}
+	return obj, stat.Size, stat.ContentType, nil
+}
+
+// ReadPrefix fetches at most n bytes from the start of an object (range GET).
+// Used for server-side content-type sniffing after upload. The object remains
+// unmodified; a missing/short object yields the bytes that exist.
+func (c *Client) ReadPrefix(ctx context.Context, objectKey string, n int) ([]byte, error) {
+	if n <= 0 {
+		n = 512
+	}
+	opts := minio.GetObjectOptions{}
+	if err := opts.SetRange(0, int64(n-1)); err != nil {
+		return nil, err
+	}
+	obj, err := c.sdk.GetObject(ctx, c.cfg.Bucket, objectKey, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer obj.Close()
+	return io.ReadAll(io.LimitReader(obj, int64(n)))
+}
+
 // GetObject downloads the whole object into memory (pipeline + inline text
 // preview only — small documents; the router caps size before calling).
 func (c *Client) GetObject(ctx context.Context, objectKey string) ([]byte, error) {
@@ -235,12 +272,19 @@ type ObjectInfo struct {
 // ListPrefix streams objects under a prefix (server-side efficient; bounded
 // to the user's own namespace — this is NOT a bucket-wide scan).
 func (c *Client) ListPrefix(ctx context.Context, prefix string) <-chan ObjectInfo {
+	return c.ListPrefixAfter(ctx, prefix, "")
+}
+
+// ListPrefixAfter is ListPrefix with an exclusive lexical start key, used by
+// the orphan sweeper to resume a bucket walk across daily runs.
+func (c *Client) ListPrefixAfter(ctx context.Context, prefix, startAfter string) <-chan ObjectInfo {
 	ch := make(chan ObjectInfo)
 	go func() {
 		defer close(ch)
 		for obj := range c.sdk.ListObjects(ctx, c.cfg.Bucket, minio.ListObjectsOptions{
-			Prefix:    prefix,
-			Recursive: true,
+			Prefix:     prefix,
+			Recursive:  true,
+			StartAfter: startAfter,
 		}) {
 			ch <- ObjectInfo{Key: obj.Key, Size: obj.Size, LastModified: obj.LastModified}
 		}

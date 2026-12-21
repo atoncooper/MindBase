@@ -205,7 +205,7 @@ func TestShareWireShape(t *testing.T) {
 	name, size, mime := "a.pdf", int64(10), "application/pdf"
 	fileInfo.FileName, fileInfo.FileSize, fileInfo.MimeType = &name, &size, &mime
 	fileObj := asJSON(t, fileInfo)
-	assertKeys(t, fileObj, "targetType", "requiresCode", "createdAt", "expiresAt", "challenge",
+	assertKeys(t, fileObj, "targetType", "requiresCode", "authorized", "createdAt", "expiresAt", "challenge",
 		"fileName", "fileSize", "mimeType")
 	if fileObj["createdAt"] != nil || fileObj["expiresAt"] != nil {
 		t.Fatalf("nullable timestamps must be null: %v", fileObj)
@@ -218,7 +218,7 @@ func TestShareWireShape(t *testing.T) {
 		TargetType: "folder", RequiresCode: true, Challenge: "c",
 		FolderName: &folderName, Files: &files, Truncated: &truncated,
 	})
-	assertKeys(t, folderInfo, "targetType", "requiresCode", "createdAt", "expiresAt",
+	assertKeys(t, folderInfo, "targetType", "requiresCode", "authorized", "createdAt", "expiresAt",
 		"challenge", "folderName", "files", "truncated")
 	if f, ok := folderInfo["files"].([]any); !ok || len(f) != 0 {
 		t.Fatalf("files must be [] for an empty folder share: %v", folderInfo["files"])

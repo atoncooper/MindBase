@@ -87,6 +87,30 @@ func TestTierForFailClosedToFreeOnUpstreamError(t *testing.T) {
 	}
 }
 
+// Storage quotas are admin-owned (pay_tier_resource_quota) and loaded from
+// app-pay's /quota-catalog; the YAML quota.* map is only a fallback.
+func TestQuotaForUsesAdminCatalog(t *testing.T) {
+	resources := []map[string]any{
+		{"tier": "FREE", "cloudStorageBytes": 111},
+		{"tier": "VIP", "cloudStorageBytes": 222},
+		{"tier": "SVIP", "cloudStorageBytes": 333},
+		{"tier": "PROMAX", "cloudStorageBytes": 444},
+	}
+	catalogBody, _ := json.Marshal(map[string]any{"resources": resources})
+	q, _ := newTestQuotaService(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/quota-catalog" {
+			_, _ = w.Write(catalogBody)
+			return
+		}
+		_, _ = w.Write([]byte(membershipBody("vip", true)))
+	})
+	quota, tier, err := q.QuotaFor(context.Background(), 42)
+	if err != nil || tier != "vip" || quota != 222 {
+		t.Fatalf("QuotaFor = (%d, %q, %v), want (222, vip, nil)", quota, tier, err)
+	}
+}
+
 // Tier normalization: SVIP/VIP case-insensitive, inactive membership reads
 // as free.
 func TestTierForNormalization(t *testing.T) {

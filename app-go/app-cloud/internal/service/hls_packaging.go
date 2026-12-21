@@ -95,6 +95,18 @@ func (s *HLSService) process(ctx context.Context, job hlsJob) error {
 		s.deletePrefix(context.WithoutCancel(ctx), prefix+"/")
 		return terminalJobErr(errors.New("file purged during upload"))
 	}
+	// Derived storage is charged to the owner's quota (source bytes + HLS).
+	// Record it before publishing the ready status; on accounting failure roll
+	// back this version so a retry does not pile up untracked objects.
+	bytes, serr := dirBytes(outDir)
+	if serr != nil {
+		s.deletePrefix(context.WithoutCancel(ctx), prefix+"/")
+		return transientJobErr(fmt.Errorf("measure derived output: %w", serr))
+	}
+	if derr := s.files.SetDerivedBytes(s.db, job.UID, job.UploadUUID, bytes); derr != nil {
+		s.deletePrefix(context.WithoutCancel(ctx), prefix+"/")
+		return transientJobErr(fmt.Errorf("record derived usage: %w", derr))
+	}
 
 	// Atomic publish: everything the entry playlist references is already in
 	// place under an immutable version prefix before the status flips.
@@ -277,6 +289,26 @@ func runFFmpeg(ctx context.Context, binary string, args []string) error {
 		return fmt.Errorf("%w: %s", err, tail(string(out), 1200))
 	}
 	return nil
+}
+
+// dirBytes sums the sizes of all files produced in one packaging run.
+func dirBytes(dir string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return ierr
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
 }
 
 // uploadDir uploads every object except the entry playlist, then the entry

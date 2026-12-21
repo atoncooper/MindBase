@@ -1,5 +1,6 @@
-# postgres 固定到 database1（ip-172-31-38-145）：docs/kubernetes/04-operations.md §2 数据层节点分工。
-# 换节点时只改下面 hostname；database 节点若打 dedicated=database:NoSchedule 污点，
+# postgres 固定到数据节点（label mindbase.io/database=true）：docs/kubernetes/04-operations.md §2 数据层节点分工。
+# 由 deploy/k8s/bootstrap.sh（或手工 kubectl label node <node> mindbase.io/database=true）给数据节点打标签；
+# 换节点时先备份并处理 PVC（§2.2），再改标签；database 节点若打 dedicated=database:NoSchedule 污点，
 # tolerations 与之配套，无污点时无副作用。
 apiVersion: apps/v1
 kind: StatefulSet
@@ -9,7 +10,7 @@ spec:
   template:
     spec:
       nodeSelector:
-        kubernetes.io/hostname: ip-172-31-38-145
+        mindbase.io/database: "true"
       tolerations:
         - key: dedicated
           operator: Equal

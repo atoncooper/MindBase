@@ -44,6 +44,8 @@ func setupTestDBs(t *testing.T) {
 	mysql.PayDB = openTestSQLite(t,
 		&model.PayOrder{}, &model.PayMembership{}, &model.PayMembershipEvent{},
 		&model.PayCallbackLog{}, &model.PayProduct{}, &model.PayRefundApproval{},
+		&model.PayAiQuotaPlan{}, &model.PayAiQuotaSetting{},
+		&model.PayAiQuotaPolicy{}, &model.PayTierResourceQuota{},
 	)
 	t.Cleanup(func() { mysql.DB, mysql.PayDB = prevMain, prevPay })
 }

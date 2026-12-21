@@ -45,6 +45,9 @@ type Deps struct {
 	// means the corresponding capability is unavailable (503).
 	Summary *service.SummaryService
 	Search  *service.SearchService
+	// Cleanup is the durable vector-cleanup outbox service (soft delete /
+	// internal replace). Nil in wire-only tests.
+	Cleanup *service.AICleanupService
 }
 
 // DocumentPreview proxies the Mongo store (nil-safe).

@@ -112,12 +112,18 @@ func main() {
 	// background-job lease — see internal/joblock).
 	var rdb redis.UniversalClient
 	if strings.TrimSpace(cfg.Redis.URL) == "" {
-		slog.Warn("[REDIS] url not configured — upload sessions disabled and background jobs run WITHOUT the multi-replica lease (single-replica only)")
-	} else if opts, perr := redis.ParseURL(cfg.Redis.URL); perr == nil {
+		slog.Error("[REDIS] url not configured — cloud uploads/sessions require Redis; refusing to start")
+		os.Exit(1)
+	} else if opts, perr := redis.ParseURL(cfg.Redis.URL); perr != nil {
+		slog.Error("[REDIS] invalid url", "err", perr)
+		os.Exit(1)
+	} else {
 		client := redis.NewClient(opts)
 		pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		if perr := client.Ping(pingCtx).Err(); perr != nil {
-			slog.Warn("[REDIS] unavailable at boot — upload sessions disabled and background jobs run WITHOUT the multi-replica lease until it recovers", "err", perr)
+			slog.Error("[REDIS] unavailable at boot — refusing to start (upload sessions cannot work without Redis)", "err", perr)
+			cancel()
+			os.Exit(1)
 		} else {
 			rdb = client
 		}
@@ -142,36 +148,40 @@ func main() {
 		fmt.Fprintf(os.Stderr, "init tier cache: %v\n", err)
 		return
 	}
-	folderCache, err := factory.New[int64, []model.CloudFolder](factory.Config{
-		Backend:    factory.Local,
-		MaxEntries: cfg.Folder.CacheMaxEntries,
-	})
+	folderCache, err := factory.NewWithCost[int64, []model.CloudFolder](factory.Config{
+		Backend:     factory.Local,
+		MaxEntries:  cfg.Folder.CacheMaxEntries,
+		AsyncWrites: true,
+	}, 32<<20, int64(cfg.Folder.CacheMaxEntries)*10, service.EstimateFoldersBytes)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "init folder cache: %v\n", err)
 		return
 	}
 	folderRepo := repo.NewFolderRepo()
 	folderSvc := service.NewFolderService(cfg, db.DB, folderRepo, folderCache)
-	fileListCache, err := factory.New[string, service.FilePage](factory.Config{
-		Backend:    factory.Local,
-		MaxEntries: 50_000,
-	})
+	fileListCache, err := factory.NewWithCost[string, service.FilePage](factory.Config{
+		Backend:     factory.Local,
+		MaxEntries:  5_000,
+		AsyncWrites: true,
+	}, 32<<20, 50_000, service.EstimateFilePageBytes)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "init file list cache: %v\n", err)
 		return
 	}
-	fileSearchCache, err := factory.New[string, []model.CloudFile](factory.Config{
-		Backend:    factory.Local,
-		MaxEntries: 50_000,
-	})
+	fileSearchCache, err := factory.NewWithCost[string, []model.CloudFile](factory.Config{
+		Backend:     factory.Local,
+		MaxEntries:  5_000,
+		AsyncWrites: true,
+	}, 8<<20, 50_000, service.EstimateFileSliceBytes)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "init file search cache: %v\n", err)
 		return
 	}
-	fileDetailCache, err := factory.New[string, service.CachedFile](factory.Config{
-		Backend:    factory.Local,
-		MaxEntries: 50_000,
-	})
+	fileDetailCache, err := factory.NewWithCost[string, service.CachedFile](factory.Config{
+		Backend:     factory.Local,
+		MaxEntries:  20_000,
+		AsyncWrites: true,
+	}, 16<<20, 200_000, service.EstimateCachedFileBytes)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "init file detail cache: %v\n", err)
 		return
@@ -186,6 +196,7 @@ func main() {
 	// A-type orphans (MinIO has object, DB has no row) in batches.
 	go service.RunDeadlineSweeper(ctx, cfg, rdb, uploadSvc)
 	reconciler := service.NewReconciler(db.DB, mc)
+	reconciler.SetHLSPrefix(cfg.HLS.Prefix)
 	// L1 routing: summary generator + graph writer. Both best-effort — the
 	// pipeline tolerates either being absent.
 	docSummary := service.NewSummarizer(cfg.Pipeline.Summary, cfg.Pipeline.Embedding.APIKey, cfg.Pipeline.Embedding.BaseURL)
@@ -207,6 +218,10 @@ func main() {
 	summarySvc := service.NewSummaryService(db.DB, mongoStore)
 	pipe := service.NewPipeline(db.DB, mongoStore, redisPublisher{rdb}, cfg.WSBridge.Channel, quotaSvc,
 		docSummary, cfg.Pipeline.Admission.MaxPerUID, cfg.Pipeline.Admission.MaxQueueDepth)
+	// Durable vector-cleanup outbox: trashed/replaced files must stop being
+	// retrievable by app-ts even when it is temporarily unreachable.
+	cleanupSvc := service.NewAICleanupService(db.DB, pipe)
+	go cleanupSvc.Start(ctx)
 	// AI core: chunking/embedding/vector writes/semantic retrieval live in
 	// app-ts. One client serves both the ingest pipeline (write path) and the
 	// semantic read path; app-cloud itself never chunks, embeds or talks to
@@ -294,6 +309,7 @@ func main() {
 		Attestor:      attestor,
 		Summary:       summarySvc,
 		Search:        searchSvc,
+		Cleanup:       cleanupSvc,
 	})
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	srv := &http.Server{Addr: addr, Handler: handler}
@@ -352,7 +368,7 @@ func runDailyReconciler(cfg *config.Config, rec *service.Reconciler, rdb redis.U
 		defer release()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		n := rec.ReconcileActiveUsers(ctx, 7, 50)
+		n := rec.ReconcileActiveUsers(ctx, 7)
 		// Orphan pass: completed objects with no ledger row. REPORT-ONLY unless
 		// APPCLOUD__ORPHAN__AUTO_DELETE=true; administrators review via
 		// GET /internal/cloud/orphans and delete explicitly.
@@ -413,13 +429,22 @@ func runTrashSweeper(cfg *config.Config, purge *service.PurgeService, rdb redis.
 			}
 			olderThan := time.Now().AddDate(0, 0, -cfg.Trash.PurgeAfterDays)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-			n, err := purge.PurgeExpired(ctx, olderThan, 500)
+			total := 0
+			var err error
+			for {
+				var n int
+				n, err = purge.PurgeExpired(ctx, olderThan, 500)
+				total += n
+				if err != nil || n < 500 || ctx.Err() != nil {
+					break
+				}
+			}
 			cancel()
 			release()
 			if err != nil {
 				slog.Warn("[TRASH_SWEEPER] sweep failed", "err", err)
-			} else if n > 0 {
-				slog.Info("[TRASH_SWEEPER] purged", "count", n)
+			} else if total > 0 {
+				slog.Info("[TRASH_SWEEPER] purged", "count", total)
 			}
 		}
 	}

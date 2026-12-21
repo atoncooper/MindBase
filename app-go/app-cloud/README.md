@@ -9,7 +9,7 @@ MindBase 的云盘权威服务：分块上传与断点续传、文件夹树、�
 
 ## 部署
 
-- Compose：`docker compose up -d app-cloud`（默认主栈已包含）；依赖 MySQL、MinIO；Redis/Mongo 按功能、AI 能力需 app-ts 可达。
+- Compose：`docker compose up -d app-cloud`（默认主栈已包含）；依赖 MySQL、MinIO、Redis（上传会话/配额预占/HLS/清理 outbox；Redis 不可达时服务启动失败）；Mongo 按文档解析能力可选；AI 能力需 app-ts 可达。
 - 多实例：支持 `APP_CLOUD_ATTEST_SECRET` 同值下横向扩展；K8s 默认 2 副本 + HPA（2–6），见 [app-cloud 部署](../../docs/kubernetes/components/app-cloud.md)。
 - 配置：`default.yaml` + `APPCLOUD__` 环境变量；容量/配额、管线 worker 等在配置中调整。
 

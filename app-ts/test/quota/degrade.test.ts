@@ -6,7 +6,8 @@ import {
   historyLimitFor,
   maxOutputTokensFor,
 } from "../../src/utils/degrade.js";
-import { config } from "../../src/config/index.js";
+import { setActiveQuotaCatalog } from "../../src/services/ai-quota-plans.js";
+import { makeTestPlanCatalog } from "./plan-helpers.js";
 
 /**
  * 降级阶梯（L1 省流）的登记/读取与三个取值杠杆：检索条数、历史窗口、
@@ -36,16 +37,11 @@ describe("degrade ladder registry", () => {
   });
 
   it("L1 caps the output budget from config; L0 is unlimited (0)", () => {
-    const saved = config.quota.l1MaxOutputTokens;
-    try {
-      config.quota.l1MaxOutputTokens = 2048;
-      noteTurnLevel("u1", "L1");
-      expect(maxOutputTokensFor("u1")).toBe(2048);
-      noteTurnLevel("u1", "L0");
-      expect(maxOutputTokensFor("u1")).toBe(0);
-      expect(maxOutputTokensFor(undefined)).toBe(0);
-    } finally {
-      config.quota.l1MaxOutputTokens = saved;
-    }
+    setActiveQuotaCatalog(makeTestPlanCatalog({}, 10, { l1MaxOutputTokens: 2048 }));
+    noteTurnLevel("u1", "L1");
+    expect(maxOutputTokensFor("u1")).toBe(2048);
+    noteTurnLevel("u1", "L0");
+    expect(maxOutputTokensFor("u1")).toBe(0);
+    expect(maxOutputTokensFor(undefined)).toBe(0);
   });
 });

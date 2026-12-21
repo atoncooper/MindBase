@@ -99,8 +99,10 @@ admission:
     svip: 4
     promax: 6
 
-# Daily quotas by membership tier. Unreachable app-pay => free (fail-open,
-# never oversell a paid tier).
+# Daily quotas by membership tier. Values here are bootstrap fallbacks only:
+# the admin console owns pay_tier_resource_quota and app-sandbox loads
+# /internal/pay/quota-catalog at runtime. Unreachable app-pay => free
+# (fail-open, never oversell a paid tier).
 quota:
   enabled: true
   appPay:
@@ -212,12 +214,14 @@ artifacts:
     free: 604800             # 7d
     vip: 2592000             # 30d
     svip: 7776000            # 90d
+    promax: 15552000         # 180d (admin catalog is authoritative)
   # Standing per-uid artifact byte cap (0 = unlimited); LRU unpinned artifacts
   # are pruned before an upload that would exceed the cap.
   quotaByTier:
     free: 209715200          # 200 MiB
     vip: 2147483648          # 2 GiB
     svip: 10737418240        # 10 GiB
+    promax: 21474836480      # 20 GiB (admin catalog is authoritative)
   sweepIntervalSeconds: 3600 # TTL/LRU/orphan pass
   orphanDryRun: true         # reconciliation is report-only unless ops opts in
 

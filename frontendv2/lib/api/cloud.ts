@@ -99,6 +99,13 @@ export interface CloudUploadInitParams {
     fileSize: number;
     mimeType: string;
     folderId?: number | null;
+    /** Ask the backend to skip signing every chunk up front. */
+    lazyPresign?: boolean;
+}
+
+export interface CloudUploadPresignResponse {
+    uploadUuid: string;
+    chunks: CloudPresignedUrlItem[];
 }
 
 export interface CloudPresignedUrlItem {
@@ -354,10 +361,12 @@ export interface CloudShareView {
 }
 
 export interface CloudShareInfoResponse {
-    fileName: string;
-    fileSize: number;
-    mimeType: string;
+    fileName?: string;
+    fileSize?: number;
+    mimeType?: string;
     requiresCode: boolean;
+    /** 提取码已通过（或无提取码）；false 时目标元数据/文件列表被隐藏 */
+    authorized?: boolean;
     createdAt: string | null;
     expiresAt: string | null;
     /** 浏览器设备证明挑战（签名 + token 绑定 + 10 分钟时效） */
@@ -598,6 +607,13 @@ export const cloudApi = {
             method: "POST",
             headers: getAuthHeaders(),
             body: JSON.stringify(data),
+        }),
+
+    presignChunks: (uploadUuid: string, chunks: number[]) =>
+        request<CloudUploadPresignResponse>(`/cloud/upload/${uploadUuid}/presign`, {
+            method: "POST",
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ chunks }),
         }),
 
     completeUpload: (uploadUuid: string, parts: CloudUploadPart[]) =>
@@ -871,8 +887,9 @@ export const cloudApi = {
     // 必须同源相对路径：分享页访客来自任意域名/IP（链接用 SHARE_DOMAIN 生成），
     // request() 的 API_BASE_URL 是构建期固化的部署地址，远程访客会打到自己
     // 的 localhost。X-Requested-With 让 nginx 把 XHR 分发到 app-cloud。
-    getSharedInfo: async (token: string) => {
-        const res = await fetch(`${API_PREFIX}/cloud/s/${encodeURIComponent(token)}`, {
+    getSharedInfo: async (token: string, code?: string) => {
+        const qs = code && code.trim() ? `?code=${encodeURIComponent(code.trim())}` : "";
+        const res = await fetch(`${API_PREFIX}/cloud/s/${encodeURIComponent(token)}${qs}`, {
             headers: { "X-Requested-With": "XMLHttpRequest" },
         });
         if (!res.ok) {
@@ -930,6 +947,7 @@ export const cloudApi = {
             fileSize: file.size,
             mimeType: file.type || "application/octet-stream",
             folderId,
+            lazyPresign: true,
         });
 
         // 2. Upload each chunk to MinIO with real-time byte progress via XHR
@@ -940,7 +958,7 @@ export const cloudApi = {
 
         try {
             let totalUploaded = 0;
-            for (const chunk of init.presignedUrls) {
+            const uploadChunk = async (chunk: CloudPresignedUrlItem) => {
                 const start = chunk.chunkIndex * init.chunkSize;
                 const end = Math.min(start + chunk.chunkSize, file.size);
                 const blob = file.slice(start, end);
@@ -976,6 +994,27 @@ export const cloudApi = {
                     xhr.ontimeout = () => reject(new Error(`Chunk ${chunk.chunkIndex} timeout`));
                     xhr.send(blob);
                 });
+            };
+
+            // New backends return no URLs from init; sign 32 chunks at a time.
+            // Older backends still return all URLs, so keep that path working.
+            if (init.presignedUrls.length > 0) {
+                for (const chunk of init.presignedUrls) {
+                    await uploadChunk(chunk);
+                }
+            } else {
+                const BATCH = 32;
+                for (let startIndex = 0; startIndex < init.chunkCount; startIndex += BATCH) {
+                    const indices: number[] = [];
+                    const endIndex = Math.min(startIndex + BATCH, init.chunkCount);
+                    for (let i = startIndex; i < endIndex; i++) {
+                        indices.push(i);
+                    }
+                    const batch = await cloudApi.presignChunks(init.uploadUuid, indices);
+                    for (const chunk of batch.chunks) {
+                        await uploadChunk(chunk);
+                    }
+                }
             }
         } finally {
             clearInterval(heartbeatInterval);

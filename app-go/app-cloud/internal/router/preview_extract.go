@@ -30,6 +30,11 @@ import (
 // would exhaust the API process's memory (the pipeline worker has its own cap).
 const previewExtractMaxBytes = 50 << 20
 
+// previewExtractSlots bounds concurrent on-demand whole-object previews. Each
+// request can hold up to previewExtractMaxBytes in memory; without a cap, a
+// burst of previews could exhaust the API process.
+var previewExtractSlots = make(chan struct{}, 2)
+
 // objectFetcher fetches one stored object. *minio.Client.GetObject satisfies it;
 // tests inject an in-memory fake so no MinIO is needed.
 type objectFetcher func(ctx context.Context, objectKey string) ([]byte, error)
@@ -48,6 +53,12 @@ func extractPreviewFromObject(ctx context.Context, f *model.CloudFile, fetch obj
 		return "", false
 	}
 	if fetch == nil {
+		return "", false
+	}
+	select {
+	case previewExtractSlots <- struct{}{}:
+		defer func() { <-previewExtractSlots }()
+	case <-ctx.Done():
 		return "", false
 	}
 	data, err := fetch(ctx, f.ObjectKey)

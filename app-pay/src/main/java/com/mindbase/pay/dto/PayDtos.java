@@ -122,6 +122,23 @@ public final class PayDtos {
     public record ComparisonRow(String feature, String free, String vip, String svip, String promax) {
     }
 
+    /** One tier's AI Credits allowance (backend-owned; loaded by app-ts and the membership page). */
+    public record AiQuotaPlanView(String tier, double priceYuan, long fiveHourTokens, long dailyTokens,
+                                   long monthlyTokens, int codingPlanDailyTurns) {
+    }
+
+    /** Full catalog: per-tier allowances plus the reference price used for the yuan-value display. */
+    public record AiQuotaPlanCatalog(double referencePricePerMTok, List<AiQuotaPlanView> plans,
+                                     JsonNode policy, List<TierResourceQuotaView> resources) {
+    }
+
+    /** Per-tier cloud + sandbox quotas (V14; admin-editable). */
+    public record TierResourceQuotaView(String tier, long cloudStorageBytes, long sandboxAcademicRun,
+                                        long sandboxConcurrent, long sandboxCpuSeconds,
+                                        long sandboxArtifactBytes, long sandboxWorkspaceBytes,
+                                        long sandboxArtifactQuotaBytes, long sandboxArtifactTtlSeconds) {
+    }
+
     public record MockConfirmRequest(
             @NotBlank @Size(max = 64) @Pattern(regexp = "^PO[A-Za-z0-9]{1,62}$",
                     message = "orderNo must match PO[A-Za-z0-9]{1,62}") String orderNo) {

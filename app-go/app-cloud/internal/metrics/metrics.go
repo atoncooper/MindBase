@@ -75,6 +75,11 @@ var (
 		Name: "appcloud_vectorize_runs_total",
 		Help: "Vectorize pipeline runs by terminal outcome.",
 	}, []string{"result"}) // done | failed | panic
+
+	AICleanup = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "appcloud_ai_cleanup_total",
+		Help: "AI derivative cleanup outbox outcomes (vector delete after trash/replace).",
+	}, []string{"result"}) // done | error
 	PipelineClaimed = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "appcloud_pipeline_claimed",
 		Help: "Outbox tasks currently claimed by this replica.",

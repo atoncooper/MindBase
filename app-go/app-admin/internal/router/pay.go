@@ -55,6 +55,16 @@ func (r *Router) registerPayRoutes(api *gin.RouterGroup) {
 	pay.PUT("/products/:id", requireAdmin(), r.apiPayProductUpdate)
 	pay.DELETE("/products/:id", requireAdmin(), r.apiPayProductDelete)
 
+	// Membership AI Credits allowance (membership policy, backend-owned).
+	// Reads are viewer+; writes change what every member of a tier receives, so
+	// they are admin-only and audited.
+	pay.GET("/ai-quota-plans", r.apiPayAiQuotaPlans)
+	pay.PUT("/ai-quota-plans", requireAdmin(), r.apiPayAiQuotaUpdate)
+	pay.GET("/ai-quota-policy", r.apiPayAiQuotaPolicy)
+	pay.PUT("/ai-quota-policy", requireAdmin(), r.apiPayAiQuotaPolicyUpdate)
+	pay.GET("/tier-resource-quotas", r.apiPayTierResourceQuotas)
+	pay.PUT("/tier-resource-quotas", requireAdmin(), r.apiPayTierResourceQuotasUpdate)
+
 	// Fund write: compensation grant (admin only).
 	pay.POST("/grants", requireAdmin(), r.apiPayGrant)
 
@@ -382,6 +392,140 @@ func productError(c *gin.Context, err error, what string) {
 	var pe *service.PayProductError
 	if errors.As(err, &pe) {
 		detail(c, pe.Status, pe.Msg)
+		return
+	}
+	serverError(c, err, what)
+}
+
+// ── membership AI Credits allowance (pay_ai_quota_plan) ─────────────────
+
+// apiPayAiQuotaPlans GET /api/pay/ai-quota-plans — four tier rows + reference
+// price, viewer+. Missing rows are synthesized as zeros so a fresh database
+// can be filled from the console.
+func (r *Router) apiPayAiQuotaPlans(c *gin.Context) {
+	if r.quotaPlans == nil {
+		detail(c, http.StatusServiceUnavailable, "支付管理未配置")
+		return
+	}
+	result, err := r.quotaPlans.Get()
+	if err != nil {
+		serverError(c, err, "pay ai quota plans")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// apiPayAiQuotaUpdate PUT /api/pay/ai-quota-plans — full replacement of the
+// four tier rows + reference price. Admin-only; writes admin_audit
+// (pay_ai_quota_update) and a JSONL AI_QUOTA_UPDATED line.
+func (r *Router) apiPayAiQuotaUpdate(c *gin.Context) {
+	if r.quotaPlans == nil {
+		detail(c, http.StatusServiceUnavailable, "支付管理未配置")
+		return
+	}
+	var req dto.PayAiQuotaCatalogWriteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	operator := operatorOf(c)
+	if operator == "" {
+		detail(c, http.StatusUnauthorized, "operator identity missing")
+		return
+	}
+	result, err := r.quotaPlans.Update(operator, req)
+	if err != nil {
+		var qe *service.PayAiQuotaError
+		if errors.As(err, &qe) {
+			detail(c, qe.Status, qe.Msg)
+			return
+		}
+		serverError(c, err, "pay ai quota update")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// apiPayAiQuotaPolicy GET /api/pay/ai-quota-policy — AI quota policy JSON.
+func (r *Router) apiPayAiQuotaPolicy(c *gin.Context) {
+	if r.quotaPlans == nil {
+		detail(c, http.StatusServiceUnavailable, "支付管理未配置")
+		return
+	}
+	result, err := r.quotaPlans.GetPolicy()
+	if err != nil {
+		payQuotaError(c, err, "pay ai quota policy")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// apiPayAiQuotaPolicyUpdate PUT /api/pay/ai-quota-policy — full replacement.
+func (r *Router) apiPayAiQuotaPolicyUpdate(c *gin.Context) {
+	if r.quotaPlans == nil {
+		detail(c, http.StatusServiceUnavailable, "支付管理未配置")
+		return
+	}
+	var req dto.PayAiQuotaPolicy
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	operator := operatorOf(c)
+	if operator == "" {
+		detail(c, http.StatusUnauthorized, "operator identity missing")
+		return
+	}
+	result, err := r.quotaPlans.UpdatePolicy(operator, req)
+	if err != nil {
+		payQuotaError(c, err, "pay ai quota policy update")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// apiPayTierResourceQuotas GET /api/pay/tier-resource-quotas — cloud + sandbox quotas.
+func (r *Router) apiPayTierResourceQuotas(c *gin.Context) {
+	if r.quotaPlans == nil {
+		detail(c, http.StatusServiceUnavailable, "支付管理未配置")
+		return
+	}
+	result, err := r.quotaPlans.GetTierResources()
+	if err != nil {
+		payQuotaError(c, err, "pay tier resource quotas")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// apiPayTierResourceQuotasUpdate PUT /api/pay/tier-resource-quotas — replace four rows.
+func (r *Router) apiPayTierResourceQuotasUpdate(c *gin.Context) {
+	if r.quotaPlans == nil {
+		detail(c, http.StatusServiceUnavailable, "支付管理未配置")
+		return
+	}
+	var req dto.PayTierResourceQuotaUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	operator := operatorOf(c)
+	if operator == "" {
+		detail(c, http.StatusUnauthorized, "operator identity missing")
+		return
+	}
+	result, err := r.quotaPlans.UpdateTierResources(operator, req)
+	if err != nil {
+		payQuotaError(c, err, "pay tier resource quotas update")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+func payQuotaError(c *gin.Context, err error, what string) {
+	var qe *service.PayAiQuotaError
+	if errors.As(err, &qe) {
+		detail(c, qe.Status, qe.Msg)
 		return
 	}
 	serverError(c, err, what)

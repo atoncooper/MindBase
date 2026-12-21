@@ -86,6 +86,16 @@ kubectl kustomize deploy/k8s | grep '^kind:' | sort | uniq -c
 | 4 | 按[部署与验收](03-deploy-and-verify.md)应用清单并等待就绪 | PVC 已绑定，入口地址已分配，完成[用户操作验收](../deploy/verification.md) |
 | 5 | 按[运维手册](04-operations.md)准备备份、监控和回滚 | 已验证恢复流程并记录版本 |
 
+**最快路径（推荐）**：完成[前置条件](01-prerequisites.md)的集群/镜像准备后，一条命令完成第 2–4 步：
+
+```bash
+bash deploy/k8s/bootstrap.sh                 # 最小部署（不含沙箱）
+bash deploy/k8s/bootstrap.sh --with-sandbox  # 含沙箱（先安装 OpenSandbox，见 40-sandbox/README.md）
+bash deploy/k8s/bootstrap.sh --database-node <node>  # 多节点集群指定数据层节点
+```
+
+脚本自动生成 `.env.k8s`（Redis 明文、Mongo 去 TLS）、检查/生成开发证书、创建全部 Secret/ConfigMap、给数据节点打 `mindbase.io/database=true` 标签并 `kubectl apply -k`。默认使用 `deploy/k8s-overlays/minimal`（不含 `app-sandbox`、`app-ts SANDBOX__ENABLED=false`）。下表保留手工路径，便于理解每一步。
+
 已有集群升级请直接阅读第 5 步。不要重新生成数据库密码、主密钥或沙箱运行时密钥。工作负载未就绪时，先按[排障指南](05-troubleshooting.md)检查事件和初始化容器。
 
 ## 5. 环境变量与配置原则
@@ -107,7 +117,7 @@ K8s 与 Compose 使用同一套服务配置约定：
 - **AI 网关二选一**：
   - **外部/独立 Higress（默认）**：`mindbase-defaults` 的 `AI_GATEWAY__BASE_URL` 是 `http://higress:8080/v1`；app-ts/app-cloud 均把 Secret 同名键作为 optional 覆盖，因此在 `mindbase-env`/`.env.k8s` 设置外部地址后重启两者即可（或直接改 `mindbase-defaults`）。外部网关的消费者 key 与 Secret 的 `AI_GATEWAY__API_KEY` 一致。
   - **集群内 Higress**：取消 `deploy/k8s/kustomization.yaml` 中 `30-apps/higress.yaml` 的注释并 apply；`kubectl -n mind-base port-forward svc/higress 18081:8001` 配置 Provider、路由 `/v1` 与 `/api/v1`、consumer `mindbase-backend`；数据落 PVC `higress-data`。详见 [components/higress.md](components/higress.md)。
-- **沙箱开关**：`app-ts` 清单默认 `SANDBOX__ENABLED=true` 且 `SANDBOX__BASE_URL=http://apisix:9080/internal/sandbox`。不部署沙箱时把 `SANDBOX__ENABLED` 改为 `false` 并注释 `30-apps/app-sandbox.yaml`；不要只删 `app-sandbox` 而仍让 `app-ts` 指向它。
+- **沙箱开关**：base 清单包含 `app-sandbox` 且 `app-ts` 默认 `SANDBOX__ENABLED=true`（`SANDBOX__BASE_URL=http://apisix:9080/internal/sandbox`）。`bootstrap.sh` 默认应用 `deploy/k8s-overlays/minimal`（不含 `app-sandbox`、`app-ts SANDBOX__ENABLED=false`）；启用沙箱时先安装 OpenSandbox，再用 `--with-sandbox`（或手工 `kubectl apply -k deploy/k8s`）。不要只删 `app-sandbox` 而仍让 `app-ts` 指向它。
 
 ## 7. 部署后验证、运维与排障
 

@@ -2,7 +2,9 @@ import { config } from "../config/index.js";
 import { createLogger } from "../logger.js";
 import type { PostgresConnection } from "../infra/postgres.js";
 import { GatewayEmbeddings } from "../llm/embeddings.js";
+import { isAiGatewayConfigured } from "../llm/provider.js";
 import { ChunkEmbeddingCache } from "./embedding-cache.js";
+import { createGatewayNodeSummarizer } from "./node-index.js";
 import { PgVectorStore } from "./pgvector-store.js";
 import { RAGService } from "./service.js";
 
@@ -60,10 +62,21 @@ export async function createRAGService(postgres: PostgresConnection | null): Pro
     if (cache.enabled) embeddingCache = cache;
   }
 
-  const rag = new RAGService(embeddings, store, embeddingCache);
+  const nodesEnabled = Boolean(config.vector.nodes?.enabled);
+  const nodeSummarizer =
+    nodesEnabled && isAiGatewayConfigured() ? createGatewayNodeSummarizer() : undefined;
+  if (nodesEnabled && !nodeSummarizer) {
+    log.warn("[RAG] node summaries disabled (AI gateway key missing); section nodes still route by title/body");
+  }
+  const rag = new RAGService(
+    embeddings,
+    store,
+    embeddingCache,
+    nodesEnabled ? { nodes: nodeSummarizer ? { summarizer: nodeSummarizer } : {} } : undefined,
+  );
   if (store.available) {
     log.info(
-      `[RAG] initialized store=pgvector table=${store.table} dim=${dim} lexical=${config.vector.lexical.enabled} embeddingCache=${embeddingCache !== undefined}`,
+      `[RAG] initialized store=pgvector table=${store.table} dim=${dim} lexical=${config.vector.lexical.enabled} embeddingCache=${embeddingCache !== undefined} nodes=${nodesEnabled} nodeSummary=${nodeSummarizer !== undefined}`,
     );
   }
   return rag;

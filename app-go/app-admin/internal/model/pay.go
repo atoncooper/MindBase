@@ -116,6 +116,55 @@ type PayProduct struct {
 
 func (PayProduct) TableName() string { return "pay_product" }
 
+// PayAiQuotaPlan maps pay_ai_quota_plan (app-pay Flyway V13). The AI Credits
+// allowance per membership tier is membership policy owned by app-pay; the
+// console only edits the four rows (README / pay_ai_quota_*).
+type PayAiQuotaPlan struct {
+	Tier                 string    `gorm:"column:tier;type:varchar(16);primaryKey"`
+	FiveHourTokens       int64     `gorm:"column:five_hour_tokens;not null"`
+	DailyTokens          int64     `gorm:"column:daily_tokens;not null"`
+	MonthlyTokens        int64     `gorm:"column:monthly_tokens;not null"`
+	CodingPlanDailyTurns int       `gorm:"column:coding_plan_daily_turns;not null"`
+	UpdatedAt            time.Time `gorm:"column:updated_at;not null"`
+}
+
+func (PayAiQuotaPlan) TableName() string { return "pay_ai_quota_plan" }
+
+// PayAiQuotaSetting maps the singleton pay_ai_quota_setting row (V13).
+type PayAiQuotaSetting struct {
+	ID                    int       `gorm:"column:id;primaryKey"`
+	ReferencePricePerMtok float64   `gorm:"column:reference_price_per_mtok;not null"`
+	UpdatedAt             time.Time `gorm:"column:updated_at;not null"`
+}
+
+func (PayAiQuotaSetting) TableName() string { return "pay_ai_quota_setting" }
+
+// PayAiQuotaPolicy maps the singleton pay_ai_quota_policy row (V14).
+type PayAiQuotaPolicy struct {
+	ID         int       `gorm:"column:id;primaryKey"`
+	PolicyJSON string    `gorm:"column:policy_json;type:longtext;not null"`
+	UpdatedAt  time.Time `gorm:"column:updated_at;not null"`
+}
+
+func (PayAiQuotaPolicy) TableName() string { return "pay_ai_quota_policy" }
+
+// PayTierResourceQuota maps pay_tier_resource_quota (V14): per-tier cloud +
+// sandbox quotas. app-cloud and app-sandbox load these at runtime.
+type PayTierResourceQuota struct {
+	Tier                      string    `gorm:"column:tier;type:varchar(16);primaryKey"`
+	CloudStorageBytes         int64     `gorm:"column:cloud_storage_bytes;not null"`
+	SandboxAcademicRun        int64     `gorm:"column:sandbox_academic_run;not null"`
+	SandboxConcurrent         int64     `gorm:"column:sandbox_concurrent;not null"`
+	SandboxCpuSeconds         int64     `gorm:"column:sandbox_cpu_seconds;not null"`
+	SandboxArtifactBytes      int64     `gorm:"column:sandbox_artifact_bytes;not null"`
+	SandboxWorkspaceBytes     int64     `gorm:"column:sandbox_workspace_bytes;not null"`
+	SandboxArtifactQuotaBytes int64     `gorm:"column:sandbox_artifact_quota_bytes;not null"`
+	SandboxArtifactTtlSeconds int64     `gorm:"column:sandbox_artifact_ttl_seconds;not null"`
+	UpdatedAt                 time.Time `gorm:"column:updated_at;not null"`
+}
+
+func (PayTierResourceQuota) TableName() string { return "pay_tier_resource_quota" }
+
 // PayRefundApproval maps pay_refund_approval (V4 migration): 退款双人复核请求
 // （maker-checker）。Read-only here — approve/reject go through app-pay's
 // internal endpoints so the fund write, its audit trail and the approval-table

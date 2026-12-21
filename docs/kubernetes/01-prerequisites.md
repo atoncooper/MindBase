@@ -17,7 +17,7 @@
 
 ## 2. 节点角色与容量
 
-base 清单的数据层由 `components/node-split` 固定到 hostname `ip-172-31-38-145`（见 [node-split patches](../../deploy/k8s/components/node-split/patches)）。实际集群节点名不同，首次部署前必须改这些 patch，或注释 `kustomization.yaml` 的 `components: [components/node-split]`（详见 [04-operations.md](04-operations.md) 与 [README 最短部署路径](README.md#4-最短部署路径)）；否则 6 个数据 StatefulSet 会因 hostname 不存在而 Pending。
+base 清单的数据层由 `components/node-split` 固定到带 label `mindbase.io/database=true` 的节点（见 [node-split patches](../../deploy/k8s/components/node-split/patches)）。首次部署前给选定的数据节点打这个标签即可，无需修改清单：`bash deploy/k8s/bootstrap.sh` 会自动完成（单节点默认选它；多节点用 `--database-node <node>`）。手工部署时执行 `kubectl label node <db-node> mindbase.io/database=true --overwrite`，否则 6 个数据 StatefulSet 会一直 Pending（详见 [04-operations.md](04-operations.md) §2）。
 
 推荐最小拓扑：
 
@@ -29,7 +29,7 @@ base 清单的数据层由 `components/node-split` 固定到 hostname `ip-172-31
 
 - **资源下限参考**：应用 Pod requests 合计约 2–3 CPU / 3–4 GiB（不含 OpenSandbox）；数据层 requests 约 1 CPU / 2.5 GiB，但实际磁盘按 PVC：MySQL 10Gi + app-pay 10Gi + Postgres 20Gi + Mongo 10Gi + Redis 5Gi + MinIO 20Gi +（可选）Higress 5Gi。
 - **OpenSandbox**：prod profile 控制面约 server 1×(1C/2G)、gateway 3×(0.5C/0.5G)、controller 2×(0.2C/0.25G)；`pool-python` 每个 sandbox Pod request 0.25C/256Mi、上限 2C/2Gi，`poolMax: 10` 时建议至少预留 2.5 CPU / 2.5 GiB 给 sandbox Pods。小集群用 `--profile dev`（详见 [components/opensandbox.md](components/opensandbox.md)）。
-- **节点标签/污点**：若数据库节点设置 `dedicated=database:NoSchedule`，node-split patches 已带对应 toleration；无污点时 toleration 无副作用。应用节点无需打标签；只需确保数据库节点 hostname 与 patch 一致。
+- **节点标签/污点**：数据节点必须带 label `mindbase.io/database=true`（只给一个节点打）；可选再打污点 `kubectl taint node <db-node> dedicated=database:NoSchedule --overwrite`；node-split patches 已带对应 toleration，无污点时 toleration 无副作用。应用节点无需打标签。
 - **反亲和/拓扑**：`openresty`、`apisix`、`app-cloud`、OpenSandbox gateway/controller 已带 `topologySpreadConstraints`（`ScheduleAnyway`，节点不足时不阻塞）；多节点集群自动分散。
 
 ## 3. 镜像与版本固定
@@ -55,7 +55,7 @@ docker build -t atoncooper/mind-base-app-ts:latest -f app-ts/Dockerfile .
 - **Required DNS names / 内部地址**（清单已配置）：`mysql`、`app-pay-mysql`、`mongo`、`redis`、`minio`、`postgres`、`app-ts`、`app-user`、`app-cloud`、`app-content`、`app-content-mcp`、`app-pay`、`app-sandbox`、`apisix`、`frontend`、`nginx`、`higress`。
 - **K8s 内网协议矩阵（目标拓扑）**：
 
-> **当前限制：共享网关配置尚未完成 K8s HTTP 拓扑适配**。K8s 与 Compose 共用的 `openresty/` 与 `apisix/` 配置仍按 Compose 的 HTTPS 上游编写（例如 OpenResty 的 `frontend`/`app-cloud`/`app-user` 上游仍为 HTTPS，APISIX 的 upstream 与 forward-auth 仍指向 `https://app-ts:8000`/`https://app-user:8006`），而 K8s 应用实际以 HTTP 监听。下表描述的是 **K8s 目标拓扑**，不代表当前清单已逐项生效；在网关配置适配合入前，请按当前共享网关配置核对并按需修改/覆盖，勿直接照表上线。
+> **拓扑适配已内置**：K8s 与 Compose 共用 `openresty/`、`apisix/` 源配置（按 Compose 的 HTTPS 内网编写），K8s 清单在运行时做定向改写，无需手工改共享配置：APISIX 通过 `APISIX_TOPOLOGY=k8s` 让 `render-config.sh` 把 app-ts/app-user/app-cloud 的 upstream scheme、主动健康检查类型与 forward-auth 地址改为 HTTP；OpenResty 在 Pod 启动脚本里把 `nginx.conf` 的 `frontend`/`minio`/`app-cloud`/`app-user` 上游改写为 K8s 的 HTTP 端口。其余上游（app-content、app-pay 为 HTTPS）不变。修改共享网关配置时请同时检查这两处改写（见 `apisix/render-config.sh`、`deploy/k8s/30-apps/openresty.yaml`）。下表是 K8s 当前拓扑。
 
 | 调用方 → 被调方 | 协议/地址 | 说明 |
 |---|---|---|

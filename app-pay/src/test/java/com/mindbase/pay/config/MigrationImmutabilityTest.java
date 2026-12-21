@@ -43,7 +43,9 @@ class MigrationImmutabilityTest {
             Map.entry("9", "c2e6dbb90fc97bfeb9ccb24172807fc8e367f635d66f75e723f76ce4380d33e1"),
             Map.entry("10", "62f13f366c9e46e5e40bb8a851dd8e6c0266ce21ef31273e281892914a4669b2"),
             Map.entry("11", "b8deb242bb76ac6fdf2267c0f915c0f58caaf271503c59f1c8993a4cc43be552"),
-            Map.entry("12", "1f1766bfc8fa77fe148e36bd8512e7f604a8ef6599a391a53714642c22f6b838"));
+            Map.entry("12", "1f1766bfc8fa77fe148e36bd8512e7f604a8ef6599a391a53714642c22f6b838"),
+            Map.entry("13", "134dd0c2faf0452d3e3ab39f852db34fcab4dd2045baa320a336ee2420812766"),
+            Map.entry("14", "6b5c7d1dec6cfc3f01742d5c9e8af4c635fc2f76ec3204482108329dff26a26b"));
 
     @Test
     void releasedMigrationsAreImmutable() throws IOException {

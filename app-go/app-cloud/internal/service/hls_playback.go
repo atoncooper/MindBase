@@ -208,24 +208,16 @@ func (s *HLSService) RevokeTokens(ctx context.Context, uploadUUID string) {
 // file: versioned playlists/segments, status, retry/queue entries and tokens.
 // It also leaves a short-lived tombstone so a worker that already downloaded
 // the source cannot re-upload objects after the purge.
-func (s *HLSService) DeleteAssets(ctx context.Context, uid int64, uploadUUID string) {
+func (s *HLSService) DeleteAssets(ctx context.Context, uid int64, uploadUUID string) error {
 	if s == nil || s.rdb == nil || uploadUUID == "" {
-		return
+		return nil
 	}
 	_ = s.rdb.Set(ctx, hlsGonePfx+uploadUUID, "1", hlsGoneTTL).Err()
 
 	base := s.basePrefix(uid, uploadUUID)
-	keys := make([]string, 0, 64)
-	for obj := range s.minio.ListPrefix(ctx, base+"/") {
-		keys = append(keys, obj.Key)
-		if len(keys) >= 5000 {
-			break
-		}
-	}
-	if len(keys) > 0 {
-		if err := s.minio.RemoveObjects(ctx, keys); err != nil {
-			slog.Warn("[HLS] asset delete failed", "upload_uuid", uploadUUID, "objects", len(keys), "err", err)
-		}
+	if err := s.deletePrefixAll(ctx, base+"/"); err != nil {
+		slog.Warn("[HLS] asset delete failed", "upload_uuid", uploadUUID, "err", err)
+		return err
 	}
 
 	body := jobMember(hlsJob{UID: uid, UploadUUID: uploadUUID})
@@ -236,7 +228,14 @@ func (s *HLSService) DeleteAssets(ctx context.Context, uid int64, uploadUUID str
 	pipe.LRem(ctx, hlsQueueKey, 0, body)
 	_, _ = pipe.Exec(ctx)
 	s.RevokeTokens(ctx, uploadUUID)
-	slog.Info("[HLS] assets deleted", "upload_uuid", uploadUUID, "objects", len(keys))
+	if s.files != nil && s.db != nil {
+		if err := s.files.SetDerivedBytes(s.db, uid, uploadUUID, 0); err != nil {
+			slog.Warn("[HLS] derived usage release failed", "upload_uuid", uploadUUID, "err", err)
+			return err
+		}
+	}
+	slog.Info("[HLS] assets deleted", "upload_uuid", uploadUUID)
+	return nil
 }
 
 // ── worker ───────────────────────────────────────────────────────────

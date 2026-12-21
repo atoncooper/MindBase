@@ -31,6 +31,9 @@ const ACTION_META: Record<string, { label: string; color: string }> = {
   pay_product_update: { label: "修改商品", color: "blue" },
   pay_product_disable: { label: "下架商品", color: "orange" },
   pay_product_delete: { label: "删除商品", color: "red" },
+  pay_ai_quota_update: { label: "修改会员 AI 额度", color: "blue" },
+  pay_ai_quota_policy_update: { label: "修改会员 AI 策略", color: "blue" },
+  pay_tier_resource_quota_update: { label: "修改云盘/沙箱额度", color: "blue" },
   account_create: { label: "新建账户", color: "cyan" },
   account_password_reset: { label: "重置账户密码", color: "gold" },
   account_delete: { label: "删除账户", color: "red" },
@@ -73,6 +76,9 @@ const ACTION_OPTIONS = [
   { value: "pay_product_update", label: "修改商品" },
   { value: "pay_product_disable", label: "下架商品" },
   { value: "pay_product_delete", label: "删除商品" },
+  { value: "pay_ai_quota_update", label: "修改会员 AI 额度" },
+  { value: "pay_ai_quota_policy_update", label: "修改会员 AI 策略" },
+  { value: "pay_tier_resource_quota_update", label: "修改云盘/沙箱额度" },
   { value: "account_create", label: "新建账户" },
   { value: "account_password_reset", label: "重置账户密码" },
   { value: "account_delete", label: "删除账户" },
@@ -99,6 +105,9 @@ const TARGET_TYPE_LABEL: Record<string, string> = {
   admin_user: "账户",
   pay_refund: "退款单",
   pay_product: "商品",
+  pay_ai_quota: "会员 AI 额度",
+  pay_ai_quota_policy: "会员 AI 策略",
+  pay_tier_resource_quota: "云盘/沙箱额度",
   mcp_key: "MCP 密钥",
   session: "会话",
   sandbox_execution: "沙箱执行",
@@ -391,6 +400,18 @@ function prettyDetail(item: AuditItem): string {
     case "pay_product_disable":
     case "pay_product_delete":
       return productAuditDetail(item.action, raw);
+    case "pay_ai_quota_update": {
+      const after = raw.match(/after=(\{.*\})$/)?.[1];
+      return after ? "更新会员 AI 额度 · " + after : raw || "更新会员 AI 额度";
+    }
+    case "pay_ai_quota_policy_update": {
+      const after = raw.match(/after=(\{.*\})$/)?.[1];
+      return after ? "更新会员 AI 策略 · " + after : raw || "更新会员 AI 策略";
+    }
+    case "pay_tier_resource_quota_update": {
+      const after = raw.match(/after=(\{.*\})$/)?.[1];
+      return after ? "更新云盘/沙箱额度 · " + after : raw || "更新云盘/沙箱额度";
+    }
     case "mcp_key_create":
     case "mcp_key_update":
     case "mcp_key_disable":

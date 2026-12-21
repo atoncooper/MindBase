@@ -5,15 +5,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"app-cloud/internal/config"
 	"app-cloud/internal/infra/minio"
 	"app-cloud/internal/metrics"
 	"app-cloud/internal/model"
+	"app-cloud/internal/pipeline"
 	"app-cloud/internal/repo"
 	"app-cloud/internal/utils"
 
@@ -21,19 +24,33 @@ import (
 	"gorm.io/gorm"
 )
 
-// Upload constants — MUST match the Python backend's values: clients rely on
-// the chunk size and the presigned URL shape.
+// Upload defaults — clients rely on the chunk size and the presigned URL shape.
+// The active values come from cfg.Upload (chunk_size / max_file_size /
+// heartbeat_ttl / upload_meta_ttl); these constants are only fallbacks for an
+// unset config.
 const (
-	chunkSize     = int64(10 * 1024 * 1024) // 10 MB
-	maxFileSize   = int64(5 * 1024 * 1024 * 1024)
-	heartbeatTTL  = 300  // seconds
-	uploadMetaTTL = 3600 // seconds
+	defaultChunkSize     = int64(10 * 1024 * 1024) // 10 MB
+	defaultMaxFileSize   = int64(5 * 1024 * 1024 * 1024)
+	defaultHeartbeatTTL  = 300  // seconds
+	defaultUploadMetaTTL = 3600 // seconds
 )
 
 // redis key helpers — same namespace as the Python backend
 // (k("cloud","upload",uuid) → "mind-base:cloud:upload:{uuid}").
 const uploadKeyPrefix = "mind-base:cloud:upload:"
 const heartbeatKeyPrefix = "mind-base:cloud:heartbeat:"
+
+// Multipart-upload bookkeeping, kept longer than the upload session so the
+// sweeper can AbortMultipartUpload after the session/meta has expired. MinIO
+// does not list incomplete parts as objects; without this record an abandoned
+// upload's parts leak forever.
+const uploadMPUPrefix = "mind-base:cloud:upload:mpu:"
+const uploadMPUTTL = 7 * 24 * time.Hour
+
+type uploadMPUMeta struct {
+	ObjectKey string `json:"object_key"`
+	UploadID  string `json:"upload_id"`
+}
 
 // Upload deadline queue: SHARDED Redis ZSETs (durable, no keyspace pub/sub).
 // init schedules <uid>:<upload_uuid> with score = deadline ms; heartbeat/resume
@@ -119,14 +136,39 @@ func extFromMime(mime string) string {
 	return ".bin"
 }
 
-// ASRStatusForMime — the initial asr_status of a freshly completed upload:
-// only video/audio can be transcribed, everything else starts as
-// not_supported so the UI never shows a pending badge that cannot resolve.
-func ASRStatusForMime(mime string) string {
+// previewableMime mirrors the share/viewer inline policy. Only these declared
+// types may be rendered by browsers; they are the ones worth sniffing because
+// a mislabelled HTML/SVG file must never become an inline document.
+func previewableMime(mime string) bool {
 	m := strings.ToLower(strings.TrimSpace(mime))
-	if strings.HasPrefix(m, "video/") || strings.HasPrefix(m, "audio/") {
-		return "pending"
+	return strings.HasPrefix(m, "video/") || strings.HasPrefix(m, "audio/") ||
+		strings.HasPrefix(m, "image/") || m == "application/pdf"
+}
+
+// verifyContentType rejects a previewable-declared upload whose leading bytes
+// are plainly text/HTML/XML. The presign policy already forces attachment for
+// non-previewable types, and nginx sends nosniff; this closes the remaining
+// client-mislabelled "image/png that is actually HTML" gap.
+func (s *UploadService) verifyContentType(ctx context.Context, objectKey, declared string) error {
+	if !previewableMime(declared) {
+		return nil
 	}
+	head, err := s.minio.ReadPrefix(ctx, objectKey, 512)
+	if err != nil {
+		return fmt.Errorf("content type check failed: %w", err)
+	}
+	detected := strings.ToLower(http.DetectContentType(head))
+	if strings.HasPrefix(detected, "text/html") || detected == "application/xhtml+xml" {
+		return fmt.Errorf("文件内容与声明的类型 %q 不一致", declared)
+	}
+	return nil
+}
+
+// ASRStatusForMime — the initial asr_status of a freshly completed upload.
+// The ASR domain was removed, so no upload will ever be transcribed: every
+// file starts as not_supported instead of showing an unresolvable pending
+// badge in the UI.
+func ASRStatusForMime(mime string) string {
 	return "not_supported"
 }
 
@@ -198,14 +240,37 @@ type UploadService struct {
 	// sweepRecentGuard: objects modified within this window are never swept
 	// (complete-vs-expiry race guard); the upload is rescheduled instead.
 	sweepRecentGuard time.Duration
+	chunkSize        int64
+	maxFileSize      int64
+	heartbeatTTL     time.Duration
+	uploadMetaTTL    time.Duration
 }
 
 func NewUploadService(cfg *config.Config, db *gorm.DB, mc *minio.Client,
 	rdb redis.UniversalClient, quota *QuotaService, pending *PendingUploads) *UploadService {
+	chunk := cfg.Upload.ChunkSize
+	if chunk <= 0 {
+		chunk = defaultChunkSize
+	}
+	maxFile := cfg.Upload.MaxFileSize
+	if maxFile <= 0 {
+		maxFile = defaultMaxFileSize
+	}
+	heartbeat := cfg.Upload.HeartbeatTTL
+	if heartbeat <= 0 {
+		heartbeat = defaultHeartbeatTTL
+	}
+	metaTTL := cfg.Upload.UploadMetaTTL
+	if metaTTL <= 0 {
+		metaTTL = defaultUploadMetaTTL
+	}
 	return &UploadService{
 		cfg: cfg, db: db, minio: mc, rdb: rdb,
 		files: repo.NewFileRepo(), quota: quota, pending: pending,
 		sweepRecentGuard: time.Duration(cfg.Upload.SweepRecentGuardSeconds) * time.Second,
+		chunkSize:        chunk, maxFileSize: maxFile,
+		heartbeatTTL:  time.Duration(heartbeat) * time.Second,
+		uploadMetaTTL: time.Duration(metaTTL) * time.Second,
 	}
 }
 
@@ -223,17 +288,70 @@ type uploadMeta struct {
 	SessionUUID   string `json:"session_uuid"`
 }
 
+// normalizeUploadFilename mirrors the update endpoint: path separators are not
+// valid in a flat drive name, and the length must fit cloud_files.original_name.
+func normalizeUploadFilename(filename string) (string, error) {
+	name := strings.TrimSpace(filename)
+	name = strings.NewReplacer("/", "_", "\\", "_").Replace(name)
+	if name == "" || name == "." || name == ".." || utf8.RuneCountInString(name) > 255 {
+		return "", fmt.Errorf("文件名需为 1-255 个字符")
+	}
+	return name, nil
+}
+
+func (s *UploadService) setMPUMeta(ctx context.Context, uploadUUID, objectKey, uploadID string) error {
+	body, _ := json.Marshal(uploadMPUMeta{ObjectKey: objectKey, UploadID: uploadID})
+	return s.rdb.Set(ctx, uploadMPUPrefix+uploadUUID, body, uploadMPUTTL).Err()
+}
+
+func (s *UploadService) deleteMPUMeta(ctx context.Context, uploadUUID string) {
+	if s.rdb == nil || uploadUUID == "" {
+		return
+	}
+	_ = s.rdb.Del(ctx, uploadMPUPrefix+uploadUUID).Err()
+}
+
 // InitUpload starts a multipart upload and returns presigned per-chunk URLs.
 func (s *UploadService) InitUpload(ctx context.Context, uid int64, filename string,
 	fileSize int64, mimeType string, folderID *int64) (*UploadInitResult, error) {
+	return s.initUpload(ctx, uid, filename, fileSize, mimeType, folderID, true)
+}
+
+// InitUploadLazy creates the multipart session but returns no presigned URLs;
+// the client fetches them in small batches via PresignChunks. This avoids
+// signing/returning hundreds of URLs for a multi-GB upload.
+func (s *UploadService) InitUploadLazy(ctx context.Context, uid int64, filename string,
+	fileSize int64, mimeType string, folderID *int64) (*UploadInitResult, error) {
+	return s.initUpload(ctx, uid, filename, fileSize, mimeType, folderID, false)
+}
+
+func (s *UploadService) initUpload(ctx context.Context, uid int64, filename string,
+	fileSize int64, mimeType string, folderID *int64, includePresigned bool) (*UploadInitResult, error) {
+	if s.rdb == nil {
+		return nil, fmt.Errorf("upload session store (Redis) is unavailable")
+	}
+	mimeType = strings.ToLower(strings.TrimSpace(mimeType))
 	if !mimeAllowed(mimeType) {
 		return nil, fmt.Errorf("Unsupported mime_type=%q", mimeType)
+	}
+	filename, err := normalizeUploadFilename(filename)
+	if err != nil {
+		return nil, err
 	}
 	if fileSize <= 0 {
 		return nil, fmt.Errorf("file_size must be positive, got %d", fileSize)
 	}
-	if fileSize > maxFileSize {
-		return nil, fmt.Errorf("File too large: %d bytes (max %d)", fileSize, maxFileSize)
+	if fileSize > s.maxFileSize {
+		return nil, fmt.Errorf("File too large: %d bytes (max %d)", fileSize, s.maxFileSize)
+	}
+	if folderID != nil {
+		folder, ferr := repo.NewFolderRepo().GetByID(s.db, *folderID, uid)
+		if ferr != nil {
+			return nil, ferr
+		}
+		if folder == nil {
+			return nil, fmt.Errorf("目标文件夹不存在")
+		}
 	}
 	uploadUUID, err := utils.UUID7()
 	if err != nil {
@@ -251,7 +369,7 @@ func (s *UploadService) InitUpload(ctx context.Context, uid int64, filename stri
 	}
 
 	objectKey := fmt.Sprintf("%d/%s/file%s", uid, uploadUUID, extFromMime(mimeType))
-	chunkCount := (fileSize + chunkSize - 1) / chunkSize
+	chunkCount := (fileSize + s.chunkSize - 1) / s.chunkSize
 
 	minioUploadID, err := s.minio.CreateMultipartUpload(ctx, objectKey)
 	if err != nil {
@@ -260,37 +378,46 @@ func (s *UploadService) InitUpload(ctx context.Context, uid int64, filename stri
 		return nil, err
 	}
 
-	presigned := make([]UploadPresignedItem, 0, chunkCount)
-	for p := int64(1); p <= chunkCount; p++ {
-		u, err := s.minio.PresignUploadPart(ctx, objectKey, minioUploadID, int(p))
-		if err != nil {
-			slog.Error("[CLOUD_UPLOAD] presigned_url generation failed, aborting", "err", err)
-			s.minio.AbortMultipartUpload(ctx, objectKey, minioUploadID)
-			s.pending.Remove(ctx, uid, uploadUUID) // release the reservation
-			return nil, err
+	presigned := make([]UploadPresignedItem, 0)
+	if includePresigned {
+		presigned = make([]UploadPresignedItem, 0, chunkCount)
+		for p := int64(1); p <= chunkCount; p++ {
+			u, err := s.minio.PresignUploadPart(ctx, objectKey, minioUploadID, int(p))
+			if err != nil {
+				slog.Error("[CLOUD_UPLOAD] presigned_url generation failed, aborting", "err", err)
+				_ = s.minio.AbortMultipartUpload(ctx, objectKey, minioUploadID)
+				s.pending.Remove(ctx, uid, uploadUUID) // release the reservation
+				return nil, err
+			}
+			presigned = append(presigned, UploadPresignedItem{ChunkIndex: p - 1, ChunkSize: s.chunkSize, URL: u})
 		}
-		presigned = append(presigned, UploadPresignedItem{ChunkIndex: p - 1, ChunkSize: chunkSize, URL: u})
 	}
 
 	meta := uploadMeta{
 		UID: uid, OriginalName: filename, FileSize: fileSize, MimeType: mimeType,
 		FolderID: folderID, Bucket: s.minio.Bucket(), ObjectKey: objectKey,
-		MinioUploadID: minioUploadID, ChunkCount: chunkCount, ChunkSize: chunkSize,
+		MinioUploadID: minioUploadID, ChunkCount: chunkCount, ChunkSize: s.chunkSize,
 		SessionUUID: sessionUUID,
 	}
 	blob, _ := json.Marshal(meta)
-	if err := s.rdb.Set(ctx, uploadKeyPrefix+uploadUUID, blob,
-		time.Duration(uploadMetaTTL)*time.Second).Err(); err != nil {
+	if err := s.rdb.Set(ctx, uploadKeyPrefix+uploadUUID, blob, s.uploadMetaTTL).Err(); err != nil {
 		// No upload session without meta — release the quota reservation so
 		// it does not linger until the pending-entry TTL prune.
 		s.pending.Remove(ctx, uid, uploadUUID)
+		s.minio.AbortMultipartUpload(ctx, objectKey, minioUploadID)
 		return nil, fmt.Errorf("redis upload meta write: %w", err)
+	}
+	if err := s.setMPUMeta(ctx, uploadUUID, objectKey, minioUploadID); err != nil {
+		_ = s.rdb.Del(ctx, uploadKeyPrefix+uploadUUID).Err()
+		s.pending.Remove(ctx, uid, uploadUUID)
+		s.minio.AbortMultipartUpload(ctx, objectKey, minioUploadID)
+		return nil, fmt.Errorf("redis upload mpu meta write: %w", err)
 	}
 	s.SetHeartbeat(ctx, sessionUUID, uploadUUID, uid)
 	// Deadline queue: if neither complete nor the MinIO webhook settles this
 	// upload within the session window, the sweeper reclaims it.
 	s.ScheduleUploadDeadline(ctx, uid, uploadUUID,
-		time.Now().Add(time.Duration(uploadMetaTTL)*time.Second))
+		time.Now().Add(s.uploadMetaTTL))
 
 	slog.Info("[CLOUD_UPLOAD] init_upload complete", "uid", uid,
 		"filename", filename, "size", fileSize, "chunks", chunkCount,
@@ -301,14 +428,57 @@ func (s *UploadService) InitUpload(ctx context.Context, uid int64, filename stri
 		SessionUUID:   sessionUUID,
 		MinioUploadID: minioUploadID,
 		ChunkCount:    chunkCount,
-		ChunkSize:     chunkSize,
+		ChunkSize:     s.chunkSize,
 		PresignedURLs: presigned,
 	}, nil
+}
+
+// PresignChunks signs only the requested chunk indexes (0-based) for an upload
+// session the caller owns. The batch is capped to keep request latency and
+// response size bounded; the client typically asks for the next 16-32 chunks.
+func (s *UploadService) PresignChunks(ctx context.Context, uploadUUID string, uid int64, chunks []int64) ([]UploadPresignedItem, error) {
+	if s.rdb == nil {
+		return nil, fmt.Errorf("upload session store (Redis) is unavailable")
+	}
+	if len(chunks) == 0 || len(chunks) > 64 {
+		return nil, fmt.Errorf("chunks batch must contain 1-64 items")
+	}
+	raw, err := s.rdb.Get(ctx, uploadKeyPrefix+uploadUUID).Result()
+	if err != nil {
+		return nil, fmt.Errorf("Upload session expired or not found: %s", uploadUUID)
+	}
+	var meta uploadMeta
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		return nil, fmt.Errorf("corrupt upload meta: %w", err)
+	}
+	if meta.UID != uid {
+		return nil, fmt.Errorf("Upload %s does not belong to user %d", uploadUUID, uid)
+	}
+	seen := make(map[int64]struct{}, len(chunks))
+	out := make([]UploadPresignedItem, 0, len(chunks))
+	for _, idx := range chunks {
+		if idx < 0 || idx >= meta.ChunkCount {
+			return nil, fmt.Errorf("chunk index %d out of range", idx)
+		}
+		if _, ok := seen[idx]; ok {
+			continue
+		}
+		seen[idx] = struct{}{}
+		u, err := s.minio.PresignUploadPart(ctx, meta.ObjectKey, meta.MinioUploadID, int(idx+1))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, UploadPresignedItem{ChunkIndex: idx, ChunkSize: meta.ChunkSize, URL: u})
+	}
+	return out, nil
 }
 
 // CompleteUpload finalises the multipart upload and creates the DB row.
 func (s *UploadService) CompleteUpload(ctx context.Context, uploadUUID string,
 	parts []UploadPart, uid int64) (*UploadCompleteResult, error) {
+	if s.rdb == nil {
+		return nil, fmt.Errorf("upload session store (Redis) is unavailable")
+	}
 	raw, err := s.rdb.Get(ctx, uploadKeyPrefix+uploadUUID).Result()
 	if err != nil {
 		// The MinIO webhook may have settled this upload and dropped the
@@ -322,6 +492,7 @@ func (s *UploadService) CompleteUpload(ctx context.Context, uploadUUID string,
 			}
 			metrics.UploadComplete.WithLabelValues("already_settled").Inc()
 			s.CancelUploadDeadline(ctx, uid, uploadUUID)
+			s.deleteMPUMeta(ctx, uploadUUID)
 			return &UploadCompleteResult{UploadUUID: uploadUUID, ETag: etag, Status: "completed"}, nil
 		}
 		return nil, fmt.Errorf("Upload session expired or not found: %s", uploadUUID)
@@ -361,9 +532,20 @@ func (s *UploadService) CompleteUpload(ctx context.Context, uploadUUID string,
 			"upload_uuid", uploadUUID, "uid", uid, "declared", meta.FileSize, "actual", actualSize)
 		_ = s.minio.DeleteObject(ctx, meta.ObjectKey)
 		_ = s.rdb.Del(ctx, uploadKeyPrefix+uploadUUID).Err()
+		s.deleteMPUMeta(ctx, uploadUUID)
 		s.pending.Remove(ctx, uid, uploadUUID)
 		metrics.UploadComplete.WithLabelValues("size_mismatch").Inc()
 		return nil, fmt.Errorf("Uploaded size mismatch: declared %d bytes, actual %d bytes — upload rejected", meta.FileSize, actualSize)
+	}
+	if terr := s.verifyContentType(ctx, meta.ObjectKey, meta.MimeType); terr != nil {
+		slog.Error("[CLOUD_UPLOAD] content type mismatch — rejecting upload",
+			"upload_uuid", uploadUUID, "uid", uid, "declared", meta.MimeType, "err", terr)
+		_ = s.minio.DeleteObject(ctx, meta.ObjectKey)
+		_ = s.rdb.Del(ctx, uploadKeyPrefix+uploadUUID).Err()
+		s.deleteMPUMeta(ctx, uploadUUID)
+		s.pending.Remove(ctx, uid, uploadUUID)
+		metrics.UploadComplete.WithLabelValues("type_mismatch").Inc()
+		return nil, terr
 	}
 
 	created, ferr := s.finalizeUpload(ctx, uploadUUID, meta, etag)
@@ -415,11 +597,21 @@ func ParseUploadObjectKey(key string) (int64, string, bool) {
 // design (unique upload_uuid index + ON DUPLICATE KEY ensures one charge).
 func (s *UploadService) finalizeUpload(ctx context.Context, uploadUUID string, meta uploadMeta, etag string) (bool, error) {
 	uploadStatus := "completed"
-	// ASR only ever applies to video/audio. Every other file is marked
-	// not_supported up front so the UI does not wait forever on a pending
-	// badge that will never resolve.
+	// The ASR domain was removed: no file can ever be transcribed, so every
+	// upload starts as not_supported (never a permanently-pending badge).
 	asrStatus := ASRStatusForMime(meta.MimeType)
+	vectorizable := pipeline.VectorizableMime(meta.MimeType, meta.OriginalName)
 	vectorStatus := "pending"
+	if !vectorizable {
+		vectorStatus = "not_supported"
+	}
+	// The target folder may have been deleted while the upload was in flight;
+	// lift the file to the root instead of creating an invisible orphan row.
+	if meta.FolderID != nil {
+		if folder, ferr := repo.NewFolderRepo().GetByID(s.db, *meta.FolderID, meta.UID); ferr == nil && folder == nil {
+			meta.FolderID = nil
+		}
+	}
 	now := time.Now()
 	row := &model.CloudFile{
 		UploadUUID:   uploadUUID,
@@ -434,7 +626,7 @@ func (s *UploadService) finalizeUpload(ctx context.Context, uploadUUID string, m
 		UploadStatus: &uploadStatus,
 		AsrStatus:    &asrStatus,
 		VectorStatus: &vectorStatus,
-		Vectorizable: !strings.HasPrefix(meta.MimeType, "video/"),
+		Vectorizable: vectorizable,
 		CreatedAt:    &now,
 		UpdatedAt:    &now,
 	}
@@ -446,6 +638,7 @@ func (s *UploadService) finalizeUpload(ctx context.Context, uploadUUID string, m
 		return false, err
 	}
 	_ = s.rdb.Del(ctx, uploadKeyPrefix+uploadUUID).Err()
+	s.deleteMPUMeta(ctx, uploadUUID)
 	// Settlement succeeded: cancel the watchdog so its expiry event is never
 	// emitted (complete AND MinIO-webhook paths both land here).
 	s.CancelUploadDeadline(ctx, meta.UID, uploadUUID)
@@ -464,11 +657,15 @@ func (s *UploadService) FinalizeFromEvent(ctx context.Context, objectKey, eventE
 	if !ok {
 		return nil // not a cloud-upload object (other bucket traffic)
 	}
+	if s.rdb == nil {
+		return fmt.Errorf("upload session store (Redis) is unavailable")
+	}
 	// Fast idempotency check: already settled by the client complete path.
 	if exists, err := s.files.ExistsByUploadUUID(s.db, uploadUUID); err != nil {
 		return err
 	} else if exists {
 		s.CancelUploadDeadline(ctx, uid, uploadUUID)
+		s.deleteMPUMeta(ctx, uploadUUID)
 		metrics.UploadComplete.WithLabelValues("event_duplicate").Inc()
 		return nil
 	}
@@ -503,8 +700,19 @@ func (s *UploadService) FinalizeFromEvent(ctx context.Context, objectKey, eventE
 			"upload_uuid", uploadUUID, "declared", meta.FileSize, "actual", actualSize)
 		_ = s.minio.DeleteObject(ctx, objectKey)
 		_ = s.rdb.Del(ctx, uploadKeyPrefix+uploadUUID).Err()
+		s.deleteMPUMeta(ctx, uploadUUID)
 		s.pending.Remove(ctx, uid, uploadUUID)
 		metrics.UploadComplete.WithLabelValues("event_size_mismatch").Inc()
+		return nil
+	}
+	if terr := s.verifyContentType(ctx, objectKey, meta.MimeType); terr != nil {
+		slog.Error("[CLOUD_EVENT] content type mismatch — rejecting upload",
+			"upload_uuid", uploadUUID, "declared", meta.MimeType, "err", terr)
+		_ = s.minio.DeleteObject(ctx, objectKey)
+		_ = s.rdb.Del(ctx, uploadKeyPrefix+uploadUUID).Err()
+		s.deleteMPUMeta(ctx, uploadUUID)
+		s.pending.Remove(ctx, uid, uploadUUID)
+		metrics.UploadComplete.WithLabelValues("event_type_mismatch").Inc()
 		return nil
 	}
 
@@ -668,6 +876,7 @@ func (s *UploadService) HandleWatchdogExpired(ctx context.Context, uid int64, up
 		return err
 	} else if exists {
 		_ = s.rdb.Del(ctx, uploadKeyPrefix+uploadUUID).Err()
+		s.deleteMPUMeta(ctx, uploadUUID)
 		metrics.UploadSweep.WithLabelValues("already_settled").Inc()
 		slog.Info("[UPLOAD_SWEEPER] upload already settled, cleaned up",
 			"uid", uid, "upload_uuid", uploadUUID)
@@ -698,6 +907,18 @@ func (s *UploadService) HandleWatchdogExpired(ctx context.Context, uid int64, up
 			"uid", uid, "upload_uuid", uploadUUID, "guard", guard)
 		return nil
 	}
+	// Abort the multipart upload itself. Incomplete parts are not listed as
+	// objects and would otherwise occupy MinIO forever after the session dies.
+	if rawMPU, mpuErr := s.rdb.Get(ctx, uploadMPUPrefix+uploadUUID).Bytes(); mpuErr == nil {
+		var mpu uploadMPUMeta
+		if json.Unmarshal(rawMPU, &mpu) == nil && mpu.UploadID != "" && mpu.ObjectKey != "" {
+			if aerr := s.minio.AbortMultipartUpload(ctx, mpu.ObjectKey, mpu.UploadID); aerr != nil {
+				slog.Warn("[UPLOAD_SWEEPER] abort multipart failed; will retry",
+					"upload_uuid", uploadUUID, "err", aerr)
+				return aerr
+			}
+		}
+	}
 
 	if len(toDelete) > 0 {
 		if err := s.minio.RemoveObjects(ctx, toDelete); err != nil {
@@ -714,6 +935,7 @@ func (s *UploadService) HandleWatchdogExpired(ctx context.Context, uid int64, up
 	}
 
 	_ = s.rdb.Del(ctx, uploadKeyPrefix+uploadUUID).Err()
+	s.deleteMPUMeta(ctx, uploadUUID)
 	s.pending.Remove(ctx, uid, uploadUUID)
 	return nil
 }
@@ -729,9 +951,12 @@ type heartbeatSession struct {
 // SetHeartbeat registers a live heartbeat (5-min TTL) and stores the
 // (upload, uid) mapping so Heartbeat can renew the upload meta key.
 func (s *UploadService) SetHeartbeat(ctx context.Context, sessionUUID, uploadUUID string, uid int64) {
+	if s.rdb == nil {
+		return
+	}
 	payload, _ := json.Marshal(heartbeatSession{UploadUUID: uploadUUID, UID: uid})
 	if err := s.rdb.Set(ctx, heartbeatKeyPrefix+sessionUUID, payload,
-		time.Duration(heartbeatTTL)*time.Second).Err(); err != nil {
+		s.heartbeatTTL).Err(); err != nil {
 		slog.Warn("[CLOUD_UPLOAD] heartbeat Redis SETEX failed", "session_uuid", sessionUUID, "err", err)
 	}
 }
@@ -745,6 +970,9 @@ func (s *UploadService) SetHeartbeat(ctx context.Context, sessionUUID, uploadUUI
 // reservation. Legacy "alive" string values (pre-renewal sessions) still
 // refresh the beat key only and expire with their original meta TTL.
 func (s *UploadService) Heartbeat(ctx context.Context, sessionUUID string, uid int64) bool {
+	if s.rdb == nil {
+		return false
+	}
 	key := heartbeatKeyPrefix + sessionUUID
 	raw, err := s.rdb.Get(ctx, key).Result()
 	if err != nil {
@@ -755,7 +983,7 @@ func (s *UploadService) Heartbeat(ctx context.Context, sessionUUID string, uid i
 	var hs heartbeatSession
 	if json.Unmarshal([]byte(raw), &hs) != nil || hs.UploadUUID == "" {
 		// Legacy "alive" value — refresh the beat only.
-		if expErr := s.rdb.Expire(ctx, key, time.Duration(heartbeatTTL)*time.Second).Err(); expErr != nil {
+		if expErr := s.rdb.Expire(ctx, key, s.heartbeatTTL).Err(); expErr != nil {
 			slog.Warn("[CLOUD_UPLOAD] heartbeat expire failed", "session_uuid", sessionUUID, "err", expErr)
 		}
 		return true
@@ -764,22 +992,25 @@ func (s *UploadService) Heartbeat(ctx context.Context, sessionUUID string, uid i
 		// Not the owner: never renew someone else's upload session.
 		return false
 	}
-	if err := s.rdb.Set(ctx, key, raw, time.Duration(heartbeatTTL)*time.Second).Err(); err != nil {
+	if err := s.rdb.Set(ctx, key, raw, s.heartbeatTTL).Err(); err != nil {
 		slog.Warn("[CLOUD_UPLOAD] heartbeat refresh failed", "session_uuid", sessionUUID, "err", err)
 	}
-	if err := s.rdb.Expire(ctx, uploadKeyPrefix+hs.UploadUUID,
-		time.Duration(uploadMetaTTL)*time.Second).Err(); err != nil {
+	if err := s.rdb.Expire(ctx, uploadKeyPrefix+hs.UploadUUID, s.uploadMetaTTL).Err(); err != nil {
 		slog.Warn("[CLOUD_UPLOAD] upload meta renew failed", "upload_uuid", hs.UploadUUID, "err", err)
 	}
 	s.pending.Touch(ctx, uid, hs.UploadUUID)
+	_ = s.rdb.Expire(ctx, uploadMPUPrefix+hs.UploadUUID, uploadMPUTTL).Err()
 	// Keep the deadline alive while the client is actively uploading.
 	s.ScheduleUploadDeadline(ctx, uid, hs.UploadUUID,
-		time.Now().Add(time.Duration(uploadMetaTTL)*time.Second))
+		time.Now().Add(s.uploadMetaTTL))
 	return true
 }
 
 // ResumeUpload returns fresh presigned URLs for all chunks.
 func (s *UploadService) ResumeUpload(ctx context.Context, uploadUUID string, uid int64) (*UploadResumeResult, error) {
+	if s.rdb == nil {
+		return nil, fmt.Errorf("upload session store (Redis) is unavailable")
+	}
 	raw, err := s.rdb.Get(ctx, uploadKeyPrefix+uploadUUID).Result()
 	if err != nil {
 		return nil, fmt.Errorf("Upload session expired or not found: %s", uploadUUID)
@@ -800,7 +1031,8 @@ func (s *UploadService) ResumeUpload(ctx context.Context, uploadUUID string, uid
 		pending = append(pending, UploadResumeChunk{ChunkIndex: p - 1, ChunkSize: meta.ChunkSize, URL: u})
 	}
 	s.ScheduleUploadDeadline(ctx, meta.UID, uploadUUID,
-		time.Now().Add(time.Duration(uploadMetaTTL)*time.Second))
+		time.Now().Add(s.uploadMetaTTL))
+	_ = s.rdb.Expire(ctx, uploadMPUPrefix+uploadUUID, uploadMPUTTL).Err()
 	slog.Info("[CLOUD_UPLOAD] resume_upload", "upload_uuid", uploadUUID, "chunks", len(pending))
 	return &UploadResumeResult{
 		UploadUUID:    uploadUUID,

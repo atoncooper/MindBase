@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import type { LanguageModel } from "ai";
 import { QuotaService, hashClientKey, rawTokensFor } from "../../src/services/quota.js";
 import { ChatService } from "../../src/services/chat.js";
@@ -11,7 +11,7 @@ import {
 } from "../../src/repository/memory/chat-store.js";
 import type { AgentHarness } from "../../src/harness/app.js";
 import type { SseFrame } from "../../src/transport/sse.js";
-import { config } from "../../src/config/index.js";
+import { makeTestPlanCatalog, testPlanProvider } from "./plan-helpers.js";
 
 /**
  * Coding Plan（external，用户自付套餐）token 计量：
@@ -22,13 +22,10 @@ import { config } from "../../src/config/index.js";
  *  - 0 / 非法 usage 与不可归属请求是 no-op。
  */
 
-const savedQuota = structuredClone(config.quota);
 // 2026-11 出货默认 quota.enabled=false；这里显式开启以覆盖门禁相关的分支。
+let gateEnabled = true;
 beforeEach(() => {
-  config.quota.enabled = true;
-});
-afterEach(() => {
-  config.quota = structuredClone(savedQuota);
+  gateEnabled = true;
 });
 
 /** Counter whose every read/write reports unavailable — the fail-open probe. */
@@ -51,6 +48,7 @@ function makeService(opts: { tier?: string; now?: Date | (() => Date); counter?:
     counter,
     resolveTier: async () => opts.tier ?? "vip",
     now: nowFn,
+    planCatalog: testPlanProvider(makeTestPlanCatalog({}, 10, { enabled: gateEnabled })),
   });
   return { svc, counter };
 }
@@ -139,7 +137,7 @@ describe("QuotaService.recordExternalTurn", () => {
   });
 
   it("still records and reports when the platform quota gate is disabled", async () => {
-    config.quota.enabled = false;
+    gateEnabled = false;
     const { svc } = makeService({ tier: "vip" });
     await svc.recordExternalTurn("u1", undefined, { inputTokens: 800, outputTokens: 200 }, "opencode/zen-pro");
 

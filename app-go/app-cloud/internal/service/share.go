@@ -2,12 +2,17 @@ package service
 
 import (
 	"context"
+	"crypto/pbkdf2"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"app-cloud/internal/infra/minio"
@@ -30,6 +35,9 @@ type ShareService struct {
 	folders     *repo.FolderRepo
 	minio       *minio.Client
 	shareExpire int // presigned URL lifetime for share access (seconds)
+	viewCh      chan int64
+	codeMu      sync.Mutex
+	verified    map[string]time.Time
 }
 
 func NewShareService(db *gorm.DB, mc *minio.Client, presignExpire int) *ShareService {
@@ -37,9 +45,54 @@ func NewShareService(db *gorm.DB, mc *minio.Client, presignExpire int) *ShareSer
 	if presignExpire > 0 && presignExpire < shareURLTTL {
 		shareURLTTL = presignExpire
 	}
-	return &ShareService{
+	s := &ShareService{
 		db: db, shares: repo.NewShareRepo(), files: repo.NewFileRepo(),
 		folders: repo.NewFolderRepo(), minio: mc, shareExpire: shareURLTTL,
+		verified: make(map[string]time.Time),
+	}
+	if db != nil {
+		s.viewCh = make(chan int64, 2048)
+		go s.runViewCounter()
+	}
+	return s
+}
+
+// recordView queues a view increment; if the buffer is full under a bot/load
+// burst we drop the count rather than adding a SQL write to the request path.
+func (s *ShareService) recordView(shareID int64) {
+	if s == nil || s.viewCh == nil {
+		return
+	}
+	select {
+	case s.viewCh <- shareID:
+	default:
+	}
+}
+
+// runViewCounter aggregates view increments per share and flushes once per
+// second, replacing one row UPDATE per page load with one per active share.
+func (s *ShareService) runViewCounter() {
+	pending := make(map[int64]int64)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	flush := func() {
+		for id, n := range pending {
+			if err := s.shares.IncrViewBy(s.db, id, n); err != nil {
+				slog.Warn("[SHARE] view flush failed", "share_id", id, "err", err)
+			}
+			delete(pending, id)
+		}
+	}
+	for {
+		select {
+		case id := <-s.viewCh:
+			pending[id]++
+			if len(pending) >= 256 {
+				flush()
+			}
+		case <-ticker.C:
+			flush()
+		}
 	}
 }
 
@@ -55,9 +108,11 @@ var (
 )
 
 var (
-	ErrShareCodeRequired = errors.New("此分享需要提取码")
-	ErrShareCodeWrong    = errors.New("提取码不正确")
-	ErrShareDownloadCap  = errors.New("分享下载次数已达上限")
+	ErrShareCodeRequired   = errors.New("此分享需要提取码")
+	ErrShareCodeWrong      = errors.New("提取码不正确")
+	ErrShareDownloadCap    = errors.New("分享下载次数已达上限")
+	ErrShareCodeInvalid    = errors.New("提取码需为 3-16 位字母或数字")
+	ErrShareOptionsInvalid = errors.New("分享参数不合法")
 	// ErrLegalAckRequired — the compliance warning was not
 	// confirmed; the router maps it to 422. Backend-enforced, so no client can
 	// create a share without the acknowledgment.
@@ -101,6 +156,13 @@ func (s *ShareService) CreateShare(uid, fileID int64, code string,
 	if !contentReviewAck {
 		return nil, ErrContentReviewAckRequired
 	}
+	code, err := validateShareCode(code)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateShareOptions(expiresInDays, maxDownloads); err != nil {
+		return nil, err
+	}
 	// owner check: the file must belong to the caller
 	f, err := s.files.GetByID(s.db, fileID, uid)
 	if err != nil {
@@ -140,6 +202,13 @@ func (s *ShareService) CreateFolderShare(uid, folderID int64, code string,
 	}
 	if !contentReviewAck {
 		return nil, ErrContentReviewAckRequired
+	}
+	code, err := validateShareCode(code)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateShareOptions(expiresInDays, maxDownloads); err != nil {
+		return nil, err
 	}
 	// owner check: folder must belong to the caller and not be trashed.
 	folder, err := s.folders.GetByID(s.db, folderID, uid)
@@ -268,7 +337,7 @@ func (s *ShareService) ResolveShare(token string, countView bool) (*shareFile, e
 			return nil, err
 		}
 		if countView {
-			_ = s.shares.IncrView(s.db, sh.ID)
+			s.recordView(sh.ID)
 		}
 		return &shareFile{Share: sh, Folder: &fo}, nil
 	}
@@ -280,7 +349,7 @@ func (s *ShareService) ResolveShare(token string, countView bool) (*shareFile, e
 		return nil, err
 	}
 	if countView {
-		_ = s.shares.IncrView(s.db, sh.ID)
+		s.recordView(sh.ID)
 	}
 	return &shareFile{Share: sh, File: &f}, nil
 }
@@ -293,23 +362,28 @@ type sharedFileEntry struct {
 }
 
 // storeExtractionCode — 密钥就绪存 AES-GCM 密文（属主可随时查看），
-// 未配置密钥优雅降级为 legacy 哈希（不可查看，仅可校验/重设）。
+// 未配置密钥走带随机盐的 PBKDF2 哈希（不可查看，仅可校验/重设）。
+// legacy SHA-256 哈希只在匹配时兼容读取。
 func (s *ShareService) storeExtractionCode(code string) (string, error) {
 	normalized := normalizeCode(code)
 	if encryptionAvailable() {
 		return encryptCode(normalized)
 	}
-	return hashExtractionCode(normalized), nil
+	return hashExtractionCodePBKDF2(normalized)
 }
 
-// matchExtractionCode — 兼容两种存储格式（legacy 哈希 / v1 密文）。
+// matchExtractionCode — 兼容三种存储格式（legacy 哈希 / v1 密文 / PBKDF2）。
 func matchExtractionCode(code, stored string) bool {
 	normalized := normalizeCode(code)
 	if isEncryptedCode(stored) {
 		plain, ok := decryptCode(stored)
-		return ok && plain == normalized
+		return ok && subtle.ConstantTimeCompare([]byte(plain), []byte(normalized)) == 1
 	}
-	return hashExtractionCode(normalized) == stored
+	if strings.HasPrefix(stored, pbkdf2Prefix) {
+		return matchExtractionCodePBKDF2(normalized, stored)
+	}
+	legacy := hashExtractionCode(normalized)
+	return subtle.ConstantTimeCompare([]byte(legacy), []byte(stored)) == 1
 }
 
 // CheckCode verifies an extraction code (legacy hash or v1 ciphertext).
@@ -320,8 +394,37 @@ func (s *ShareService) CheckCode(sh *model.CloudShare, code string) error {
 	if code == "" {
 		return ErrShareCodeRequired
 	}
+	key := fmt.Sprintf("%d:%s:%s", sh.ID, *sh.ExtractionCode, normalizeCode(code))
+	now := time.Now()
+	if s != nil {
+		s.codeMu.Lock()
+		if exp, ok := s.verified[key]; ok && exp.After(now) {
+			s.codeMu.Unlock()
+			return nil
+		}
+		s.codeMu.Unlock()
+	}
 	if !matchExtractionCode(code, *sh.ExtractionCode) {
 		return ErrShareCodeWrong
+	}
+	if s != nil {
+		// Cache only successful verifications; the stored code hash is part
+		// of the key so changing/resetting the code invalidates entries. The
+		// PBKDF2 fallback (no encryption key configured) otherwise runs on
+		// every preview/download access.
+		s.codeMu.Lock()
+		if s.verified == nil {
+			s.verified = make(map[string]time.Time)
+		}
+		if len(s.verified) > 4096 {
+			for k, exp := range s.verified {
+				if !exp.After(now) {
+					delete(s.verified, k)
+				}
+			}
+		}
+		s.verified[key] = now.Add(5 * time.Minute)
+		s.codeMu.Unlock()
 	}
 	return nil
 }
@@ -340,9 +443,12 @@ func (s *ShareService) ViewCode(sh *model.CloudShare) string {
 
 // SetCode — 属主重设/新增提取码（链接与 token 保持不变，仅换码）。
 func (s *ShareService) SetCode(uid, shareID int64, code string) error {
-	normalized := normalizeCode(code)
-	if len(normalized) < 3 || len(normalized) > 16 {
-		return errors.New("提取码长度需为 3-16 位")
+	normalized, err := validateShareCode(code)
+	if err != nil {
+		return err
+	}
+	if normalized == "" {
+		return ErrShareCodeInvalid
 	}
 	sh, err := s.shares.GetOwned(s.db, shareID, uid)
 	if err != nil {
@@ -545,9 +651,9 @@ func (s *ShareService) SharedFolderFiles(sh *model.CloudShare, limit int) ([]sha
 }
 
 // folderSubtreePaths — relative path label per subtree folder id, from the
-// owner's full folder list (one bounded query).
+// shared subtree only (one query; does not load the owner's other folders).
 func (s *ShareService) folderSubtreePaths(sh *model.CloudShare, subIDs []int64) (map[int64]string, error) {
-	rows, err := s.folders.ListByUID(s.db, sh.UID)
+	rows, err := s.folders.ListByIDs(s.db, sh.UID, subIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -569,18 +675,25 @@ func (s *ShareService) FolderShareFile(sh *model.CloudShare, fileID int64) (*mod
 	if sh.FolderID == nil {
 		return nil, ErrShareNotFound
 	}
-	subIDs, err := s.folders.SubtreeIDs(s.db, *sh.FolderID, sh.UID, true)
+	var f model.CloudFile
+	err := s.db.Raw(`
+		WITH RECURSIVE subtree AS (
+			SELECT id, 0 AS depth FROM cloud_folders
+				WHERE id = ? AND uid = ? AND deleted_at IS NULL
+			UNION
+			SELECT c.id, s.depth + 1 FROM cloud_folders c
+				JOIN subtree s ON c.parent_id = s.id
+				WHERE c.deleted_at IS NULL AND s.depth < 64
+		)
+		SELECT cf.* FROM cloud_files cf
+		WHERE cf.id = ? AND cf.uid = ? AND cf.deleted_at IS NULL
+			AND cf.folder_id IN (SELECT id FROM subtree)
+		LIMIT 1`, *sh.FolderID, sh.UID, fileID, sh.UID).Scan(&f).Error
 	if err != nil {
 		return nil, err
 	}
-	var f model.CloudFile
-	err = s.db.Where("id = ? AND uid = ? AND folder_id IN ? AND deleted_at IS NULL", fileID, sh.UID, subIDs).
-		First(&f).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrShareNotFound
-		}
-		return nil, err
+	if f.ID == 0 {
+		return nil, ErrShareNotFound
 	}
 	return &f, nil
 }
@@ -626,12 +739,95 @@ func (s *ShareService) AdminReviewFile(shareID, fileID int64) (*model.CloudShare
 	return share, file, nil
 }
 
-// hashExtractionCode stores codes hashed (SHA-256 + fixed pepper) — a DB
-// leak must not reveal working extraction codes.
+const (
+	pbkdf2Prefix       = "p1:"
+	pbkdf2Iterations   = 120_000
+	pbkdf2SaltBytes    = 16
+	pbkdf2DerivedBytes = 32
+)
+
+// validateShareCode normalizes and validates a user-supplied extraction code.
+// Empty means "no code". New codes are restricted to 3-16 ASCII letters/digits
+// so the storage format and normalization stay unambiguous (legacy codes keep
+// matching through normalizeCode).
+func validateShareCode(code string) (string, error) {
+	var b strings.Builder
+	for _, r := range code {
+		if r == ' ' || r == '-' {
+			continue
+		}
+		if r > 127 {
+			return "", ErrShareCodeInvalid
+		}
+		if r >= 'a' && r <= 'z' {
+			r = r - ('a' - 'A')
+		}
+		if !((r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+			return "", ErrShareCodeInvalid
+		}
+		b.WriteRune(r)
+	}
+	normalized := b.String()
+	if normalized == "" {
+		// Empty (or separators-only) means "no extraction code"; create-share
+		// paths allow that. SetCode still rejects an empty replacement below.
+		return "", nil
+	}
+	if len(normalized) < 3 || len(normalized) > 16 {
+		return "", ErrShareCodeInvalid
+	}
+	return normalized, nil
+}
+
+func validateShareOptions(expiresInDays int, maxDownloads *int) error {
+	if expiresInDays < 0 || expiresInDays > 3650 {
+		return fmt.Errorf("%w: 有效期需为 0-3650 天", ErrShareOptionsInvalid)
+	}
+	if maxDownloads != nil && *maxDownloads <= 0 {
+		return fmt.Errorf("%w: 下载次数上限必须大于 0", ErrShareOptionsInvalid)
+	}
+	return nil
+}
+
+// hashExtractionCode is the legacy fixed-pepper SHA-256 format. It remains
+// verification-only for rows written before the salted PBKDF2 format.
 func hashExtractionCode(code string) string {
 	peppered := "mindbase:share:" + normalizeCode(code)
 	sum := sha256Sum([]byte(peppered))
 	return hex.EncodeToString(sum[:])
+}
+
+// hashExtractionCodePBKDF2 creates a salted PBKDF2-HMAC-SHA256 digest so a
+// leaked database row cannot be brute-forced with a precomputed table (and a
+// short numeric code costs a deliberate per-guess KDF).
+func hashExtractionCodePBKDF2(code string) (string, error) {
+	salt := make([]byte, pbkdf2SaltBytes)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	key, err := pbkdf2.Key(sha256.New, normalizeCode(code), salt, pbkdf2Iterations, pbkdf2DerivedBytes)
+	if err != nil {
+		return "", err
+	}
+	return pbkdf2Prefix + base64.RawURLEncoding.EncodeToString(salt) + ":" +
+		base64.RawURLEncoding.EncodeToString(key), nil
+}
+
+func matchExtractionCodePBKDF2(code, stored string) bool {
+	parts := strings.Split(strings.TrimPrefix(stored, pbkdf2Prefix), ":")
+	if len(parts) != 2 {
+		return false
+	}
+	salt, err1 := base64.RawURLEncoding.DecodeString(parts[0])
+	want, err2 := base64.RawURLEncoding.DecodeString(parts[1])
+	if err1 != nil || err2 != nil || len(salt) == 0 || len(want) != pbkdf2DerivedBytes {
+		return false
+	}
+	got, err := pbkdf2.Key(sha256.New, normalizeCode(code), salt, pbkdf2Iterations, pbkdf2DerivedBytes)
+	if err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
 func normalizeCode(code string) string {

@@ -24,6 +24,7 @@ import { requestErrorStatus, type UserInfo } from "@/lib/api";
 import { Markdown } from "@/components/markdown";
 import {
     AlertCircle,
+    ArrowLeft,
     CloudDownload,
     Copy,
     Check,
@@ -59,6 +60,16 @@ function isTextualView(mode: string): boolean {
     return mode === "text" || mode === "markdown";
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+    try {
+        if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return false;
+        await navigator.clipboard.writeText(text);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 type TextPreviewState =
     | { state: "loading"; content: "" }
     | { state: "ready"; content: string }
@@ -79,6 +90,8 @@ export default function CloudSharePage() {
     const [unlockingFileId, setUnlockingFileId] = useState<number | null>(null);
     const [accessError, setAccessError] = useState<string | null>(null);
     const [access, setAccess] = useState<SharedAccess | null>(null);
+    // 文件夹分享当前正在预览的文件 id；access 响应不含 fileId，预览内下载需要它
+    const [previewFileId, setPreviewFileId] = useState<number | null>(null);
     // 设备证明票据（attest 签发，绑定 token + 指纹）
     const [attestation, setAttestation] = useState<CloudAttestation | null>(null);
     // 文本类预览内容（text/markdown 拉取 presigned URL 的正文渲染）
@@ -102,30 +115,36 @@ export default function CloudSharePage() {
         }
         let cancelled = false;
         void (async () => {
+            let data: SharedInfo;
             try {
-                const data = await cloudApi.getSharedInfo(token);
-                if (!cancelled) {
-                    setInfo(data);
-                    setLoading(false);
-                    // 设备证明：自动化环境（headless 默认特征）直接拒绝
-                    if (isAutomationEnv()) {
-                        setAccessError("检测到自动化环境，无法访问分享内容");
-                        return;
-                    }
-                    if (data.challenge) {
-                        const fp = await computeDeviceFingerprint(data.challenge);
-                        const a = await cloudApi.attestShared(token, {
-                            challenge: data.challenge,
-                            fingerprint: fp,
-                        });
-                        if (!cancelled) setAttestation({ fp, ticket: a.ticket });
-                    }
-                }
+                data = await cloudApi.getSharedInfo(token);
             } catch (e) {
                 if (!cancelled) {
                     setError(e instanceof Error ? e.message : "分享不存在或已失效");
                     setLoading(false);
                 }
+                return;
+            }
+            if (cancelled) return;
+            setInfo(data);
+            setLoading(false);
+            // 设备证明：自动化环境（headless 默认特征）直接拒绝
+            if (isAutomationEnv()) {
+                setAccessError("检测到自动化环境，无法访问分享内容");
+                return;
+            }
+            if (!data.challenge) return;
+            // 证明失败不应把已拿到的分享信息打成“链接已失效”：保留页面，
+            // 只在操作区提示；后续 access 仍会按 412 分支重新证明。
+            try {
+                const fp = await computeDeviceFingerprint(data.challenge);
+                const a = await cloudApi.attestShared(token, {
+                    challenge: data.challenge,
+                    fingerprint: fp,
+                });
+                if (!cancelled) setAttestation({ fp, ticket: a.ticket });
+            } catch {
+                if (!cancelled) setAccessError("设备验证失败，请刷新页面后重试");
             }
         })();
         return () => {
@@ -173,6 +192,14 @@ export default function CloudSharePage() {
             setUnlocking(true);
             setAccessError(null);
             try {
+                if (info?.targetType === "folder") {
+                    // Folder shares: verifying the code also unlocks the member
+                    // listing (the backend hides it until the code is valid).
+                    const data = await cloudApi.getSharedInfo(token, code.trim());
+                    setInfo(data);
+                    setError(null);
+                    return;
+                }
                 const data = await doAccess({
                     ...(code.trim() ? { code: code.trim() } : {}),
                     download,
@@ -184,6 +211,7 @@ export default function CloudSharePage() {
                     return;
                 }
                 setTextPreview(null);
+                setPreviewFileId(null);
                 setAccess(data);
             } catch (e) {
                 setAccessError(e instanceof Error ? e.message : "提取失败");
@@ -191,7 +219,7 @@ export default function CloudSharePage() {
                 setUnlocking(false);
             }
         },
-        [token, code, doAccess]
+        [token, code, doAccess, info?.targetType]
     );
 
     /** folder 分享：指定条目预览/下载（access body 携带 fileId） */
@@ -211,6 +239,7 @@ export default function CloudSharePage() {
                     return;
                 }
                 setTextPreview(null);
+                setPreviewFileId(fileId);
                 setAccess(data);
             } catch (e) {
                 setAccessError(e instanceof Error ? e.message : "提取失败");
@@ -352,9 +381,25 @@ export default function CloudSharePage() {
 
     const isFolder = info.targetType === "folder";
     const files = isFolder ? (info.files ?? []) : [];
+    const locked = !!info.requiresCode && info.authorized === false;
+    // 单文件提取码通过后 info 仍是 locked 快照，但 access 已带回真实元数据
+    const headerLocked = isFolder ? locked : locked && !access;
+    const headerFileName = info.fileName ?? access?.fileName ?? "受保护的分享文件";
+    const headerFileSize = info.fileSize ?? access?.fileSize;
+    const headerMime = info.mimeType ?? access?.mimeType ?? "";
     // 过期与否按“当前时刻”展示（与后端 expiresAt 比较），只影响展示分支。
     // eslint-disable-next-line react-hooks/purity
     const expired = info.expiresAt ? new Date(info.expiresAt).getTime() < Date.now() : false;
+
+    const closeFolderPreview = () => {
+        setAccess(null);
+        setPreviewFileId(null);
+        setTextPreview(null);
+        setAccessError(null);
+    };
+    const previewDownloading = isFolder
+        ? previewFileId !== null && unlockingFileId === -previewFileId
+        : unlocking;
 
     // 无法在线预览的统一判定（渲染为明确的"无法展示"卡片 + 下载）
     const textual = access ? isTextualView(access.viewMode) : false;
@@ -418,16 +463,20 @@ export default function CloudSharePage() {
                 <div className="rounded-2xl border border-border bg-surface p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
                     <div className="flex items-start gap-4">
                         <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
-                            {isFolder ? <Folder className="h-6 w-6" /> : (() => { const IconComp = fileIcon(info.mimeType); return <IconComp className="h-6 w-6" />; })()}
+                            {isFolder ? <Folder className="h-6 w-6" /> : (() => { const IconComp = fileIcon(headerMime); return <IconComp className="h-6 w-6" />; })()}
                         </span>
                         <div className="min-w-0 flex-1">
                             <h1 className="break-all text-[17px] font-semibold leading-snug text-foreground">
-                                {isFolder ? (info.folderName ?? "共享文件夹") : info.fileName}
+                                {isFolder ? (info.folderName ?? "共享文件夹") : headerFileName}
                             </h1>
                             <p className="mt-1 text-[12px] text-secondary">
-                                {isFolder
-                                    ? `${files.length} 个文件${info.truncated ? "（仅列出前 2000 个）" : ""}`
-                                    : formatBytes(info.fileSize)}
+                                {headerLocked
+                                    ? "需要提取码"
+                                    : isFolder
+                                      ? `${files.length} 个文件${info.truncated ? "（仅列出前 2000 个）" : ""}`
+                                      : headerFileSize != null
+                                        ? formatBytes(headerFileSize)
+                                        : ""}
                                 {info.expiresAt && !expired && (
                                     <>
                                         {" · "}
@@ -447,10 +496,10 @@ export default function CloudSharePage() {
                         <p className="mt-6 rounded-xl bg-warning/5 px-3.5 py-3 text-[13px] text-warning">
                             该分享已过期。
                         </p>
-                    ) : isFolder ? (
+                    ) : isFolder && !access ? (
                         <FolderShareBody
                             files={files}
-                            requiresCode={info.requiresCode}
+                            locked={locked}
                             code={code}
                             onCodeChange={updateCode}
                             onUnlock={() => void unlock()}
@@ -462,6 +511,24 @@ export default function CloudSharePage() {
                         />
                     ) : access ? (
                         <div className="mt-6 space-y-4">
+                            {isFolder && (
+                                <div className="flex items-center justify-between gap-3">
+                                    <button
+                                        type="button"
+                                        onClick={closeFolderPreview}
+                                        className="flex shrink-0 items-center gap-1 rounded-full px-2 py-1 -ml-2 text-[13px] text-secondary transition-colors hover:bg-border-subtle hover:text-foreground"
+                                    >
+                                        <ArrowLeft className="h-4 w-4" />
+                                        返回文件列表
+                                    </button>
+                                    <span
+                                        className="min-w-0 truncate text-[12px] text-tertiary"
+                                        title={access.fileName}
+                                    >
+                                        {access.fileName}
+                                    </span>
+                                </div>
+                            )}
                             {/* ── 图片 ── */}
                             {access.viewMode === "image" && (
                                 <a
@@ -544,17 +611,28 @@ export default function CloudSharePage() {
                             {/* ── 下载（预览成功与否都可用） ── */}
                             <button
                                 type="button"
-                                onClick={() => void unlock(true)}
-                                disabled={unlocking}
+                                onClick={() => {
+                                    if (isFolder && previewFileId !== null) {
+                                        void unlockFile(previewFileId, true);
+                                    } else {
+                                        void unlock(true);
+                                    }
+                                }}
+                                disabled={previewDownloading}
                                 className="btn-pill btn-primary flex h-11 w-full items-center justify-center gap-1.5 text-[13px] disabled:opacity-50 md:h-10"
                             >
-                                {unlocking ? (
+                                {previewDownloading ? (
                                     <Loader2 className="h-4 w-4 animate-spin" />
                                 ) : (
                                     <CloudDownload className="h-4 w-4" />
                                 )}
-                                下载文件
+                                {isFolder ? "下载此文件" : "下载文件"}
                             </button>
+                            {accessError && (
+                                <p role="alert" className="text-center text-[12px] text-danger">
+                                    {accessError}
+                                </p>
+                            )}
                         </div>
                     ) : info.requiresCode ? (
                         <div className="mt-6 space-y-3">
@@ -570,7 +648,8 @@ export default function CloudSharePage() {
                                         if (e.key === "Enter" && code.trim()) void unlock();
                                     }}
                                     placeholder="输入提取码"
-                                    maxLength={8}
+                                    maxLength={16}
+                                    aria-label="提取码"
                                     className="field h-10 flex-1 text-[16px] md:text-[14px]"
                                     autoFocus
                                 />
@@ -593,19 +672,26 @@ export default function CloudSharePage() {
                             )}
                         </div>
                     ) : (
-                        <button
-                            type="button"
-                            onClick={() => void unlock()}
-                            disabled={unlocking}
-                            className="btn-pill btn-primary mt-6 flex h-11 w-full items-center justify-center gap-1.5 text-[13px] disabled:opacity-50 md:h-10"
-                        >
-                            {unlocking ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : (
-                                <CloudDownload className="h-4 w-4" />
+                        <div className="mt-6 space-y-2">
+                            <button
+                                type="button"
+                                onClick={() => void unlock()}
+                                disabled={unlocking}
+                                className="btn-pill btn-primary flex h-11 w-full items-center justify-center gap-1.5 text-[13px] disabled:opacity-50 md:h-10"
+                            >
+                                {unlocking ? (
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                    <CloudDownload className="h-4 w-4" />
+                                )}
+                                查看文件
+                            </button>
+                            {accessError && (
+                                <p role="alert" className="text-center text-[12px] text-danger">
+                                    {accessError}
+                                </p>
                             )}
-                            查看文件
-                        </button>
+                        </div>
                     )}
                 </div>
 
@@ -630,7 +716,7 @@ export default function CloudSharePage() {
 /** folder 分享的文件列表 + 提取码门 */
 function FolderShareBody({
     files,
-    requiresCode,
+    locked,
     code,
     onCodeChange,
     onUnlock,
@@ -641,7 +727,7 @@ function FolderShareBody({
     onDownload,
 }: {
     files: CloudSharePublicFile[];
-    requiresCode: boolean;
+    locked: boolean;
     code: string;
     onCodeChange: (v: string) => void;
     onUnlock: () => void;
@@ -652,16 +738,22 @@ function FolderShareBody({
     onDownload: (file: CloudSharePublicFile) => void;
 }) {
     const [copiedId, setCopiedId] = useState<number | null>(null);
+    const [copyFailed, setCopyFailed] = useState(false);
 
-    const copyCode = () => {
-        void navigator.clipboard.writeText(code);
+    const copyCode = async () => {
+        const ok = await copyTextToClipboard(code);
+        if (!ok) {
+            setCopyFailed(true);
+            return;
+        }
+        setCopyFailed(false);
         setCopiedId(0);
         setTimeout(() => setCopiedId(null), 1500);
     };
 
     return (
         <div className="mt-6 space-y-4">
-            {requiresCode && (
+            {locked && (
                 <div className="space-y-3">
                     <div className="flex items-center gap-2 text-[13px] text-secondary">
                         <Lock className="h-3.5 w-3.5" />
@@ -675,7 +767,9 @@ function FolderShareBody({
                                 if (e.key === "Enter" && code.trim()) onUnlock();
                             }}
                             placeholder="输入提取码"
-                            maxLength={8}
+                            maxLength={16}
+                            aria-label="提取码"
+                            autoFocus
                             className="field h-10 flex-1 text-[16px] md:text-[14px]"
                         />
                         <button
@@ -694,8 +788,8 @@ function FolderShareBody({
                         {code.trim() && (
                             <button
                                 type="button"
-                                onClick={copyCode}
-                                title="复制提取码"
+                                onClick={() => void copyCode()}
+                                title={copyFailed ? "复制失败，请手动选择复制" : "复制提取码"}
                                 aria-label="复制提取码"
                                 className="grid h-11 w-10 shrink-0 place-items-center rounded-[var(--radius)] border border-border text-secondary transition-colors hover:bg-border-subtle hover:text-foreground"
                             >
@@ -703,11 +797,16 @@ function FolderShareBody({
                             </button>
                         )}
                     </div>
+                    {copyFailed && (
+                        <p className="text-[11px] text-danger">复制失败，请手动选择提取码复制</p>
+                    )}
                     {accessError && <p className="text-[12px] text-danger">{accessError}</p>}
                     <p className="text-[11px] text-tertiary">验证提取码后即可预览 / 下载下方文件。</p>
                 </div>
             )}
-            {files.length === 0 ? (
+            {locked ? (
+                <p className="py-10 text-center text-[13px] text-tertiary">验证提取码后即可查看文件列表</p>
+            ) : files.length === 0 ? (
                 <p className="py-10 text-center text-[13px] text-tertiary">此文件夹没有可分享的文件</p>
             ) : (
                 <ul className="divide-y divide-border-subtle rounded-xl border border-border-subtle">
@@ -762,7 +861,7 @@ function FolderShareBody({
                     })}
                 </ul>
             )}
-            {accessError && !requiresCode && (
+            {accessError && !locked && (
                 <p className="text-[12px] text-danger">{accessError}</p>
             )}
         </div>
