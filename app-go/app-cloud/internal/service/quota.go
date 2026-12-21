@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"app-cloud/internal/config"
@@ -51,6 +52,15 @@ type QuotaService struct {
 
 	tierCache cache.LoadingCache[int64, string]
 	http      *http.Client
+
+	// Admin-owned per-tier cloud storage quotas (pay_tier_resource_quota via
+	// GET /internal/pay/quota-catalog). YAML quota.* remains a bootstrap
+	// fallback while the catalog has never loaded.
+	catalogMu           sync.RWMutex
+	catalogFetchMu      sync.Mutex
+	catalogStorage      map[string]int64
+	catalogExpires      time.Time
+	catalogFailureUntil time.Time
 }
 
 type membershipView struct {
@@ -165,18 +175,151 @@ func (s *QuotaService) fetchMembership(ctx context.Context, uid int64) (*members
 func (s *QuotaService) QuotaFor(ctx context.Context, uid int64) (int64, string, error) {
 	tier, err := s.TierFor(ctx, uid)
 	if err != nil {
-		return s.cfg.Quota.Free, "free", err
+		return s.quotaForTier(ctx, "free"), "free", err
 	}
-	switch tier {
+	return s.quotaForTier(ctx, tier), tier, nil
+}
+
+// quotaForTier resolves the storage quota from the admin catalog, falling back
+// to the YAML value only while no catalog snapshot is available.
+func (s *QuotaService) quotaForTier(ctx context.Context, tier string) int64 {
+	normalized := strings.ToLower(strings.TrimSpace(tier))
+	now := time.Now()
+	s.catalogMu.RLock()
+	cached, ok := s.catalogStorage[normalized]
+	stale := now.After(s.catalogExpires) && now.After(s.catalogFailureUntil)
+	s.catalogMu.RUnlock()
+	if !ok {
+		s.fetchQuotaCatalog(ctx)
+		s.catalogMu.RLock()
+		cached, ok = s.catalogStorage[normalized]
+		s.catalogMu.RUnlock()
+	} else if stale {
+		s.fetchQuotaCatalogAsync()
+	}
+	if ok && cached > 0 {
+		return cached
+	}
+	switch normalized {
 	case "promax":
-		return s.cfg.Quota.PROMAX, tier, nil
+		return s.cfg.Quota.PROMAX
 	case "svip":
-		return s.cfg.Quota.SVIP, tier, nil
+		return s.cfg.Quota.SVIP
 	case "vip":
-		return s.cfg.Quota.VIP, tier, nil
+		return s.cfg.Quota.VIP
 	default:
-		return s.cfg.Quota.Free, tier, nil
+		return s.cfg.Quota.Free
 	}
+}
+
+type quotaCatalogResource struct {
+	Tier              string `json:"tier"`
+	CloudStorageBytes int64  `json:"cloudStorageBytes"`
+}
+
+type quotaCatalogView struct {
+	Resources []quotaCatalogResource `json:"resources"`
+}
+
+// fetchQuotaCatalog refreshes the catalog synchronously (cold start / no data).
+func (s *QuotaService) fetchQuotaCatalog(ctx context.Context) {
+	s.catalogFetchMu.Lock()
+	defer s.catalogFetchMu.Unlock()
+	if s.catalogFresh() {
+		return
+	}
+	s.doFetchQuotaCatalog(ctx)
+}
+
+// fetchQuotaCatalogAsync refreshes stale data in the background without
+// blocking quota lookups; a second caller simply skips while one is running.
+func (s *QuotaService) fetchQuotaCatalogAsync() {
+	if !s.catalogFetchMu.TryLock() {
+		return
+	}
+	go func() {
+		defer s.catalogFetchMu.Unlock()
+		if s.catalogFresh() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		s.doFetchQuotaCatalog(ctx)
+	}()
+}
+
+func (s *QuotaService) catalogFresh() bool {
+	now := time.Now()
+	s.catalogMu.RLock()
+	defer s.catalogMu.RUnlock()
+	return now.Before(s.catalogExpires) || now.Before(s.catalogFailureUntil)
+}
+
+func (s *QuotaService) doFetchQuotaCatalog(ctx context.Context) {
+	now := time.Now()
+	fail := func(reason string, err error) {
+		s.catalogMu.Lock()
+		s.catalogFailureUntil = time.Now().Add(MembershipFailureCacheTTL)
+		s.catalogMu.Unlock()
+		if err != nil {
+			slog.Warn("[QUOTA] quota catalog refresh failed, using fallback/last known", "reason", reason, "err", err)
+		} else {
+			slog.Warn("[QUOTA] quota catalog refresh failed, using fallback/last known", "reason", reason)
+		}
+	}
+	base := strings.TrimRight(s.cfg.Quota.MembershipBaseURL, "/")
+	if base == "" {
+		fail("base url empty", nil)
+		return
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, base+"/quota-catalog", nil)
+	if err != nil {
+		fail("build request", err)
+		return
+	}
+	if key := strings.TrimSpace(s.cfg.Quota.MembershipAPIKey); key != "" {
+		req.Header.Set("apikey", key)
+	}
+	resp, err := s.http.Do(req)
+	if err != nil {
+		fail("http", err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fail("status "+strconv.Itoa(resp.StatusCode), nil)
+		return
+	}
+	var view quotaCatalogView
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&view); err != nil {
+		fail("decode", err)
+		return
+	}
+	storage := make(map[string]int64, 4)
+	for _, r := range view.Resources {
+		t := strings.ToLower(strings.TrimSpace(r.Tier))
+		if t == "" || r.CloudStorageBytes <= 0 {
+			continue
+		}
+		storage[t] = r.CloudStorageBytes
+	}
+	for _, t := range []string{"free", "vip", "svip", "promax"} {
+		if _, ok := storage[t]; !ok {
+			fail("missing tier "+t, nil)
+			return
+		}
+	}
+	ttl := time.Duration(s.cfg.Quota.MembershipCacheTTL) * time.Second
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	s.catalogMu.Lock()
+	s.catalogStorage = storage
+	s.catalogExpires = now.Add(ttl)
+	s.catalogFailureUntil = time.Time{}
+	s.catalogMu.Unlock()
 }
 
 // Usage returns (usedBytes, quotaBytes, tier, pendingBytes) for the user.
@@ -250,6 +393,16 @@ func (s *QuotaService) ReserveUpload(ctx context.Context, uid int64, uploadUUID 
 	}
 	metrics.QuotaReserve.WithLabelValues("ok").Inc()
 	return nil
+}
+
+// ReleaseUpload drops an in-flight quota reservation (synthetic reservations
+// used by internal uploads/replacements release here once the DB row is
+// written and the counter has moved). Idempotent.
+func (s *QuotaService) ReleaseUpload(ctx context.Context, uid int64, uploadUUID string) {
+	if s == nil || s.pending == nil {
+		return
+	}
+	s.pending.Remove(ctx, uid, uploadUUID)
 }
 
 // QuotaExceededError maps to HTTP 413 (payload too large) at the router.

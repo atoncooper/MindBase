@@ -94,6 +94,7 @@ type SharePublicFile struct {
 type ShareInfoResponse struct {
 	TargetType   string             `json:"targetType"`
 	RequiresCode bool               `json:"requiresCode"`
+	Authorized   bool               `json:"authorized"`
 	CreatedAt    *time.Time         `json:"createdAt"`
 	ExpiresAt    *time.Time         `json:"expiresAt"`
 	Challenge    string             `json:"challenge"`

@@ -6,12 +6,12 @@ import (
 	"app-cloud/internal/service"
 )
 
-// ASR only applies to video/audio. Every other upload must start as
-// not_supported so the UI never shows a pending ASR badge that cannot resolve.
+// The ASR domain was removed. Every upload must start as not_supported so the
+// UI never shows a pending ASR badge that cannot resolve.
 func TestASRStatusForMime(t *testing.T) {
 	cases := map[string]string{
-		"video/mp4":       "pending",
-		"audio/mpeg":      "pending",
+		"video/mp4":       "not_supported",
+		"audio/mpeg":      "not_supported",
 		"image/png":       "not_supported",
 		"application/pdf": "not_supported",
 		"text/plain":      "not_supported",

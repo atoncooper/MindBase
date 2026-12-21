@@ -179,6 +179,54 @@ func (s *RefService) ensureMirrorTree(uid int64, sf *shareFile, destParent *int6
 	if sf.Folder == nil || sf.Share.FolderID == nil {
 		return 0, nil, ErrShareNotFound
 	}
+	var folders repo.FolderRepo
+	// Load the saver's folder tree once. The old code queried siblings for
+	// every mirrored folder (N+1) and re-scanned the source list per node
+	// (O(n²)); one target index + one source index make the walk linear.
+	targetRows, err := folders.ListByUID(s.db, uid)
+	if err != nil {
+		return 0, nil, err
+	}
+	byID := make(map[int64]model.CloudFolder, len(targetRows))
+	children := make(map[int64][]model.CloudFolder)
+	for i := range targetRows {
+		f := targetRows[i]
+		byID[f.ID] = f
+		key := int64(0)
+		if f.ParentID != nil {
+			key = *f.ParentID
+		}
+		children[key] = append(children[key], f)
+	}
+	mirrorFolder := func(parent *int64, name string, mine map[int64]bool) (*model.CloudFolder, error) {
+		name = utils.RefFolderName(name, utils.RefFolderNameMaxBytes)
+		key := int64(0)
+		if parent != nil {
+			key = *parent
+		}
+		siblings := children[key]
+		for i := range siblings {
+			if siblings[i].Name == name && mine[siblings[i].ID] {
+				return &siblings[i], nil // previous save of this share — reuse
+			}
+		}
+		if hasSiblingNamed(siblings, name) {
+			for n := 2; n < 1000; n++ {
+				candidate := fmt.Sprintf("%s-引用(%d)", name, n)
+				if !hasSiblingNamed(siblings, candidate) {
+					name = candidate
+					break
+				}
+			}
+		}
+		row := &model.CloudFolder{UID: uid, ParentID: parent, Name: name}
+		if err := folders.Create(s.db, row); err != nil {
+			return nil, err
+		}
+		children[key] = append(children[key], *row)
+		byID[row.ID] = *row
+		return row, nil
+	}
 	// Folders previously used by this share's refs (+ ancestors).
 	mine := make(map[int64]bool)
 	for _, r := range existing {
@@ -188,9 +236,8 @@ func (s *RefService) ensureMirrorTree(uid int64, sf *shareFile, destParent *int6
 				break
 			}
 			mine[*cur] = true
-			var folders repo.FolderRepo
-			f, err := folders.GetByID(s.db, *cur, uid)
-			if err != nil || f == nil || f.ParentID == nil {
+			f, ok := byID[*cur]
+			if !ok || f.ParentID == nil {
 				break
 			}
 			cur = f.ParentID
@@ -203,9 +250,8 @@ func (s *RefService) ensureMirrorTree(uid int64, sf *shareFile, destParent *int6
 	for _, r := range existing {
 		cur := r.FolderID
 		for hops := 0; cur != nil && hops < 64; hops++ {
-			var folders repo.FolderRepo
-			f, err := folders.GetByID(s.db, *cur, uid)
-			if err != nil || f == nil {
+			f, ok := byID[*cur]
+			if !ok {
 				break
 			}
 			parentIsDest := (destParent == nil && f.ParentID == nil) ||
@@ -224,7 +270,7 @@ func (s *RefService) ensureMirrorTree(uid int64, sf *shareFile, destParent *int6
 		}
 	}
 	if rootID == 0 {
-		root, err := s.mirrorFolder(uid, destParent, sf.Folder.Name, mine)
+		root, err := mirrorFolder(destParent, sf.Folder.Name, mine)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -232,7 +278,6 @@ func (s *RefService) ensureMirrorTree(uid int64, sf *shareFile, destParent *int6
 	}
 
 	// Source tree (share owner's folders), one query.
-	var folders repo.FolderRepo
 	srcList, err := folders.ListByUID(s.db, sf.Share.UID)
 	if err != nil {
 		return 0, nil, err
@@ -245,16 +290,21 @@ func (s *RefService) ensureMirrorTree(uid int64, sf *shareFile, destParent *int6
 	for _, id := range subIDs {
 		inSub[id] = true
 	}
+	srcChildren := make(map[int64][]model.CloudFolder)
+	for i := range srcList {
+		src := srcList[i]
+		if src.ParentID == nil || !inSub[src.ID] {
+			continue
+		}
+		srcChildren[*src.ParentID] = append(srcChildren[*src.ParentID], src)
+	}
 	mirror := map[int64]int64{*sf.Share.FolderID: rootID}
 	// DFS over the source subtree reusing/creating mirror folders by name.
 	var walk func(srcID, destID int64) error
 	walk = func(srcID, destID int64) error {
-		for i := range srcList {
-			src := &srcList[i]
-			if src.ParentID == nil || *src.ParentID != srcID || !inSub[src.ID] {
-				continue
-			}
-			created, cerr := s.mirrorFolder(uid, &destID, src.Name, mine)
+		for i := range srcChildren[srcID] {
+			src := srcChildren[srcID][i]
+			created, cerr := mirrorFolder(&destID, src.Name, mine)
 			if cerr != nil {
 				return cerr
 			}
@@ -269,44 +319,6 @@ func (s *RefService) ensureMirrorTree(uid int64, sf *shareFile, destParent *int6
 		return 0, nil, err
 	}
 	return rootID, mirror, nil
-}
-
-// mirrorFolder — idempotent single-folder mirror. Reuse a live folder with
-// the same (uid, parent, name) ONLY when it belongs to this share's previous
-// mirror (mine); otherwise claim a fresh name: plain when free, else the
-// first free "-引用(N)" suffix (contract 重名追加语义).
-func (s *RefService) mirrorFolder(uid int64, parent *int64, name string, mine map[int64]bool) (*model.CloudFolder, error) {
-	var folders repo.FolderRepo
-	name = utils.RefFolderName(name, utils.RefFolderNameMaxBytes)
-	q := s.db.Where("uid = ? AND deleted_at IS NULL", uid)
-	if parent != nil {
-		q = q.Where("parent_id = ?", *parent)
-	} else {
-		q = q.Where("parent_id IS NULL")
-	}
-	var siblings []model.CloudFolder
-	if err := q.Order("id").Find(&siblings).Error; err != nil {
-		return nil, err
-	}
-	for i := range siblings {
-		if siblings[i].Name == name && mine[siblings[i].ID] {
-			return &siblings[i], nil // previous save of this share — reuse
-		}
-	}
-	if hasSiblingNamed(siblings, name) {
-		for n := 2; n < 1000; n++ {
-			candidate := fmt.Sprintf("%s-引用(%d)", name, n)
-			if !hasSiblingNamed(siblings, candidate) {
-				name = candidate
-				break
-			}
-		}
-	}
-	row := &model.CloudFolder{UID: uid, ParentID: parent, Name: name}
-	if err := folders.Create(s.db, row); err != nil {
-		return nil, err
-	}
-	return row, nil
 }
 
 func hasSiblingNamed(rows []model.CloudFolder, name string) bool {
@@ -431,6 +443,17 @@ func (s *RefService) RawRef(ctx context.Context, uid, id int64, download bool) (
 			return fail(ErrShareNotFound)
 		}
 		return nil, ferr
+	}
+	// Folder-share refs are an entitlement to a file inside the shared subtree.
+	// If the owner moves the file out of the folder (or the folder is deleted),
+	// the share no longer covers it, so the ref must die as well.
+	if sh.IsFolderShare() {
+		if _, ferr := s.share.FolderShareFile(sh, ref.SourceFileID); ferr != nil {
+			if errors.Is(ferr, ErrShareNotFound) || errors.Is(ferr, ErrNotFound) {
+				return fail(ErrShareNotFound)
+			}
+			return nil, ferr
+		}
 	}
 	// BuildAccess policy without the share cap/counters.
 	viewMode := classifyViewMode(f.MimeType)

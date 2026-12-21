@@ -9,12 +9,12 @@
 // from day one, incl. cloud_shares / cloud_refs). Indexes are declared
 // inline (MySQL 8 has no CREATE INDEX IF NOT EXISTS).
 //
-// Exception: cloud_shares is app-cloud's OWN table,
-// so a PINNED idempotent ALTER set is allowed for exactly the seven
-// moderation/target columns + one index below — each statement runs only
-// when information_schema proves the column/index is missing
-// (ensureShareColumns). infra/db/guard_test.go pins that whole ALTER list:
-// nothing outside it may ever ALTER a shared table.
+// Exception 1: cloud_shares is app-cloud's OWN table, so a PINNED idempotent
+// ALTER set is allowed for exactly the moderation/target columns + one index
+// below (ensureShareColumns). infra/db/guard_test.go pins that whole list.
+// Exception 2: extraIndexAlters() only ADDs INDEXes on owned tables (the
+// retired shared cloud_files included) for sweeper/reconciler queries; the
+// guard test pins that every statement is an 'alter table <owned> add index'.
 package db
 
 import (
@@ -67,6 +67,9 @@ var ownedTables = []string{
 	"cloud_files",
 	"cloud_shares",
 	"cloud_vector_tasks",
+	"cloud_ai_cleanup",
+	"cloud_derived_usage",
+	"cloud_meta",
 	"cloud_refs",
 	"cloud_quota",
 	"workspaces",
@@ -84,7 +87,93 @@ func Migrate() error {
 	if err := ensureShareColumns(); err != nil {
 		return fmt.Errorf("ensure cloud_shares columns: %w", err)
 	}
+	if err := ensureExtraIndexes(); err != nil {
+		return fmt.Errorf("ensure extra indexes: %w", err)
+	}
+	if err := ensureQuotaIncludesTrash(); err != nil {
+		return fmt.Errorf("quota includes-trash backfill: %w", err)
+	}
 	return nil
+}
+
+type indexAlter struct {
+	table string
+	name  string
+	stmt  string
+}
+
+// extraIndexAlters adds query-supporting indexes to app-cloud-owned tables
+// (and the retired shared cloud_files table) after the original schema was
+// created. Each entry is idempotent via information_schema; a duplicate-index
+// race between replicas is ignored.
+func extraIndexAlters() []indexAlter {
+	return []indexAlter{
+		{"cloud_files", "ix_cloud_files_deleted_at", "alter table cloud_files add index ix_cloud_files_deleted_at (deleted_at, id)"},
+		{"cloud_files", "ix_cloud_files_updated_at", "alter table cloud_files add index ix_cloud_files_updated_at (updated_at)"},
+		{"cloud_vector_tasks", "ix_cvt_uid_status", "alter table cloud_vector_tasks add index ix_cvt_uid_status (uid, status)"},
+		{"cloud_refs", "ix_cloud_refs_lookup", "alter table cloud_refs add index ix_cloud_refs_lookup (uid, share_id, source_file_id, status)"},
+		{"cloud_folders", "ix_cloud_folders_uid_parent_deleted", "alter table cloud_folders add index ix_cloud_folders_uid_parent_deleted (uid, parent_id, deleted_at)"},
+		{"cloud_files", "ft_cloud_files_name", "alter table cloud_files add fulltext index ft_cloud_files_name (original_name, title) with parser ngram"},
+	}
+}
+
+func ensureExtraIndexes() error {
+	for _, idx := range extraIndexAlters() {
+		var n int64
+		if err := DB.Raw(
+			"SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?",
+			idx.table, idx.name).Scan(&n).Error; err != nil {
+			return fmt.Errorf("probe index %s: %w", idx.name, err)
+		}
+		if n > 0 {
+			continue
+		}
+		if err := DB.Exec(idx.stmt).Error; err != nil && !strings.Contains(err.Error(), "Duplicate key name") {
+			return fmt.Errorf("add index %s: %w", idx.name, err)
+		}
+	}
+	return nil
+}
+
+// ensureQuotaIncludesTrash performs a one-time backfill after the quota
+// semantics changed to count trashed bytes (soft delete no longer decrements
+// cloud_quota). A cloud_meta marker makes it idempotent; GET_LOCK serializes
+// replicas booting at the same time. The daily reconciler heals drift after
+// this point without re-running the full table pass.
+func ensureQuotaIncludesTrash() error {
+	var got int
+	if err := DB.Raw("SELECT GET_LOCK('app_cloud_quota_backfill', 10)").Scan(&got).Error; err != nil {
+		return err
+	}
+	if got != 1 {
+		// Another replica is running the backfill; let it finish and serve.
+		return nil
+	}
+	defer DB.Exec("SELECT RELEASE_LOCK('app_cloud_quota_backfill')")
+
+	var marker string
+	if err := DB.Raw("SELECT v FROM cloud_meta WHERE k = 'quota_includes_trash_v1'").Scan(&marker).Error; err == nil && marker != "" {
+		return nil
+	}
+	if err := DB.Exec(
+		"INSERT INTO cloud_quota (uid, used_bytes, updated_at) " +
+			"SELECT cf.uid, SUM(cf.file_size), NOW() FROM cloud_files cf " +
+			"LEFT JOIN cloud_quota q ON q.uid = cf.uid WHERE q.uid IS NULL GROUP BY cf.uid " +
+			"ON DUPLICATE KEY UPDATE used_bytes = VALUES(used_bytes), updated_at = NOW()",
+	).Error; err != nil {
+		return err
+	}
+	if err := DB.Exec(
+		"UPDATE cloud_quota q LEFT JOIN " +
+			"(SELECT uid, SUM(file_size) AS total FROM cloud_files GROUP BY uid) s ON s.uid = q.uid " +
+			"SET q.used_bytes = COALESCE(s.total, 0), q.updated_at = NOW()",
+	).Error; err != nil {
+		return err
+	}
+	return DB.Exec(
+		"INSERT INTO cloud_meta (k, v, updated_at) VALUES ('quota_includes_trash_v1', '1', NOW()) " +
+			"ON DUPLICATE KEY UPDATE v = VALUES(v), updated_at = NOW()",
+	).Error
 }
 
 // shareColumnAlter is one pinned idempotent ALTER: DDL is issued only when
@@ -169,6 +258,7 @@ func schemaDDL() []string {
 			deleted_at datetime     null,
 			index ix_cloud_folders_uid (uid),
 			index ix_cloud_folders_uid_deleted (uid, deleted_at),
+			index ix_cloud_folders_uid_parent_deleted (uid, parent_id, deleted_at),
 			constraint cloud_folders_ibfk_1 foreign key (uid) references users (uid),
 			constraint cloud_folders_ibfk_2 foreign key (parent_id) references cloud_folders (id)
 		)`,
@@ -205,6 +295,9 @@ func schemaDDL() []string {
 			index ix_cloud_files_uid_deleted_folder_created (uid, deleted_at, folder_id, created_at, id),
 			-- trash-page index: uid + deleted_at (covers non-null filter/order)
 			index ix_cloud_files_uid_deleted (uid, deleted_at),
+			index ix_cloud_files_deleted_at (deleted_at, id),
+			index ix_cloud_files_updated_at (updated_at),
+			fulltext index ft_cloud_files_name (original_name, title) with parser ngram,
 			constraint uq_cloud_files_uuid unique (upload_uuid),
 			constraint cloud_files_ibfk_1 foreign key (uid) references users (uid),
 			constraint cloud_files_ibfk_2 foreign key (folder_id) references cloud_folders (id)
@@ -264,6 +357,7 @@ func schemaDDL() []string {
 			index ix_cloud_refs_share (share_id),
 			index ix_cloud_refs_source (source_file_id),
 			index ix_cloud_refs_folder (uid, folder_id)
+			,index ix_cloud_refs_lookup (uid, share_id, source_file_id, status)
 		)`,
 		// Durable outbox for the vectorize pipeline (multi-replica hardening):
 		// one row per upload_uuid, claimed FOR UPDATE SKIP LOCKED,
@@ -281,6 +375,34 @@ func schemaDDL() []string {
 			updated_at  datetime     null,
 			constraint uq_cloud_vector_tasks_uuid unique (upload_uuid),
 			index ix_cvt_status (status, id)
+			,index ix_cvt_uid_status (uid, status)
+		)`,
+		// Durable AI-derivative cleanup outbox (soft delete -> vector delete retry).
+		`create table if not exists cloud_ai_cleanup (
+			id            bigint auto_increment primary key,
+			upload_uuid   varchar(64)  not null,
+			uid           bigint       not null,
+			attempts      int          not null default 0,
+			next_retry_at datetime     null,
+			last_error    varchar(500) null,
+			created_at    datetime     null,
+			updated_at    datetime     null,
+			constraint uq_cloud_ai_cleanup_uuid unique (upload_uuid),
+			index ix_cac_due (next_retry_at, id)
+		)`,
+		// Small app-cloud-owned key/value table for one-time migration markers.
+		`create table if not exists cloud_meta (
+			k          varchar(64) not null primary key,
+			v          varchar(512) not null,
+			updated_at datetime null
+		)`,
+		// Per-file derived (HLS) storage charged to the owner's quota.
+		`create table if not exists cloud_derived_usage (
+			upload_uuid varchar(64) not null primary key,
+			uid         bigint      not null,
+			bytes       bigint      not null default 0,
+			updated_at  datetime    null,
+			index ix_cdu_uid (uid)
 		)`,
 		// Maintained usage counter (multi-replica hardening): O(1)
 		// quota reads instead of a per-request SUM over cloud_files. Every

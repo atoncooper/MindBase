@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -108,6 +109,10 @@ func (s *FileQueryService) List(ctx context.Context, uid int64, folderID *int64,
 }
 
 func (s *FileQueryService) Search(ctx context.Context, uid int64, q string, limit int) ([]model.CloudFile, error) {
+	q = strings.TrimSpace(q)
+	if runes := []rune(q); len(runes) > 200 {
+		q = string(runes[:200])
+	}
 	key := fmt.Sprintf("search:%d:%d:%s:%d", uid, s.version(uid), q, limit)
 	return s.searchCache.GetOrLoad(ctx, key, s.searchTTL, 0,
 		func(ctx context.Context, _ string) ([]model.CloudFile, error) {

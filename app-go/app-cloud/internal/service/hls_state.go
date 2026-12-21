@@ -46,6 +46,9 @@ func (s *HLSService) touchStatusTTL(ctx context.Context, uploadUUID string) {
 	if s.rdb == nil || uploadUUID == "" {
 		return
 	}
+	if hlsStatusTTL <= 0 {
+		return // persistent status (see hlsStatusTTL)
+	}
 	_ = s.rdb.Expire(ctx, hlsStatusPfx+uploadUUID, hlsStatusTTL).Err()
 }
 
@@ -78,8 +81,9 @@ func (s *HLSService) gcVersions(ctx context.Context, entry hlsGCEntry) error {
 	base := s.basePrefix(entry.UID, entry.UploadUUID) + "/"
 	publishedAt := time.Unix(entry.PublishedAt, 0).Add(-5 * time.Minute)
 	type listed struct {
-		key string
-		mod time.Time
+		key  string
+		mod  time.Time
+		size int64
 	}
 	groups := make(map[string][]listed)
 	for obj := range s.minio.ListPrefix(ctx, base) {
@@ -89,8 +93,10 @@ func (s *HLSService) gcVersions(ctx context.Context, entry hlsGCEntry) error {
 		if len(parts) == 2 {
 			version = parts[0]
 		}
-		groups[version] = append(groups[version], listed{key: obj.Key, mod: obj.LastModified})
+		groups[version] = append(groups[version], listed{key: obj.Key, mod: obj.LastModified, size: obj.Size})
 	}
+	removedAny := false
+	removedVersions := make(map[string]bool)
 	for version, objs := range groups {
 		if version == entry.Version || len(objs) == 0 {
 			continue
@@ -111,23 +117,68 @@ func (s *HLSService) gcVersions(ctx context.Context, entry hlsGCEntry) error {
 			slog.Warn("[HLS] old version cleanup failed", "upload_uuid", entry.UploadUUID, "version", version, "err", err)
 			return err
 		}
+		removedAny = true
+		removedVersions[version] = true
 		slog.Info("[HLS] old version removed", "upload_uuid", entry.UploadUUID, "version", version, "objects", len(keys))
+	}
+	if removedAny && s.files != nil && s.db != nil {
+		// Reuse the listing above to compute remaining bytes (no second MinIO
+		// walk). Idempotent: if the ledger update fails, the retained GC entry
+		// retries the listing and recomputation next tick.
+		var total int64
+		for version, objs := range groups {
+			if removedVersions[version] {
+				continue
+			}
+			for _, obj := range objs {
+				total += obj.size
+			}
+		}
+		if err := s.files.SetDerivedBytes(s.db, entry.UID, entry.UploadUUID, total); err != nil {
+			slog.Warn("[HLS] derived usage recompute failed", "upload_uuid", entry.UploadUUID, "err", err)
+			return err
+		}
+	}
+	return nil
+}
+
+// deletePrefixAll removes every object under prefix in bounded batches. It
+// never caps the total: a long video with many renditions must not leave
+// orphan segments behind after a purge. Returns the first delete error so the
+// caller can retry (objects already removed are harmless on the next pass).
+func (s *HLSService) deletePrefixAll(ctx context.Context, prefix string) error {
+	keys := make([]string, 0, 1000)
+	flush := func() error {
+		if len(keys) == 0 {
+			return nil
+		}
+		if err := s.minio.RemoveObjects(ctx, keys); err != nil {
+			slog.Warn("[HLS] prefix delete failed", "prefix", prefix, "err", err)
+			return err
+		}
+		keys = keys[:0]
+		return nil
+	}
+	for obj := range s.minio.ListPrefix(ctx, prefix) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		keys = append(keys, obj.Key)
+		if len(keys) >= 1000 {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return err
 	}
 	return nil
 }
 
 func (s *HLSService) deletePrefix(ctx context.Context, prefix string) {
-	keys := make([]string, 0, 64)
-	for obj := range s.minio.ListPrefix(ctx, prefix) {
-		keys = append(keys, obj.Key)
-		if len(keys) >= 5000 {
-			break
-		}
-	}
-	if len(keys) > 0 {
-		if err := s.minio.RemoveObjects(ctx, keys); err != nil {
-			slog.Warn("[HLS] prefix delete failed", "prefix", prefix, "err", err)
-		}
+	if err := s.deletePrefixAll(ctx, prefix); err != nil {
+		slog.Warn("[HLS] prefix delete failed", "prefix", prefix, "err", err)
 	}
 }
 

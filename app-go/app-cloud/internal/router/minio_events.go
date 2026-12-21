@@ -105,7 +105,7 @@ func minioEventWebhook(d Deps) gin.HandlerFunc {
 			}
 			// The client-complete path enqueues HLS directly; if the MinIO
 			// bucket notification won the settlement race, enqueue here too.
-			if d.HLS != nil {
+			if d.HLS != nil && d.Cfg.HLS.EagerEnqueueOnUpload() {
 				if uid, uploadUUID, ok := parseUploadObjectKey(key); ok {
 					d.HLS.Enqueue(c.Request.Context(), uid, uploadUUID)
 				}

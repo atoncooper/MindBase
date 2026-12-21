@@ -25,7 +25,7 @@
  * The body is a keyed child mounted per-open — all dialog state resets via
  * unmount (no state-sync effects).
  */
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertCircle, Check, Copy, Link2, Loader2, Lock, Scale, ShieldAlert, X } from "lucide-react";
@@ -37,6 +37,7 @@ import {
 import { getShareBaseUrl } from "@/lib/api/share";
 import { SHARE_PATHS } from "@/lib/api/prefix";
 import { Select } from "@/components/ui/select";
+import { emitAppToast } from "@/lib/app-toast";
 
 /** 单文件分享目标；多选时 files.length > 1（每个文件一条同配置分享）。 */
 export interface ShareFileTarget {
@@ -102,6 +103,25 @@ function setAckedSharePolicy(): void {
         window.localStorage.setItem(ACK_STORAGE_KEY, "1");
     } catch {
         // ignore private-mode / quota
+    }
+}
+
+/** 与后端 validateShareCode 对齐：忽略空格/连字符，3-16 位字母数字。 */
+function normalizeShareCode(value: string): string {
+    return value.trim().replace(/[\s-]/g, "").toUpperCase();
+}
+
+function isValidShareCode(value: string): boolean {
+    return /^[A-Z0-9]{3,16}$/.test(normalizeShareCode(value));
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+    try {
+        if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return false;
+        await navigator.clipboard.writeText(text);
+        return true;
+    } catch {
+        return false;
     }
 }
 
@@ -179,6 +199,8 @@ function ShareDialogBody({
     const [shares, setShares] = useState<CloudShareView[]>([]);
     // starts true: the mount effect kicks off the initial fetch
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [newShareId, setNewShareId] = useState<number | null>(null);
     const [busy, setBusy] = useState(false);
     const [useCode, setUseCode] = useState(false);
     const [code, setCode] = useState("");
@@ -188,6 +210,8 @@ function ShareDialogBody({
     // 多选分享：逐文件创建结果 + 进度（顺序创建，失败行可单独重试）
     const [outcomes, setOutcomes] = useState<BulkOutcome[]>([]);
     const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+    // 多选首轮创建时的参数快照：单项重试必须沿用同一设置，不受表单后续编辑影响
+    const [bulkParams, setBulkParams] = useState<CloudShareCreateParams | null>(null);
     // ── 合规与审核告知：合并为一个确认项，首次打开时显示警告层 ──
     const alreadyAcked = hasAckedSharePolicy();
     const [policyAck, setPolicyAck] = useState(alreadyAcked);
@@ -195,10 +219,18 @@ function ShareDialogBody({
     // 重设提取码（legacy 哈希行不可见 → 换新码；链接与 token 不变）
     const [resetCodeId, setResetCodeId] = useState<number | null>(null);
     const [resetCodeValue, setResetCodeValue] = useState("");
+    const [resetCodeError, setResetCodeError] = useState<string | null>(null);
+    // 撤销为不可逆操作：行内二次确认，避免误点
+    const [revokeConfirmId, setRevokeConfirmId] = useState<number | null>(null);
+    const [revokeError, setRevokeError] = useState<{ id: number; message: string } | null>(null);
     const [error, setError] = useState<string | null>(null);
     // 分享域名/公网 IP（/api/share-base），空则回退当前访问地址
-    const [shareBase, setShareBase] = useState("");
+    const [shareBase, setShareBase] = useState(() =>
+        typeof window !== "undefined" ? window.location.origin : "",
+    );
     const acknowledgementsComplete = policyAck;
+    const dialogRef = useRef<HTMLDivElement>(null);
+    const restoreFocusRef = useRef<HTMLElement | null>(null);
 
     useEffect(() => {
         void getShareBaseUrl().then((base) => {
@@ -206,12 +238,68 @@ function ShareDialogBody({
         });
     }, []);
 
+    useEffect(() => {
+        restoreFocusRef.current =
+            document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        return () => {
+            restoreFocusRef.current?.focus?.();
+        };
+    }, []);
+
+    useEffect(() => {
+        const frame = window.requestAnimationFrame(() => {
+            if (!agreementConfirmed) {
+                dialogRef.current?.querySelector<HTMLElement>('[role="dialog"]')?.focus();
+            }
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [agreementConfirmed]);
+
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            // 下拉菜单等子控件已处理的按键（如 Select 的 Escape）不再冒泡关闭弹窗
+            if (event.defaultPrevented) return;
+            if (event.key === "Escape") {
+                if (!busy) onClose();
+                return;
+            }
+            if (event.key !== "Tab") return;
+            const dialog = dialogRef.current?.querySelector<HTMLElement>('[role="dialog"]');
+            if (!dialog) return;
+            const focusables = Array.from(
+                dialog.querySelectorAll<HTMLElement>(
+                    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                ),
+            ).filter((el) => el.getClientRects().length > 0);
+            if (focusables.length === 0) {
+                event.preventDefault();
+                dialog.focus();
+                return;
+            }
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = document.activeElement;
+            if (event.shiftKey) {
+                if (active === first || active === dialog || !dialog.contains(active)) {
+                    event.preventDefault();
+                    last.focus();
+                }
+            } else if (active === last || !dialog.contains(active)) {
+                event.preventDefault();
+                first.focus();
+            }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [busy, onClose]);
+
     const fullUrlFor = (token: string) => `${shareBase}${SHARE_PATHS.cloud}/${token}`;
 
     const refresh = useCallback(async () => {
         // 多选不预取每个文件的既有分享（会打 N 次列表接口），只展示本次创建结果。
         if (isMulti) return;
         setLoading(true);
+        setLoadError(null);
         try {
             const res =
                 folderId != null
@@ -220,8 +308,9 @@ function ShareDialogBody({
                       ? await cloudApi.listShares(singleUuid)
                       : { shares: [], total: 0 };
             setShares(res.shares);
-        } catch {
+        } catch (e) {
             setShares([]);
+            setLoadError(e instanceof Error ? e.message : "加载失败");
         } finally {
             setLoading(false);
         }
@@ -238,19 +327,19 @@ function ShareDialogBody({
 
     /** 校验并组装创建参数（单选 / 多选 / 文件夹共用同一套设置）。 */
     const buildCreateParams = (): CloudShareCreateParams | null => {
-        const trimmed = code.trim();
-        if (useCode && trimmed.length < 3) {
-            setError("提取码至少 3 位");
+        const normalizedCode = normalizeShareCode(code);
+        if (useCode && !isValidShareCode(code)) {
+            setError("提取码需为 3-16 位字母或数字");
             return null;
         }
         const md = maxDownloads.trim();
-        if (md && (!Number.isFinite(Number(md)) || Number(md) < 1)) {
+        if (md && (!/^\d+$/.test(md) || Number(md) < 1 || !Number.isSafeInteger(Number(md)))) {
             setError("下载次数上限需为正整数，或留空不限");
             return null;
         }
         // 合规警告 + 内容审核告知均已前置确认，创建请求固定带两个 ack
         return {
-            ...(useCode && trimmed ? { code: trimmed } : {}),
+            ...(useCode && normalizedCode ? { code: normalizedCode } : {}),
             expiresInDays,
             ...(md ? { maxDownloads: Number(md) } : {}),
             legalAck: true,
@@ -267,6 +356,7 @@ function ShareDialogBody({
             if (isMulti) {
                 setOutcomes(files.map((f) => ({ uploadUuid: f.uploadUuid, name: f.name })));
                 setProgress({ done: 0, total: files.length });
+                setBulkParams(params);
                 const res = await cloudApi.createShares(files, params, (done, total) =>
                     setProgress({ done, total }),
                 );
@@ -287,10 +377,10 @@ function ShareDialogBody({
             }
             if (target.type === "folder") {
                 const res = await cloudApi.createFolderShare(target.folderId, params);
-                setCopiedId(res.id ?? null); // 新链接直接进入列表并高亮复制态
+                setNewShareId(res.id ?? null);
             } else if (singleFile) {
                 const res = await cloudApi.createShare(singleFile.uploadUuid, params);
-                setCopiedId(res.id ?? null);
+                setNewShareId(res.id ?? null);
             }
             await refresh();
         } catch (e) {
@@ -306,7 +396,8 @@ function ShareDialogBody({
         const file = files.find((f) => f.uploadUuid === uploadUuid);
         if (!file) return;
         setError(null);
-        const params = buildCreateParams();
+        // 复用首轮参数快照；没有快照时才从当前表单构建（正常流程不会走到）
+        const params = bulkParams ?? buildCreateParams();
         if (!params) return;
         setBusy(true);
         try {
@@ -335,52 +426,74 @@ function ShareDialogBody({
     };
 
     /** 复制全部已创建链接（每行「文件名: 链接」）。 */
-    const copyAllOutcomes = () => {
+    const copyAllOutcomes = async () => {
         const lines: string[] = [];
         for (const item of outcomes) {
             if (item.token) lines.push(`${item.name}: ${fullUrlFor(item.token)}`);
         }
         if (lines.length === 0) return;
-        void navigator.clipboard.writeText(lines.join("\n"));
+        const ok = await copyTextToClipboard(lines.join("\n"));
+        if (!ok) {
+            emitAppToast("error", "复制失败，请手动选择链接复制");
+            return;
+        }
+        setError(null);
         setCopiedId("all");
         setTimeout(() => setCopiedId((cur) => (cur === "all" ? null : cur)), 1500);
     };
 
     const successCount = outcomes.filter((item) => item.token).length;
+    const bulkStarted = isMulti && outcomes.length > 0;
+    const formLocked = busy || bulkStarted;
 
     const handleResetCode = async (id: number) => {
-        if (resetCodeValue.trim().length < 3) return;
+        if (!isValidShareCode(resetCodeValue)) {
+            setResetCodeError("提取码需为 3-16 位字母或数字");
+            return;
+        }
+        setResetCodeError(null);
         setBusy(true);
         try {
-            await cloudApi.updateShareCode(id, resetCodeValue.trim());
+            await cloudApi.updateShareCode(id, normalizeShareCode(resetCodeValue));
             setResetCodeId(null);
             setResetCodeValue("");
             await refresh();
         } catch (e) {
-            setError(e instanceof Error ? e.message : "重设失败");
+            setResetCodeError(e instanceof Error ? e.message : "重设失败");
         } finally {
             setBusy(false);
         }
     };
 
     const handleRevoke = async (id: number) => {
+        setError(null);
+        setRevokeError(null);
         setBusy(true);
         try {
             await cloudApi.revokeShare(id);
+            setRevokeConfirmId(null);
             await refresh();
+        } catch (e) {
+            setRevokeError({ id, message: e instanceof Error ? e.message : "撤销失败，请重试" });
         } finally {
             setBusy(false);
         }
     };
 
-    const copyLink = (id: number | string, url: string) => {
-        void navigator.clipboard.writeText(url);
+    const copyLink = async (id: number | string, url: string) => {
+        const ok = await copyTextToClipboard(url);
+        if (!ok) {
+            emitAppToast("error", "复制失败，请手动选择内容复制");
+            return;
+        }
+        setError(null);
         setCopiedId(id);
         setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1500);
     };
 
     return (
         <motion.div
+            ref={dialogRef}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -399,10 +512,11 @@ function ShareDialogBody({
                         transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
                         role="dialog"
                         aria-modal="true"
+                        tabIndex={-1}
                         aria-labelledby="share-agreement-title"
                         aria-describedby="share-agreement-desc"
                         onClick={(e) => e.stopPropagation()}
-                        className="flex max-h-[calc(100dvh-2rem)] w-full max-w-[520px] flex-col overflow-hidden rounded-[28px] bg-white text-[#1f1f1f] shadow-[0_4px_4px_rgba(60,64,67,0.16),0_12px_32px_8px_rgba(60,64,67,0.16)]"
+                        className="flex max-h-[calc(100dvh-2rem)] w-full max-w-[520px] flex-col overflow-hidden rounded-[28px] bg-white text-[#1f1f1f] shadow-[0_4px_4px_rgba(60,64,67,0.16),0_12px_32px_8px_rgba(60,64,67,0.16)] outline-none"
                     >
                         {/* 标题区 */}
                         <div className="flex shrink-0 items-start gap-3.5 px-6 pb-1 pt-6">
@@ -501,9 +615,15 @@ function ShareDialogBody({
                         transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
                         role="dialog"
                         aria-modal="true"
+                        tabIndex={-1}
                         aria-labelledby="share-dialog-title"
                         onClick={(e) => e.stopPropagation()}
-                        className="flex max-h-[calc(100dvh-2rem)] w-full max-w-[560px] flex-col overflow-hidden rounded-[28px] bg-white text-[#1f1f1f] shadow-[0_4px_4px_rgba(60,64,67,0.16),0_12px_32px_8px_rgba(60,64,67,0.16)]"
+                        onAnimationComplete={() => {
+                            if (!agreementConfirmed) return;
+                            const dialog = dialogRef.current?.querySelector<HTMLElement>('[role="dialog"]');
+                            if (dialog && !dialog.contains(document.activeElement)) dialog.focus();
+                        }}
+                        className="flex max-h-[calc(100dvh-2rem)] w-full max-w-[560px] flex-col overflow-hidden rounded-[28px] bg-white text-[#1f1f1f] shadow-[0_4px_4px_rgba(60,64,67,0.16),0_12px_32px_8px_rgba(60,64,67,0.16)] outline-none"
                     >
                         {/* 标题区 */}
                         <header className="flex shrink-0 items-start gap-3.5 px-6 pb-2 pt-6">
@@ -527,8 +647,9 @@ function ShareDialogBody({
                             <button
                                 type="button"
                                 onClick={onClose}
+                                disabled={busy}
                                 aria-label="关闭"
-                                className="-mr-2 grid h-10 w-10 shrink-0 place-items-center rounded-full text-[#444746] transition-colors hover:bg-[rgba(31,31,31,0.06)]"
+                                className="-mr-2 grid h-10 w-10 shrink-0 place-items-center rounded-full text-[#444746] transition-colors hover:bg-[rgba(31,31,31,0.06)] disabled:cursor-not-allowed disabled:opacity-40"
                             >
                                 <X className="h-5 w-5" />
                             </button>
@@ -546,6 +667,7 @@ function ShareDialogBody({
                                     <span className="w-[64px] shrink-0 text-[13px] text-[#444746]">有效期</span>
                                     <Select
                                         className="w-[140px]"
+                                        disabled={formLocked}
                                         value={String(expiresInDays)}
                                         onChange={(v) => setExpiresInDays(Number(v))}
                                         ariaLabel="有效期"
@@ -562,6 +684,10 @@ function ShareDialogBody({
                                     <input
                                         type="number"
                                         min={1}
+                                        step={1}
+                                        inputMode="numeric"
+                                        aria-label="下载次数上限"
+                                        disabled={formLocked}
                                         value={maxDownloads}
                                         onChange={(e) => setMaxDownloads(e.target.value)}
                                         placeholder="不限"
@@ -575,6 +701,7 @@ function ShareDialogBody({
                                         <input
                                             type="checkbox"
                                             checked={useCode}
+                                            disabled={formLocked}
                                             onChange={(e) => setUseCode(e.target.checked)}
                                             className="peer sr-only"
                                         />
@@ -584,9 +711,11 @@ function ShareDialogBody({
                                     {useCode && (
                                         <input
                                             value={code}
+                                            disabled={formLocked}
                                             onChange={(e) => setCode(e.target.value)}
-                                            placeholder="至少 3 位"
-                                            maxLength={8}
+                                            placeholder="3-16 位字母/数字"
+                                            maxLength={16}
+                                            aria-label="提取码"
                                             className="h-9 w-[132px] rounded-lg border border-[#c4c7c5] bg-white px-3 font-mono text-[13px] tracking-wider text-[#1f1f1f] outline-none transition-colors placeholder:font-sans placeholder:tracking-normal placeholder:text-[#747775] focus:border-[#0b57d0]"
                                         />
                                     )}
@@ -603,11 +732,17 @@ function ShareDialogBody({
                             <button
                                 type="button"
                                 onClick={() => void handleCreate()}
-                                disabled={busy}
+                                disabled={busy || bulkStarted}
                                 className="mt-4 flex h-10 w-full items-center justify-center gap-2 rounded-full bg-[#0b57d0] text-[14px] font-medium text-white transition-all enabled:hover:bg-[#0a4cb5] enabled:hover:shadow-[0_1px_2px_rgba(60,64,67,0.3),0_1px_3px_1px_rgba(60,64,67,0.15)] disabled:cursor-not-allowed disabled:bg-[rgba(31,31,31,0.12)] disabled:text-[rgba(31,31,31,0.38)]"
                             >
                                 {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
-                                {isMulti ? `创建 ${files.length} 个分享链接` : "创建分享链接"}
+                                {isMulti && bulkStarted
+                                    ? successCount === files.length
+                                        ? `已创建 ${successCount} 个分享链接`
+                                        : `已创建 ${successCount}/${files.length} 个，失败项可单条重试`
+                                    : isMulti
+                                      ? `创建 ${files.length} 个分享链接`
+                                      : "创建分享链接"}
                             </button>
                             {progress && (
                                 <p className="mt-2 text-center text-[12px] leading-5 text-[#747775]">
@@ -630,7 +765,7 @@ function ShareDialogBody({
                                             {successCount > 0 && (
                                                 <button
                                                     type="button"
-                                                    onClick={copyAllOutcomes}
+                                                    onClick={() => void copyAllOutcomes()}
                                                     className="flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-medium text-[#0b57d0] transition-colors hover:bg-[rgba(11,87,208,0.08)]"
                                                 >
                                                     {copiedId === "all" ? (
@@ -728,7 +863,7 @@ function ShareDialogBody({
                             <div className="mt-4 flex items-center justify-between">
                                 <h3 className="text-[13px] font-medium text-[#1f1f1f]">生效中的链接</h3>
                                 <span className="rounded-full bg-[#f0f4f9] px-2 py-0.5 text-[11px] font-medium text-[#444746]">
-                                    {shares.length}
+                                    {loadError ? "—" : shares.length}
                                 </span>
                             </div>
 
@@ -737,6 +872,23 @@ function ShareDialogBody({
                                     <div className="flex items-center justify-center gap-2 py-6 text-[13px] text-[#747775]">
                                         <Loader2 className="h-4 w-4 animate-spin" />
                                         正在加载…
+                                    </div>
+                                ) : loadError ? (
+                                    <div
+                                        role="alert"
+                                        className="flex flex-col items-center gap-2 rounded-2xl bg-[#fce8e6] px-4 py-6 text-center"
+                                    >
+                                        <AlertCircle className="h-5 w-5 text-[#d93025]" />
+                                        <p className="text-[13px] leading-5 text-[#d93025]">
+                                            分享链接加载失败：{loadError}
+                                        </p>
+                                        <button
+                                            type="button"
+                                            onClick={() => void refresh()}
+                                            className="rounded-full px-3 py-1 text-[12px] font-medium text-[#0b57d0] transition-colors hover:bg-[rgba(11,87,208,0.08)]"
+                                        >
+                                            重试
+                                        </button>
                                     </div>
                                 ) : shares.length === 0 ? (
                                     <div className="flex flex-col items-center gap-1 rounded-2xl bg-[#f8fafd] px-4 py-7 text-center">
@@ -765,6 +917,11 @@ function ShareDialogBody({
                                                         >
                                                             {url || "（无 token）"}
                                                         </span>
+                                                        {newShareId === sh.id && (
+                                                            <span className="shrink-0 rounded-full bg-[#e6f4ea] px-2 py-0.5 text-[11px] font-medium text-[#137333]">
+                                                                新建
+                                                            </span>
+                                                        )}
                                                         {banned && (
                                                             <span className="shrink-0 rounded-full bg-[#fce8e6] px-2 py-0.5 text-[11px] font-medium text-[#d93025]">
                                                                 已封禁
@@ -787,7 +944,7 @@ function ShareDialogBody({
                                                                     <button
                                                                         type="button"
                                                                         onClick={() =>
-                                                                            copyLink(
+                                                                            void copyLink(
                                                                                 `code-${sh.id}`,
                                                                                 sh.extractionCode ?? "",
                                                                             )
@@ -805,11 +962,13 @@ function ShareDialogBody({
                                                             ) : (
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() =>
+                                                                    onClick={() => {
                                                                         setResetCodeId((cur) =>
                                                                             cur === sh.id ? null : sh.id,
-                                                                        )
-                                                                    }
+                                                                        );
+                                                                        setResetCodeValue("");
+                                                                        setResetCodeError(null);
+                                                                    }}
                                                                     className="text-[12px] text-[#b06000] hover:underline"
                                                                 >
                                                                     提取码不可见（旧格式）—— 点击重设
@@ -819,24 +978,42 @@ function ShareDialogBody({
                                                     )}
 
                                                     {resetCodeId === sh.id && (
-                                                        <div className="mt-2 flex gap-2">
-                                                            <input
-                                                                value={resetCodeValue}
-                                                                onChange={(e) => setResetCodeValue(e.target.value)}
-                                                                placeholder="新提取码（3 位以上）"
-                                                                maxLength={16}
-                                                                className="h-9 min-w-0 flex-1 rounded-lg border border-[#c4c7c5] bg-white px-3 text-[13px] text-[#1f1f1f] outline-none transition-colors placeholder:text-[#747775] focus:border-[#0b57d0]"
-                                                            />
-                                                            <button
-                                                                type="button"
-                                                                disabled={
-                                                                    busy || resetCodeValue.trim().length < 3
-                                                                }
-                                                                onClick={() => void handleResetCode(sh.id)}
-                                                                className="h-9 shrink-0 rounded-full bg-[#d3e3fd] px-4 text-[13px] font-medium text-[#041e49] transition-colors enabled:hover:shadow-[0_1px_2px_rgba(60,64,67,0.3)] disabled:cursor-not-allowed disabled:opacity-50"
-                                                            >
-                                                                保存
-                                                            </button>
+                                                        <div className="mt-2">
+                                                            <div className="flex gap-2">
+                                                                <input
+                                                                    value={resetCodeValue}
+                                                                    onChange={(e) => {
+                                                                        setResetCodeValue(e.target.value);
+                                                                        setResetCodeError(null);
+                                                                    }}
+                                                                    placeholder="新提取码（3-16 位字母/数字）"
+                                                                    maxLength={16}
+                                                                    aria-label="新提取码"
+                                                                    onKeyDown={(e) => {
+                                                                        if (
+                                                                            e.key === "Enter" &&
+                                                                            isValidShareCode(resetCodeValue) &&
+                                                                            !busy
+                                                                        ) {
+                                                                            void handleResetCode(sh.id);
+                                                                        }
+                                                                    }}
+                                                                    className="h-9 min-w-0 flex-1 rounded-lg border border-[#c4c7c5] bg-white px-3 text-[13px] text-[#1f1f1f] outline-none transition-colors placeholder:text-[#747775] focus:border-[#0b57d0]"
+                                                                />
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={busy || !isValidShareCode(resetCodeValue)}
+                                                                    onClick={() => void handleResetCode(sh.id)}
+                                                                    className="h-9 shrink-0 rounded-full bg-[#d3e3fd] px-4 text-[13px] font-medium text-[#041e49] transition-colors enabled:hover:shadow-[0_1px_2px_rgba(60,64,67,0.3)] disabled:cursor-not-allowed disabled:opacity-50"
+                                                                >
+                                                                    保存
+                                                                </button>
+                                                            </div>
+                                                            {resetCodeError && (
+                                                                <p className="mt-1.5 text-[12px] leading-5 text-[#d93025]">
+                                                                    {resetCodeError}
+                                                                </p>
+                                                            )}
                                                         </div>
                                                     )}
 
@@ -851,7 +1028,7 @@ function ShareDialogBody({
                                                             {url && !banned && (
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => copyLink(sh.id, url)}
+                                                                    onClick={() => void copyLink(sh.id, url)}
                                                                     className="flex h-8 items-center gap-1 rounded-full px-3 text-[12px] font-medium text-[#0b57d0] transition-colors hover:bg-[rgba(11,87,208,0.08)]"
                                                                 >
                                                                     {copiedId === sh.id ? (
@@ -862,20 +1039,56 @@ function ShareDialogBody({
                                                                     {copiedId === sh.id ? "已复制" : "复制链接"}
                                                                 </button>
                                                             )}
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => void handleRevoke(sh.id)}
-                                                                disabled={busy}
-                                                                className="h-8 rounded-full px-3 text-[12px] font-medium text-[#d93025] transition-colors hover:bg-[rgba(217,48,37,0.08)] disabled:cursor-not-allowed disabled:opacity-50"
-                                                            >
-                                                                撤销
-                                                            </button>
+                                                            {revokeConfirmId === sh.id ? (
+                                                                <>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setRevokeConfirmId(null);
+                                                                            setRevokeError(null);
+                                                                        }}
+                                                                        disabled={busy}
+                                                                        className="h-8 rounded-full px-3 text-[12px] font-medium text-[#444746] transition-colors hover:bg-[rgba(31,31,31,0.06)] disabled:cursor-not-allowed disabled:opacity-50"
+                                                                    >
+                                                                        取消
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => void handleRevoke(sh.id)}
+                                                                        disabled={busy}
+                                                                        className="h-8 rounded-full bg-[#d93025] px-3 text-[12px] font-medium text-white transition-colors hover:bg-[#b3261e] disabled:cursor-not-allowed disabled:opacity-50"
+                                                                    >
+                                                                        确认撤销
+                                                                    </button>
+                                                                </>
+                                                            ) : (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        setError(null);
+                                                                        setRevokeError(null);
+                                                                        setRevokeConfirmId(sh.id);
+                                                                    }}
+                                                                    disabled={busy}
+                                                                    className="h-8 rounded-full px-3 text-[12px] font-medium text-[#d93025] transition-colors hover:bg-[rgba(217,48,37,0.08)] disabled:cursor-not-allowed disabled:opacity-50"
+                                                                >
+                                                                    撤销
+                                                                </button>
+                                                            )}
                                                         </div>
                                                     </div>
 
                                                     {banned && sh.moderationReason && (
                                                         <p className="mt-1 text-[12px] leading-5 text-[#d93025]">
                                                             封禁原因：{sh.moderationReason}
+                                                        </p>
+                                                    )}
+                                                    {revokeError?.id === sh.id && (
+                                                        <p
+                                                            role="alert"
+                                                            className="mt-1 text-[12px] leading-5 text-[#d93025]"
+                                                        >
+                                                            撤销失败：{revokeError.message}
                                                         </p>
                                                     )}
                                                 </li>

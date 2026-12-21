@@ -99,6 +99,10 @@ func createShare(d Deps) gin.HandlerFunc {
 				apiErr(c, http.StatusUnprocessableEntity, err.Error())
 				return
 			}
+			if errors.Is(err, service.ErrShareCodeInvalid) || errors.Is(err, service.ErrShareOptionsInvalid) {
+				apiErr(c, http.StatusUnprocessableEntity, err.Error())
+				return
+			}
 			if errors.Is(err, service.ErrNotFound) {
 				apiErr(c, http.StatusNotFound, "File not found")
 				return
@@ -135,6 +139,10 @@ func createFolderShare(d Deps) gin.HandlerFunc {
 		share, err := d.Share.CreateFolderShare(uid, folderID, body.Code, body.ExpiresInDays, body.MaxDownloads, body.LegalAck, body.ContentReviewAck)
 		if err != nil {
 			if errors.Is(err, service.ErrLegalAckRequired) || errors.Is(err, service.ErrContentReviewAckRequired) {
+				apiErr(c, http.StatusUnprocessableEntity, err.Error())
+				return
+			}
+			if errors.Is(err, service.ErrShareCodeInvalid) || errors.Is(err, service.ErrShareOptionsInvalid) {
 				apiErr(c, http.StatusUnprocessableEntity, err.Error())
 				return
 			}
@@ -252,16 +260,34 @@ func shareInfo(d Deps) gin.HandlerFunc {
 			apiErr(c, http.StatusNotFound, "分享不存在或已失效")
 			return
 		}
+		// Metadata is part of the protected content. With an extraction code
+		// configured, only a caller that supplies the correct code may see the
+		// folder listing / file name / size / MIME. No code yet = a 200 locked
+		// payload (so the page can render the code prompt); a wrong code = 403.
+		authorized := sf.Share.ExtractionCode == nil
+		if !authorized {
+			code := strings.TrimSpace(c.Query("code"))
+			if code != "" {
+				if cerr := d.Share.CheckCode(sf.Share, code); cerr != nil {
+					apiErr(c, http.StatusForbidden, "提取码不正确")
+					return
+				}
+				authorized = true
+			}
+		}
 		challenge := d.Attestor.Issue(c.Param("token"), time.Now())
 		out := dto.ShareInfoResponse{
 			TargetType:   shareTargetType(sf.Share),
 			RequiresCode: sf.Share.ExtractionCode != nil,
+			Authorized:   authorized,
 			CreatedAt:    sf.Share.CreatedAt,
 			ExpiresAt:    sf.Share.ExpiresAt,
 			// 浏览器设备证明挑战（签名 + token 绑定 + 10 分钟时效）
 			Challenge: challenge,
 		}
-		if sf.Folder != nil {
+		if !authorized {
+			// locked: target metadata deliberately omitted
+		} else if sf.Folder != nil {
 			folderName := sf.Folder.Name
 			out.FolderName = &folderName
 			entries, truncated, ferr := d.Share.SharedFolderFiles(sf.Share, service.SharedFilesLimit)

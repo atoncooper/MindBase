@@ -45,6 +45,15 @@ type AICore interface {
 // a silently truncated body would be indexed as if it were the whole file.
 const MaxParsedTextBytes = 8 << 20
 
+// largeDocBytes/largeDocSlots bound how many large documents may be held in
+// memory simultaneously by the per-replica worker pool. A 50MB source is read
+// whole for extraction; without this cap max_workers copies of it can exhaust
+// the container during a burst.
+const (
+	largeDocBytes = 10 << 20
+	largeDocSlots = 2
+)
+
 // Engine implements the service layer's VectorEngine port (structural
 // typing — this package never imports service).
 type Engine struct {
@@ -60,13 +69,15 @@ type Engine struct {
 	// extractPDFImages is the embedded-image extractor for scanned PDFs;
 	// injectable so the OCR assembly is testable without binary fixtures.
 	extractPDFImages pdfImageExtractor
+	largeSem         chan struct{}
 }
 
 func NewEngine(db *gorm.DB, mc *minio.Client, mongo *mongostore.MongoStore,
 	ai AICore, maxDoc int64) *Engine {
 	return &Engine{db: db, minio: mc, mongo: mongo, ai: ai,
 		files: repo.NewFileRepo(), maxDoc: maxDoc,
-		extractPDFImages: extractPDFImagesPDFCPU}
+		extractPDFImages: extractPDFImagesPDFCPU,
+		largeSem:         make(chan struct{}, largeDocSlots)}
 }
 
 // SetOCR attaches the vision OCR client. A nil or unconfigured client is
@@ -90,6 +101,14 @@ type VectorizeHooks struct {
 func (e *Engine) Vectorize(ctx context.Context, f *model.CloudFile, hooks VectorizeHooks) (int, error) {
 	if e.ai == nil {
 		return 0, fmt.Errorf("%w: app-ts AI core is not configured", ErrIngestUnavailable)
+	}
+	if f.FileSize > largeDocBytes && e.largeSem != nil {
+		select {
+		case e.largeSem <- struct{}{}:
+			defer func() { <-e.largeSem }()
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
 	}
 	// Pre-check the STORED size before reading the object into memory: the
 	// upload path allows multi-GB objects for vectorizable mimes (e.g. a huge

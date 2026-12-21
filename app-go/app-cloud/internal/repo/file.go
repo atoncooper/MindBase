@@ -3,7 +3,9 @@
 package repo
 
 import (
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"app-cloud/internal/model"
 
@@ -120,12 +122,15 @@ func (r *FileRepo) ExistsByObjectKey(db *gorm.DB, objectKey string) (bool, error
 // it is already pending/processing. Returns false when another request owns
 // the in-flight run, which is the cheap idempotency guard against repeated
 // "入库" clicks (each reprocess would otherwise re-run OCR/summary/embedding).
+// It also re-enables vectorizable: a file previously marked not_supported
+// (OCR disabled, ingest rejected, transient config) must be retryable through
+// the explicit process/reprocess endpoints.
 func (r *FileRepo) ClaimVectorPending(db *gorm.DB, uploadUUID string, uid int64) (bool, error) {
 	now := time.Now()
 	res := db.Model(&model.CloudFile{}).
 		Where("upload_uuid = ? AND uid = ? AND deleted_at IS NULL", uploadUUID, uid).
 		Where("vector_status IS NULL OR vector_status NOT IN ?", []string{"pending", "processing"}).
-		Updates(map[string]any{"vector_status": "pending", "updated_at": now})
+		Updates(map[string]any{"vector_status": "pending", "vectorizable": true, "updated_at": now})
 	if res.Error != nil {
 		return false, res.Error
 	}
@@ -151,9 +156,74 @@ func (r *FileRepo) UpdateMeta(db *gorm.DB, uploadUUID string, uid int64, fields 
 	return nil
 }
 
-// SoftDelete marks the file deleted (trash semantics: objects stay in MinIO
-// until the sweeper purges them after purge_after_days) and moves the
-// cloud_quota counter down in the same transaction.
+// shouldCleanupVectors reports whether a file can have app-ts vectors worth
+// deleting. Fresh uploads stay vector_status=pending and never ran ingest;
+// skipping them avoids one app-ts HTTP call and one outbox row per file when a
+// large folder is trashed.
+func shouldCleanupVectors(status *string, chunkCount *int) bool {
+	if chunkCount != nil && *chunkCount > 0 {
+		return true
+	}
+	if status == nil {
+		return false
+	}
+	switch *status {
+	case "done", "processing", "failed":
+		return true
+	default:
+		return false
+	}
+}
+
+// enqueueAICleanupTx registers durable vector-cleanup tasks for upload_uuids
+// inside the caller's transaction. Rows are inserted in one multi-row upsert
+// per 100 files instead of one round-trip per file; a retry resets
+// attempts/backoff so a re-trashed file gets a fresh cleanup budget.
+func enqueueAICleanupTx(tx *gorm.DB, uid int64, uploadUUIDs []string) error {
+	if len(uploadUUIDs) == 0 {
+		return nil
+	}
+	now := time.Now()
+	for start := 0; start < len(uploadUUIDs); start += 100 {
+		end := start + 100
+		if end > len(uploadUUIDs) {
+			end = len(uploadUUIDs)
+		}
+		var b strings.Builder
+		args := make([]any, 0, (end-start)*4)
+		b.WriteString("INSERT INTO cloud_ai_cleanup (upload_uuid, uid, attempts, next_retry_at, last_error, created_at, updated_at) VALUES ")
+		first := true
+		for _, uploadUUID := range uploadUUIDs[start:end] {
+			if uploadUUID == "" {
+				continue
+			}
+			if !first {
+				b.WriteString(",")
+			}
+			first = false
+			b.WriteString("(?, ?, 0, NULL, NULL, ?, ?)")
+			args = append(args, uploadUUID, uid, now, now)
+		}
+		if first {
+			continue
+		}
+		b.WriteString(" ON DUPLICATE KEY UPDATE uid = VALUES(uid), attempts = 0, next_retry_at = NULL, last_error = NULL, updated_at = NOW()")
+		if err := tx.Exec(b.String(), args...).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteAICleanupTx(tx *gorm.DB, uploadUUID string) error {
+	return tx.Exec("DELETE FROM cloud_ai_cleanup WHERE upload_uuid = ?", uploadUUID).Error
+}
+
+// SoftDelete marks the file deleted. Trash still occupies storage, so the
+// quota counter is NOT decremented here (only physical purge releases bytes).
+// A durable vector-cleanup task is enqueued in the same transaction so a
+// trashed document stops being retrievable by app-ts/vector_search immediately
+// even if app-ts is temporarily unreachable.
 func (r *FileRepo) SoftDelete(db *gorm.DB, uploadUUID string, uid int64) error {
 	now := time.Now()
 	return db.Transaction(func(tx *gorm.DB) error {
@@ -168,12 +238,18 @@ func (r *FileRepo) SoftDelete(db *gorm.DB, uploadUUID string, uid int64) error {
 			Updates(map[string]any{"deleted_at": now, "updated_at": now}).Error; err != nil {
 			return err
 		}
-		return r.applyUsageDelta(tx, uid, -f.FileSize)
+		if shouldCleanupVectors(f.VectorStatus, f.VectorChunkCount) {
+			return enqueueAICleanupTx(tx, uid, []string{uploadUUID})
+		}
+		return nil
 	})
 }
 
-// Restore undoes a soft delete (trash restore) and moves the cloud_quota
-// counter back up in the same transaction.
+// Restore undoes a soft delete. Trash was still counted in quota, so no quota
+// delta is applied. The file's AI vectors were removed when it was trashed, so
+// its vector status is reset to pending (or not_supported for non-vectorizable
+// files); the user can re-run ingest. If the original parent folder has been
+// deleted, the file is lifted to the root instead of becoming invisible.
 func (r *FileRepo) Restore(db *gorm.DB, uploadUUID string, uid int64) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var f model.CloudFile
@@ -182,11 +258,31 @@ func (r *FileRepo) Restore(db *gorm.DB, uploadUUID string, uid int64) error {
 		if err != nil {
 			return err
 		}
+		fields := map[string]any{
+			"deleted_at":         nil,
+			"updated_at":         time.Now(),
+			"vector_status":      "not_supported",
+			"vector_chunk_count": 0,
+		}
+		if f.Vectorizable {
+			fields["vector_status"] = "pending"
+		}
+		if f.FolderID != nil {
+			var folderCount int64
+			if err := tx.Model(&model.CloudFolder{}).
+				Where("id = ? AND uid = ? AND deleted_at IS NULL", *f.FolderID, uid).
+				Count(&folderCount).Error; err != nil {
+				return err
+			}
+			if folderCount == 0 {
+				fields["folder_id"] = nil
+			}
+		}
 		if err := tx.Model(&model.CloudFile{}).Where("id = ?", f.ID).
-			Updates(map[string]any{"deleted_at": nil, "updated_at": time.Now()}).Error; err != nil {
+			Updates(fields).Error; err != nil {
 			return err
 		}
-		return r.applyUsageDelta(tx, uid, f.FileSize)
+		return deleteAICleanupTx(tx, uploadUUID)
 	})
 }
 
@@ -210,10 +306,30 @@ func (r *FileRepo) ListByFolder(db *gorm.DB, uid int64, folderID *int64,
 	return rows, total, err
 }
 
+// ListByFolderOffset is ListByFolder with an arbitrary offset (M2M cursor
+// pagination); callers page through the total with offset/limit.
+func (r *FileRepo) ListByFolderOffset(db *gorm.DB, uid int64, folderID *int64,
+	offset, limit int, sortCol, order string) ([]model.CloudFile, int64, error) {
+	q := db.Model(&model.CloudFile{}).Where("uid = ? AND deleted_at IS NULL", uid)
+	if folderID != nil {
+		q = q.Where("folder_id = ?", *folderID)
+	} else {
+		q = q.Where("folder_id IS NULL")
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var rows []model.CloudFile
+	err := q.Order(safeSort(sortCol) + " " + safeOrder(order) + ", id DESC").
+		Offset(offset).Limit(limit).Find(&rows).Error
+	return rows, total, err
+}
+
 // SoftDeleteByFolderIDs trash-soft-deletes every active file inside the
-// given folders (folder delete cascade) and moves the cloud_quota counter
-// down by exactly the flipped bytes, in one transaction. Returns affected
-// file count.
+// given folders (folder delete cascade) and enqueues AI cleanup for each
+// flipped file in the same transaction. Quota is unchanged (trash still
+// occupies storage). Returns affected file count.
 func (r *FileRepo) SoftDeleteByFolderIDs(db *gorm.DB, uid int64, folderIDs []int64) (int64, error) {
 	if len(folderIDs) == 0 {
 		return 0, nil
@@ -221,15 +337,26 @@ func (r *FileRepo) SoftDeleteByFolderIDs(db *gorm.DB, uid int64, folderIDs []int
 	now := time.Now()
 	var affected int64
 	err := db.Transaction(func(tx *gorm.DB) error {
-		var sum int64
-		// Locking aggregate over the matched rows: the counter delta matches
-		// exactly the bytes this update flips (no interleaving soft-delete).
+		type cleanupRow struct {
+			UploadUUID     string
+			VectorStatus   *string
+			VectorChunkCnt *int
+		}
+		var cleanupRows []cleanupRow
+		// Locking read over the matched rows: the cleanup entries must match
+		// exactly the rows this update flips (no interleaving soft-delete).
 		if err := tx.Model(&model.CloudFile{}).
+			Select("upload_uuid, vector_status, vector_chunk_count AS vector_chunk_cnt").
 			Where("uid = ? AND folder_id IN ? AND deleted_at IS NULL", uid, folderIDs).
 			Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("COALESCE(SUM(file_size), 0)").
-			Scan(&sum).Error; err != nil {
+			Scan(&cleanupRows).Error; err != nil {
 			return err
+		}
+		var uuids []string
+		for _, row := range cleanupRows {
+			if shouldCleanupVectors(row.VectorStatus, row.VectorChunkCnt) {
+				uuids = append(uuids, row.UploadUUID)
+			}
 		}
 		res := tx.Model(&model.CloudFile{}).
 			Where("uid = ? AND folder_id IN ? AND deleted_at IS NULL", uid, folderIDs).
@@ -238,7 +365,7 @@ func (r *FileRepo) SoftDeleteByFolderIDs(db *gorm.DB, uid int64, folderIDs []int
 			return res.Error
 		}
 		affected = res.RowsAffected
-		return r.applyUsageDelta(tx, uid, -sum)
+		return enqueueAICleanupTx(tx, uid, uuids)
 	})
 	return affected, err
 }
@@ -296,10 +423,36 @@ func (r *FileRepo) ListActiveByFolderIDs(db *gorm.DB, uid int64, folderIDs []int
 	return rows, err
 }
 
-// SearchByName does a substring match on original_name / title (active files).
+// SearchByName matches active files by name/title. Short queries and a
+// full-text miss fall back to the exact substring LIKE path; length >= 2 first
+// tries the ngram FULLTEXT index (ft_cloud_files_name) so large drives do not
+// scan every row for each search.
 func (r *FileRepo) SearchByName(db *gorm.DB, uid int64, pattern string, limit int) ([]model.CloudFile, error) {
+	q := strings.TrimSpace(pattern)
+	if q == "" {
+		return []model.CloudFile{}, nil
+	}
+	if runes := []rune(q); len(runes) > 200 {
+		q = string(runes[:200])
+	}
+	if utf8.RuneCountInString(q) >= 2 {
+		var rows []model.CloudFile
+		phrase := `"` + strings.NewReplacer("\\", " ", `"`, " ").Replace(q) + `"`
+		err := db.Where(
+			"uid = ? AND deleted_at IS NULL AND MATCH(original_name, title) AGAINST (? IN BOOLEAN MODE)",
+			uid, phrase,
+		).Order("created_at DESC").Limit(limit).Find(&rows).Error
+		if err == nil && len(rows) > 0 {
+			return rows, nil
+		}
+	}
+	return r.searchByNameLike(db, uid, q, limit)
+}
+
+func (r *FileRepo) searchByNameLike(db *gorm.DB, uid int64, q string, limit int) ([]model.CloudFile, error) {
 	var rows []model.CloudFile
-	like := "%" + pattern + "%"
+	escaped := strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(q)
+	like := "%" + escaped + "%"
 	err := db.Where(
 		"uid = ? AND deleted_at IS NULL AND (original_name LIKE ? OR title LIKE ?)",
 		uid, like, like,
@@ -307,10 +460,11 @@ func (r *FileRepo) SearchByName(db *gorm.DB, uid int64, pattern string, limit in
 	return rows, err
 }
 
-// UsedBytes returns the user's active-bytes total for quota accounting.
-// Fast path reads the cloud_quota counter (O(1), maintained transactionally
-// by every mutation above); a missing row lazily bootstraps from the
-// authoritative SUM. The daily reconciler heals any counter drift — the SUM
+// UsedBytes returns the user's used bytes for quota accounting. Trashed files
+// are included: their objects still occupy MinIO until the purge sweeper
+// removes them. Fast path reads the cloud_quota counter (O(1), maintained
+// transactionally by create/restore/purge); a missing row lazily bootstraps
+// from the authoritative SUM. The reconciler heals any counter drift — the SUM
 // stays the accounting authority.
 func (r *FileRepo) UsedBytes(db *gorm.DB, uid int64) (int64, error) {
 	var counter int64
@@ -322,7 +476,7 @@ func (r *FileRepo) UsedBytes(db *gorm.DB, uid int64) (int64, error) {
 	}
 	// Zero counter: either a genuinely empty user or no row yet. Bootstrap
 	// missing rows from SUM so the fast path sticks after the first hit.
-	sum, err := r.sumActiveBytes(db, uid)
+	sum, err := r.sumUsedBytes(db, uid)
 	if err != nil {
 		return 0, err
 	}
@@ -338,18 +492,26 @@ func (r *FileRepo) UsedBytes(db *gorm.DB, uid int64) (int64, error) {
 	return sum, nil
 }
 
-// sumActiveBytes is the authoritative accounting query (legacy UsedBytes).
-func (r *FileRepo) sumActiveBytes(db *gorm.DB, uid int64) (int64, error) {
-	var used int64
+// sumUsedBytes is the authoritative accounting query (includes trash and
+// derived HLS artifacts).
+func (r *FileRepo) sumUsedBytes(db *gorm.DB, uid int64) (int64, error) {
+	var used, derived int64
 	err := db.Model(&model.CloudFile{}).
-		Where("uid = ? AND deleted_at IS NULL", uid).
+		Where("uid = ?", uid).
 		Session(&gorm.Session{}).
 		Select("COALESCE(SUM(file_size), 0)").
 		Scan(&used).Error
-	return used, err
+	if err != nil {
+		return 0, err
+	}
+	if err := db.Raw("SELECT COALESCE(SUM(bytes), 0) FROM cloud_derived_usage WHERE uid = ?", uid).
+		Scan(&derived).Error; err != nil {
+		return 0, err
+	}
+	return used + derived, nil
 }
 
-// applyUsageDelta moves the cloud_quota counter by delta (+upload / -trash).
+// applyUsageDelta moves the cloud_quota counter by delta (+upload / -purge).
 // Upsert keeps the row self-seeding. Must run inside the mutation's
 // transaction so the counter can never drift from cloud_files mid-crash.
 func (r *FileRepo) applyUsageDelta(tx *gorm.DB, uid int64, delta int64) error {
@@ -371,9 +533,96 @@ func (r *FileRepo) ListPurgeable(db *gorm.DB, olderThan time.Time, limit int) ([
 	return rows, err
 }
 
-// HardDelete removes the DB row entirely (post-purge bookkeeping).
-func (r *FileRepo) HardDelete(db *gorm.DB, id int64) error {
-	return db.Where("id = ?", id).Delete(&model.CloudFile{}).Error
+// HardDelete removes the DB row entirely and releases its bytes from quota in
+// the same transaction. The AI cleanup row (if any) and the vector task row are
+// removed too so neither can resurrect work for a purged file.
+func (r *FileRepo) HardDelete(db *gorm.DB, f *model.CloudFile) error {
+	if f == nil {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("id = ?", f.ID).Delete(&model.CloudFile{}).Error; err != nil {
+			return err
+		}
+		if err := r.applyUsageDelta(tx, f.UID, -f.FileSize); err != nil {
+			return err
+		}
+		if err := deleteAICleanupTx(tx, f.UploadUUID); err != nil {
+			return err
+		}
+		return tx.Exec("DELETE FROM cloud_vector_tasks WHERE upload_uuid = ?", f.UploadUUID).Error
+	})
+}
+
+// UpdateMetaWithQuota is UpdateMeta plus a quota delta, in one transaction.
+// Used by internal-file replacement where file_size changes and the ledger must
+// move with it atomically.
+func (r *FileRepo) UpdateMetaWithQuota(db *gorm.DB, uploadUUID string, uid int64,
+	fields map[string]any, quotaDelta int64) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	fields["updated_at"] = time.Now()
+	return db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.CloudFile{}).
+			Where("upload_uuid = ? AND uid = ? AND deleted_at IS NULL", uploadUUID, uid).
+			Updates(fields)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return r.applyUsageDelta(tx, uid, quotaDelta)
+	})
+}
+
+// SetDerivedBytes records the current bytes of derived artifacts (HLS) for one
+// file and moves cloud_quota by the delta, in one transaction. bytes=0 removes
+// the row (used after assets are purged/replaced).
+func (r *FileRepo) SetDerivedBytes(db *gorm.DB, uid int64, uploadUUID string, bytes int64) error {
+	if bytes < 0 {
+		bytes = 0
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var old int64
+		if err := tx.Raw("SELECT bytes FROM cloud_derived_usage WHERE upload_uuid = ? FOR UPDATE", uploadUUID).
+			Scan(&old).Error; err != nil {
+			return err
+		}
+		delta := bytes - old
+		if bytes == 0 {
+			if err := tx.Exec("DELETE FROM cloud_derived_usage WHERE upload_uuid = ?", uploadUUID).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Exec(
+			"INSERT INTO cloud_derived_usage (upload_uuid, uid, bytes, updated_at) VALUES (?, ?, ?, NOW()) "+
+				"ON DUPLICATE KEY UPDATE uid = VALUES(uid), bytes = VALUES(bytes), updated_at = NOW()",
+			uploadUUID, uid, bytes).Error; err != nil {
+			return err
+		}
+		return r.applyUsageDelta(tx, uid, delta)
+	})
+}
+
+// ExistingObjectKeys returns the subset of object keys that have any
+// cloud_files row (including trashed). Used by the orphan sweep to avoid one
+// query per listed object.
+func (r *FileRepo) ExistingObjectKeys(db *gorm.DB, keys []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	var found []string
+	if err := db.Unscoped().Model(&model.CloudFile{}).
+		Where("object_key IN ?", keys).
+		Pluck("object_key", &found).Error; err != nil {
+		return nil, err
+	}
+	for _, key := range found {
+		out[key] = true
+	}
+	return out, nil
 }
 
 // safeSort whitelists sort columns (query params are user input).

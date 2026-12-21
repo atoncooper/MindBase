@@ -28,6 +28,7 @@ const (
 type options struct {
 	maxEntries int
 	defaultTTL time.Duration
+	syncWrites bool
 }
 
 // Option configures a local cache.
@@ -43,6 +44,14 @@ func WithDefaultTTL(ttl time.Duration) Option {
 	return func(o *options) { o.defaultTTL = ttl }
 }
 
+// WithAsyncWrites disables the store.Wait() barrier after Set/Delete. Ristretto
+// writes are buffered; production read caches do not need same-request
+// visibility (singleflight returns the loaded value directly), while a hot
+// request path benefits from not waiting for the buffer to flush.
+func WithAsyncWrites() Option {
+	return func(o *options) { o.syncWrites = false }
+}
+
 type entry[V any] struct {
 	value     V
 	err       error
@@ -54,6 +63,7 @@ type Cache[K cache.Key, V any] struct {
 	store  *ristretto.Cache[K, entry[V]]
 	group  singleflight.Group
 	opts   options
+	cost   func(V) int64
 	closed bool
 	mu     sync.RWMutex
 }
@@ -62,7 +72,7 @@ var _ cache.LoadingCache[int64, string] = (*Cache[int64, string])(nil)
 
 // New creates an in-process cache.
 func New[K cache.Key, V any](opts ...Option) *Cache[K, V] {
-	o := options{maxEntries: defaultMaxEntries}
+	o := options{maxEntries: defaultMaxEntries, syncWrites: true}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -70,11 +80,38 @@ func New[K cache.Key, V any](opts ...Option) *Cache[K, V] {
 	if maxEntries <= 0 {
 		maxEntries = defaultMaxEntries
 	}
-	// Ristretto uses MaxCost as the capacity unit. One entry costs 1, so
-	// MaxCost == max entries. NumCounters is 10x capacity per ristretto docs.
+	return newCache[K, V](int64(maxEntries), int64(maxEntries)*10, nil, o)
+}
+
+// NewWithCost creates an in-process cache whose capacity is bounded by
+// maxCost bytes (the value cost is computed by costFn); numCounters is the
+// Ristretto admission counter budget (roughly max live keys * 10).
+func NewWithCost[K cache.Key, V any](maxCost int64, numCounters int64, costFn func(V) int64, opts ...Option) *Cache[K, V] {
+	o := options{maxEntries: defaultMaxEntries, syncWrites: true}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if maxCost <= 0 {
+		if o.maxEntries <= 0 {
+			o.maxEntries = defaultMaxEntries
+		}
+		maxCost = int64(o.maxEntries)
+	}
+	if numCounters <= 0 {
+		if o.maxEntries <= 0 {
+			o.maxEntries = defaultMaxEntries
+		}
+		numCounters = int64(o.maxEntries) * 10
+	}
+	return newCache[K, V](maxCost, numCounters, costFn, o)
+}
+
+func newCache[K cache.Key, V any](maxCost, numCounters int64, costFn func(V) int64, o options) *Cache[K, V] {
+	// Ristretto uses MaxCost as the capacity unit: either max entries (cost 1
+	// per value) or an explicit byte budget computed by costFn per value.
 	store, err := ristretto.NewCache[K, entry[V]](&ristretto.Config[K, entry[V]]{
-		NumCounters:        int64(maxEntries) * 10,
-		MaxCost:            int64(maxEntries),
+		NumCounters:        numCounters,
+		MaxCost:            maxCost,
 		BufferItems:        defaultBufferItems,
 		IgnoreInternalCost: true,
 	})
@@ -84,7 +121,17 @@ func New[K cache.Key, V any](opts ...Option) *Cache[K, V] {
 		// injection simple. The factory validates capacity before calling.
 		panic(fmt.Sprintf("cache/local: init ristretto: %v", err))
 	}
-	return &Cache[K, V]{store: store, opts: o}
+	return &Cache[K, V]{store: store, opts: o, cost: costFn}
+}
+
+func (c *Cache[K, V]) costOf(v V) int64 {
+	if c.cost == nil {
+		return 1
+	}
+	if n := c.cost(v); n > 0 {
+		return n
+	}
+	return 1
 }
 
 // Get returns a successful cached value. Cached failures and expired entries
@@ -105,16 +152,20 @@ func (c *Cache[K, V]) Set(_ context.Context, key K, value V, ttl time.Duration) 
 		c.store.Del(key)
 		return
 	}
-	c.store.SetWithTTL(key, entry[V]{value: value, expiresAt: time.Now().Add(ttl)}, 1, ttl)
+	c.store.SetWithTTL(key, entry[V]{value: value, expiresAt: time.Now().Add(ttl)}, c.costOf(value), ttl)
 	// Ristretto writes are buffered; wait so an immediate follow-up Get (same
 	// request path, tests) sees the value instead of racing the write buffer.
-	c.store.Wait()
+	if c.opts.syncWrites {
+		c.store.Wait()
+	}
 }
 
 // Delete removes one entry.
 func (c *Cache[K, V]) Delete(_ context.Context, key K) {
 	c.store.Del(key)
-	c.store.Wait()
+	if c.opts.syncWrites {
+		c.store.Wait()
+	}
 }
 
 // Len returns the number of live entries. Ristretto has no Len method, so
@@ -161,12 +212,14 @@ func (c *Cache[K, V]) GetOrLoad(ctx context.Context, key K, ttl, errorTTL time.D
 		switch {
 		case err != nil && errorTTL > 0:
 			entry.expiresAt = time.Now().Add(errorTTL)
-			c.store.SetWithTTL(key, entry, 1, errorTTL)
+			c.store.SetWithTTL(key, entry, c.costOf(value), errorTTL)
 		case err == nil && c.effectiveTTL(ttl) > 0:
 			entry.expiresAt = time.Now().Add(c.effectiveTTL(ttl))
-			c.store.SetWithTTL(key, entry, 1, c.effectiveTTL(ttl))
+			c.store.SetWithTTL(key, entry, c.costOf(value), c.effectiveTTL(ttl))
 		}
-		c.store.Wait()
+		if c.opts.syncWrites {
+			c.store.Wait()
+		}
 		return entry, nil
 	})
 
