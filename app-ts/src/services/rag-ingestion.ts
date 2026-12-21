@@ -3,7 +3,7 @@ import { createLogger } from "../logger.js";
 import type { CloudDocumentText } from "../clients/app-cloud-client.js";
 import type { CloudContent } from "../rag/service.js";
 import { RagScopeRequiredError } from "../rag/service.js";
-import type { RagFilter, SearchOutcome } from "../rag/types.js";
+import type { GrepFilter, GrepOutcome, RagFilter, SearchOutcome } from "../rag/types.js";
 
 /**
  * RAG ingestion/search orchestration for the internal M2M face.
@@ -45,6 +45,8 @@ export interface RagIngestionRagPort {
   addCloudContent(doc: CloudContent): Promise<number>;
   search(query: string, k: number, filter: RagFilter): Promise<SearchOutcome>;
   deleteCloudVectors(uploadUuid: string): Promise<void>;
+  /** Optional exact-search capability (tests may omit it). */
+  grep?(pattern: string, filter: GrepFilter): Promise<GrepOutcome>;
 }
 
 /** Transport surface needed from AppCloudClient (tests inject a fake). */
@@ -88,6 +90,31 @@ export interface RagSearchResult {
   hits: RagSearchHit[];
 }
 
+export interface RagGrepRequest {
+  uid: string;
+  pattern: string;
+  regex?: boolean;
+  limit?: number;
+  offset?: number;
+  uploadUuids?: string[];
+  excludeUploadUuid?: string;
+}
+
+export interface RagGrepResult {
+  hits: Array<{
+    uploadUuid: string;
+    chunkId?: string;
+    chunkIndex?: number;
+    title?: string;
+    sectionTitle?: string;
+    sectionPath?: string;
+    line?: number;
+    snippet: string;
+  }>;
+  total?: number;
+  truncated?: boolean;
+}
+
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -121,6 +148,7 @@ export class RagIngestionService {
         uid: req.uid,
         title: doc.title || doc.filename || req.uploadUuid,
         content,
+        ...(doc.contentHash ? { contentHash: doc.contentHash } : {}),
         ...(req.sourceType ? { sourceType: req.sourceType } : {}),
       });
     } catch (err) {
@@ -180,11 +208,43 @@ export class RagIngestionService {
     const hits: RagSearchHit[] = outcome.documents.map((doc) => ({
       uploadUuid: doc.metadata.uploadUuid ?? "",
       chunkId: doc.metadata.chunkId,
-      text: doc.text,
+      text: doc.metadata.bodyText ?? doc.text,
       ...(doc.score !== undefined ? { score: doc.score } : {}),
       ...(doc.rerankScore !== undefined ? { rerankScore: doc.rerankScore } : {}),
     }));
     return { hits };
+  }
+
+  /** uid-scoped exact literal/regex search over parsed documents (document lines + legacy chunks). */
+  async grep(req: RagGrepRequest): Promise<RagGrepResult> {
+    this.requireRag("精确检索");
+    if (typeof this.rag.grep !== "function") {
+      throw new RagIngestionError(503, "rag_unavailable", "精确检索暂不可用（RAG 服务未提供 grep）");
+    }
+    let outcome: GrepOutcome;
+    try {
+      outcome = await this.rag.grep(req.pattern, {
+        uid: req.uid,
+        ...(req.regex !== undefined ? { regex: req.regex } : {}),
+        ...(req.limit !== undefined ? { maxResults: req.limit } : {}),
+        ...(req.offset !== undefined ? { offset: req.offset } : {}),
+        ...(req.uploadUuids && req.uploadUuids.length > 0 ? { uploadUuids: req.uploadUuids } : {}),
+        ...(req.excludeUploadUuid !== undefined ? { excludeUploadUuid: req.excludeUploadUuid } : {}),
+      });
+    } catch (err) {
+      if (err instanceof RagScopeRequiredError) {
+        throw new RagIngestionError(400, "invalid_request", err.message);
+      }
+      throw new RagIngestionError(400, "invalid_request", `精确检索参数错误：${messageOf(err)}`);
+    }
+    if (outcome.degraded) {
+      throw new RagIngestionError(503, "rag_unavailable", "精确检索暂不可用（检索服务异常）");
+    }
+    return {
+      hits: outcome.hits,
+      ...(outcome.totalMatches !== undefined ? { total: outcome.totalMatches } : {}),
+      ...(outcome.truncated ? { truncated: true } : {}),
+    };
   }
 
   private async fetchDocumentText(uid: string, uploadUuid: string): Promise<CloudDocumentText> {

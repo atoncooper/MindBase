@@ -39,7 +39,8 @@ export function createVectorSearchTool(rag: RAGService) {
     name: "vector_search",
     description:
       "在用户云盘文档中做语义检索（按用户隔离，可按当前对话选中的文件缩小范围）。" +
-      "当问题涉及云盘文档内容、需要事实依据时调用；返回相关片段及来源。",
+      "当问题涉及云盘文档内容、需要事实依据时调用；返回相关片段及来源。" +
+      "精确的错误码/编号/API 名/原话查找用 cloud_grep。",
     inputSchema: z.object({
       query: z.string().min(1).describe("检索查询语句，用自然语言概括要找的内容"),
       k: z.number().int().positive().optional().describe(`返回条数，默认 ${config.search.defaultK}`),
@@ -87,9 +88,11 @@ export function createVectorSearchTool(rag: RAGService) {
         rerankScore: d.rerankScore,
       }));
       const lines = docs.map((d, i) => {
-        const head = [d.metadata.title, d.metadata.sectionTitle].filter(Boolean).join(" / ");
+        const head = [d.metadata.title, d.metadata.sectionPath || d.metadata.sectionTitle]
+          .filter(Boolean)
+          .join(" / ");
         const score = d.rerankScore ?? d.score;
-        return `[${i + 1}] ${head || "(无标题)"}${score !== undefined ? ` (score=${score.toFixed(4)})` : ""}\n${d.text}`;
+        return `[${i + 1}] ${head || "(无标题)"}${score !== undefined ? ` (score=${score.toFixed(4)})` : ""}\n${d.metadata.bodyText ?? d.text}`;
       });
       return {
         content: `检索到 ${docs.length} 条相关内容：\n\n${lines.join("\n\n")}`,

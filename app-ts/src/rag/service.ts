@@ -2,9 +2,22 @@ import { config } from "../config/index.js";
 import { createLogger } from "../logger.js";
 import type { EmbeddingsClient } from "../llm/embeddings.js";
 import type { PgVectorStore } from "./pgvector-store.js";
+import { buildGrepSnippet, validateGrepRegex } from "./grep.js";
 import { ingestCloudDocument, type CloudIngestDocument } from "./ingestion.js";
+import type { NodeIngestOptions } from "./node-index.js";
 import { Reranker } from "./rerank.js";
-import type { CollectionStats, Document, EmbeddingCachePort, RagFilter, SearchOutcome } from "./types.js";
+import type {
+  CollectionStats,
+  Document,
+  EmbeddingCachePort,
+  GrepFilter,
+  GrepOutcome,
+  RagFilter,
+  RagNodeHit,
+  SearchOutcome,
+  VectorSearchOptions,
+  VectorSearchResult,
+} from "./types.js";
 
 const log = createLogger("RAG");
 
@@ -24,6 +37,12 @@ export class RagScopeRequiredError extends Error {
 
 /** Cloud-drive document payload (same shape the shared ingestion core consumes). */
 export type CloudContent = CloudIngestDocument;
+
+/** Optional capabilities injected by the composition root. */
+export interface RAGServiceOptions {
+  /** Enables section-node indexing and coarse node routing for this service. */
+  nodes?: NodeIngestOptions;
+}
 
 interface CachedSearch {
   readonly outcome: SearchOutcome;
@@ -90,6 +109,23 @@ function positiveInt(value: unknown, fallback: number): number {
 function nonNegativeInt(value: unknown, fallback: number): number {
   const n = typeof value === "number" ? value : Number(value);
   return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : fallback;
+}
+
+/** Merge scoped and global chunk lists in rank order without duplicate chunk ids. */
+function mergeDocLists(primary: Document[], fallback: Document[]): Document[] {
+  const seen = new Set<string>();
+  const out: Document[] = [];
+  for (const list of [primary, fallback]) {
+    for (const doc of list) {
+      const key =
+        doc.metadata.chunkId ||
+        `${doc.metadata.uploadUuid ?? ""}:${doc.metadata.chunkIndex ?? ""}:${doc.text.slice(0, 64)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(doc);
+    }
+  }
+  return out;
 }
 
 /** Case/punctuation/whitespace-insensitive text used for near-duplicate detection. */
@@ -176,6 +212,7 @@ export class RAGService {
   readonly cloudStore: PgVectorStore;
   private readonly reranker: Reranker;
   private readonly embeddingCache: EmbeddingCachePort | undefined;
+  private readonly nodesOptions: NodeIngestOptions | undefined;
   private readonly resultCache: SearchResultCache;
 
   /**
@@ -183,11 +220,17 @@ export class RAGService {
    * optional chunk-embedding cache is forwarded to the ingestion core; the search
    * result cache is configured from vector.searchCacheTtlMs/searchCacheMaxEntries.
    */
-  constructor(embeddings: EmbeddingsClient, cloudStore: PgVectorStore, embeddingCache?: EmbeddingCachePort) {
+  constructor(
+    embeddings: EmbeddingsClient,
+    cloudStore: PgVectorStore,
+    embeddingCache?: EmbeddingCachePort,
+    options?: RAGServiceOptions,
+  ) {
     this.embeddings = embeddings;
     this.cloudStore = cloudStore;
     this.reranker = new Reranker();
     this.embeddingCache = embeddingCache;
+    this.nodesOptions = options?.nodes;
     this.resultCache = new SearchResultCache(config.vector.searchCacheTtlMs, config.vector.searchCacheMaxEntries);
   }
 
@@ -197,6 +240,7 @@ export class RAGService {
       embeddings: this.embeddings,
       store: this.cloudStore,
       ...(this.embeddingCache ? { embeddingCache: this.embeddingCache } : {}),
+      ...(this.nodesOptions ? { nodes: this.nodesOptions } : {}),
     };
     const { chunks } = await ingestCloudDocument(deps, doc);
     this.invalidateAfterWrite();
@@ -256,13 +300,41 @@ export class RAGService {
       return { documents: [], degraded: true };
     }
 
-    const found = await this.cloudStore.search(queryVector, {
+    const baseSearchOptions: VectorSearchOptions = {
       k: recallLimit,
       uid,
       queryText: query,
       ...(uploadUuids ? { uploadUuids } : {}),
       ...(excludeUploadUuid ? { excludeUploadUuid } : {}),
-    });
+    };
+    let found: VectorSearchResult;
+    const routedNodes = await this.routeNodes(queryVector, query, uid, uploadUuids, excludeUploadUuid);
+    const ranges = routedNodes
+      .filter(
+        (node) =>
+          node.uploadUuid.length > 0 && Number.isFinite(node.chunkStart) && Number.isFinite(node.chunkEnd),
+      )
+      .map((node) => ({
+        uploadUuid: node.uploadUuid,
+        chunkStart: node.chunkStart,
+        chunkEnd: node.chunkEnd,
+      }));
+    if (ranges.length > 0) {
+      found = await this.cloudStore.search(queryVector, { ...baseSearchOptions, nodeRanges: ranges });
+      const minHits = Math.min(requestedK, Math.max(1, positiveInt(config.vector.nodes.fallbackMinHits, 2)));
+      if (found.degraded || found.docs.length < minHits) {
+        const global = await this.cloudStore.search(queryVector, baseSearchOptions);
+        if (!global.degraded) {
+          found = found.degraded
+            ? global
+            : { docs: mergeDocLists(found.docs, global.docs), degraded: false };
+        } else if (found.degraded) {
+          found = global;
+        }
+      }
+    } else {
+      found = await this.cloudStore.search(queryVector, baseSearchOptions);
+    }
     const recall = found.docs.length;
     let documents: Document[] = [];
     if (!found.degraded && recall > 0) {
@@ -282,6 +354,136 @@ export class RAGService {
     }
     this.logSearch(uid, requestedK, recall, outcome, Date.now() - startedAt, false);
     return outcome;
+  }
+
+  /**
+   * Exact literal/regex search: document-level full parsed text first, then
+   * legacy chunk bodies. uid is mandatory; uploadUuids/exclude use the same
+   * tenant scope as search(). Supports offset/maxResults pagination and returns
+   * totalMatches when the store reports totals.
+   */
+  async grep(pattern: string, filter: GrepFilter = {}): Promise<GrepOutcome> {
+    const uid = typeof filter.uid === "string" ? filter.uid.trim() : "";
+    if (uid.length === 0) throw new RagScopeRequiredError();
+    const startedAt = Date.now();
+    const query = typeof pattern === "string" ? pattern.trim() : "";
+    if (query.length === 0) return { hits: [], degraded: false };
+    const maxPatternChars = Math.max(1, Math.trunc(Number(config.search.grep.maxPatternChars) || 500));
+    if (query.length > maxPatternChars) {
+      throw new Error(`检索模式过长：上限 ${maxPatternChars} 字符`);
+    }
+    const regex = filter.regex === true;
+    if (regex) {
+      const invalid = validateGrepRegex(query);
+      if (invalid !== null) throw new Error(`正则表达式无效：${invalid}`);
+    }
+    const uploadUuids = filter.uploadUuids && filter.uploadUuids.length > 0 ? filter.uploadUuids : undefined;
+    const excludeUploadUuid =
+      typeof filter.excludeUploadUuid === "string" && filter.excludeUploadUuid.trim().length > 0
+        ? filter.excludeUploadUuid.trim()
+        : undefined;
+    const defaultMax = Math.max(1, Math.trunc(Number(config.search.grep.maxResults) || 20));
+    const maxResults = clamp(positiveInt(filter.maxResults, defaultMax), 1, 100);
+    const offsetRaw = Number(filter.offset);
+    const offset = Number.isFinite(offsetRaw) ? clamp(Math.trunc(offsetRaw), 0, 10000) : 0;
+    let result: Awaited<ReturnType<PgVectorStore["grep"]>>;
+    try {
+      result = await this.cloudStore.grep({
+        uid,
+        pattern: query,
+        regex,
+        maxResults,
+        offset,
+        ...(uploadUuids ? { uploadUuids } : {}),
+        ...(excludeUploadUuid ? { excludeUploadUuid } : {}),
+      });
+    } catch (err) {
+      log.warn(`[RAG] grep failed uid=${uid}: ${err instanceof Error ? err.message : String(err)}`);
+      return { hits: [], degraded: true };
+    }
+    if (result.invalidPattern) {
+      throw new Error("正则表达式无效：PostgreSQL 不支持该表达式语法");
+    }
+    if (result.degraded) return { hits: [], degraded: true };
+    const snippetChars = Math.max(40, Math.trunc(Number(config.search.grep.maxSnippetChars) || 240));
+    const hits: GrepOutcome["hits"] = [];
+    let remaining = maxResults;
+    const documents = Array.isArray(result.documents) ? result.documents : [];
+    for (const doc of documents) {
+      if (remaining <= 0) break;
+      const { snippet } = buildGrepSnippet(doc.bodyText, query, regex, snippetChars);
+      hits.push({
+        uploadUuid: doc.uploadUuid,
+        ...(doc.title !== undefined ? { title: doc.title } : {}),
+        ...(Number.isFinite(doc.line) ? { line: Number(doc.line) } : {}),
+        snippet,
+      });
+      remaining -= 1;
+    }
+    const rows = Array.isArray(result.rows) ? result.rows : [];
+    for (const row of rows) {
+      if (remaining <= 0) break;
+      const { snippet, line } = buildGrepSnippet(row.bodyText, query, regex, snippetChars);
+      hits.push({
+        uploadUuid: row.uploadUuid,
+        ...(row.chunkId ? { chunkId: row.chunkId } : {}),
+        ...(row.chunkIndex !== undefined ? { chunkIndex: row.chunkIndex } : {}),
+        ...(row.title !== undefined ? { title: row.title } : {}),
+        ...(row.sectionTitle !== undefined ? { sectionTitle: row.sectionTitle } : {}),
+        ...(row.sectionPath !== undefined ? { sectionPath: row.sectionPath } : {}),
+        ...(line !== undefined ? { line } : {}),
+        snippet,
+      });
+      remaining -= 1;
+    }
+    const totalDocuments =
+      typeof result.totalDocumentMatches === "number"
+        ? result.totalDocumentMatches
+        : documents.length;
+    const totalChunks =
+      typeof result.totalChunkMatches === "number" ? result.totalChunkMatches : rows.length;
+    const totalMatches = totalDocuments + totalChunks;
+    const returnedSources = documents.length + rows.length;
+    const truncated = hits.length >= maxResults || totalMatches > offset + returnedSources;
+    log.info(
+      `[RAG] grep uid=${uid} hits=${hits.length} total=${totalMatches} offset=${offset} regex=${regex} ms=${Date.now() - startedAt}`,
+    );
+    return {
+      hits,
+      degraded: false,
+      ...(totalMatches > 0 ? { totalMatches } : {}),
+      ...(truncated ? { truncated: true } : {}),
+    };
+  }
+
+  private async routeNodes(
+    queryVector: number[],
+    query: string,
+    uid: string,
+    uploadUuids: string[] | undefined,
+    excludeUploadUuid: string | undefined,
+  ): Promise<RagNodeHit[]> {
+    if (!this.nodesOptions || !config.vector.nodes.enabled) return [];
+    const store = this.cloudStore as PgVectorStore & {
+      searchNodes?: (
+        vector: number[],
+        opts: { k: number; uid: string; queryText: string; uploadUuids?: string[]; excludeUploadUuid?: string },
+      ) => Promise<{ nodes: RagNodeHit[] }>;
+    };
+    if (typeof store.searchNodes !== "function") return [];
+    try {
+      const result = await store.searchNodes(queryVector, {
+        k: positiveInt(config.vector.nodes.routeTopN, 8),
+        uid,
+        queryText: query,
+        ...(uploadUuids ? { uploadUuids } : {}),
+        ...(excludeUploadUuid ? { excludeUploadUuid } : {}),
+      });
+      return Array.isArray(result?.nodes) ? result.nodes : [];
+    } catch (err) {
+      log.warn(`[RAG] node routing failed, using global retrieval: ${err instanceof Error ? err.message : String(err)}`);
+      return [];
+    }
   }
 
   async deleteCloudVectors(uploadUuid: string): Promise<void> {

@@ -214,7 +214,9 @@ describe("PgVectorStore.initialize — idempotent DDL + dimension red line", () 
     await store.initialize();
     expect(store.wasRecreated).toBe(true);
     const sql = pool.clients[0].queries.map((q) => q.sql);
-    expect(sql.some((s) => s.includes("DROP TABLE IF EXISTS"))).toBe(false);
+    // the incompatible chunk table is preserved; only derived section nodes are reset
+    expect(sql.some((s) => s.includes('DROP TABLE IF EXISTS "cloud_drive_chunks"'))).toBe(false);
+    expect(sql.some((s) => s.includes('DROP TABLE IF EXISTS "cloud_drive_nodes"'))).toBe(true);
     const rename = sql.find((s) => s.includes("ALTER TABLE") && s.includes("RENAME TO")) ?? "";
     expect(rename).toContain('"cloud_drive_chunks"');
     expect(rename).toMatch(/cloud_drive_chunks_backup_\d+/);
@@ -302,10 +304,12 @@ describe("PgVectorStore.replaceDocument — atomic version switch", () => {
     const insert = client.queries.find((q) => q.sql.includes("INSERT INTO"));
     expect(insert?.sql).toContain("VALUES");
     expect(insert?.sql).toContain("::vector");
-    // 11 bind params per row: uid first, embedding last as a pgvector literal string
+    // 13 bind params per row: uid first, raw body/section path before embedding last as a pgvector literal string
     expect(insert?.params[0]).toBe("42");
     expect(insert?.params[1]).toBe("u1");
-    expect(insert?.params[10]).toBe("[0.1,0.2,0.3]");
+    expect(insert?.params[10]).toBe("正文");
+    expect(insert?.params[11]).toBe("第一节");
+    expect(insert?.params[12]).toBe("[0.1,0.2,0.3]");
     expect(sql[sql.length - 1]).toBe("COMMIT");
   });
 
@@ -316,7 +320,7 @@ describe("PgVectorStore.replaceDocument — atomic version switch", () => {
     await store.replaceDocument(rows);
     const inserts = pool.clients[1].queries.filter((q) => q.sql.includes("INSERT INTO"));
     expect(inserts).toHaveLength(2);
-    expect(inserts[1].params.length).toBe(11);
+    expect(inserts[1].params.length).toBe(13);
   });
 
   it("rolls back and rethrows when the insert fails", async () => {

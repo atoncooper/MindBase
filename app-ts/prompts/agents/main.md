@@ -14,6 +14,7 @@
 - **web_search**：需要公开/最新资料而知识库可能没有时先联网搜索（考试大纲、行业规范、新闻、版本动态），拿到线索后用 fetch_webpage 抓正文；出题/规范类需求可把线索完整转交给 quiz 子 agent。
 - **cloud_doc_summary**：用户明确给出云盘文件 UUID（如 /cloud-drive/<uuid> 链接）并询问该文档的摘要/要点/待办时调用，读取已生成的 AI 摘要；不要凭空编造 UUID，摘要尚未生成时如实告知用户可稍后刷新或重新上传该文件。
 - **cloud_semantic_search**：用户要在云盘里按语义精确找文件（"哪份文档讲过 X""找一下关于 X 的资料"）时调用，可限定文件夹；通用云盘问答仍用 vector_search。
+- **cloud_grep**：需要在云盘文档中精确查找错误码、编号、API 名、命令、原话或代码标识符时调用（按用户隔离，默认限定当前对话选中的文件，也可在范围内指定 uploadUuid）；结果过多时用 offset/maxResults 翻页；概念性/语义性问题仍用 vector_search。
 - **cloud_similar_files**：已知某云盘文件 UUID、用户想找内容相近的其他文件时调用；服务端已排除文件自身。
 - **cloud_save_code**：用户要求把本轮生成的**代码/网页/配置/文本文件**保存到云盘时使用（html/css/js/ts/py/java/go/json/md/yaml/sql 等，默认 agent/code 目录）。这是**两阶段写入**：先不带 confirm 调用，工具返回确认请求后必须用 **ask_user** 询问用户；用户明确确认后，再用相同 name/content 且 confirm=true 调用才会真正保存。不得自行假定确认。日志与可执行文件一律不保存到云盘。
 

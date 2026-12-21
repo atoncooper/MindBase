@@ -3,7 +3,14 @@ import type { EmbeddingsClient } from "../llm/embeddings.js";
 import type { PgVectorStore } from "./pgvector-store.js";
 import { SemanticChunker } from "./chunking.js";
 import { chunkTextHash } from "./embedding-cache.js";
-import type { EmbeddingCachePort, InsertRow } from "./types.js";
+import { prepareSectionNodes, type NodeIngestOptions } from "./node-index.js";
+import type {
+  EmbeddingCachePort,
+  InsertDocumentRow,
+  InsertNodeRow,
+  InsertRow,
+  NodeSummaryRow,
+} from "./types.js";
 
 /**
  * Shared cloud-document ingestion core (chunk → embed → atomic version switch).
@@ -35,6 +42,8 @@ export interface CloudIngestDocument {
   uid: string;
   title: string;
   content: string;
+  /** app-cloud content hash when available; falls back to sha256(content). */
+  contentHash?: string;
   sourceType?: string;
   /** Parsed outline headings (PDF bookmarks / DOCX headings / Markdown). */
   outline?: string | null;
@@ -48,6 +57,8 @@ export interface CloudIngestDeps {
   store: PgVectorStore;
   /** Optional chunk-level embedding reuse cache (absent = always embed). */
   embeddingCache?: EmbeddingCachePort;
+  /** Section-node index options (absent = skip section nodes for this ingest). */
+  nodes?: NodeIngestOptions;
 }
 
 function messageOf(err: unknown): string {
@@ -130,6 +141,7 @@ export async function ingestCloudDocument(
   const chunks = chunker.chunk(content, doc.title, doc.pageTitle ?? null, doc.outline ?? null);
   const usable = chunks.filter((c) => c.embeddingText.length > 5);
   if (usable.length === 0) return { chunks: 0 };
+  const contentVersion = doc.contentHash?.trim() || chunkTextHash(content);
 
   const texts = usable.map((c) => c.embeddingText);
   const hashes = texts.map(chunkTextHash);
@@ -148,11 +160,50 @@ export async function ingestCloudDocument(
     chunkId: prefix + i,
     title: doc.title,
     sectionTitle: c.sectionTitle || undefined,
+    bodyText: c.displayText,
+    sectionPath: c.sectionPath || undefined,
     contentType: c.contentType,
     text: c.embeddingText,
     embedding: vectors[i],
   }));
-  const written = await deps.store.replaceDocument(rows);
+
+  let nodeRows: InsertNodeRow[] | undefined;
+  if (deps.nodes) {
+    try {
+      let oldSummaries: NodeSummaryRow[] = [];
+      const store = deps.store as PgVectorStore & {
+        loadNodeSummaries?: (uploadUuid: string, uid?: string) => Promise<NodeSummaryRow[]>;
+      };
+      if (typeof store.loadNodeSummaries === "function") {
+        oldSummaries = await store.loadNodeSummaries(doc.uploadUuid, doc.uid);
+      }
+      nodeRows = await prepareSectionNodes({
+        uploadUuid: doc.uploadUuid,
+        uid: doc.uid,
+        title: doc.title,
+        contentVersion,
+        chunks: usable,
+        embeddings: deps.embeddings,
+        ...(deps.embeddingCache ? { embeddingCache: deps.embeddingCache } : {}),
+        nodes: deps.nodes,
+        oldSummaries,
+      });
+    } catch (err) {
+      log.warn(
+        `[RAG] node preparation failed upload=${doc.uploadUuid}, writing chunks only: ${messageOf(err)}`,
+      );
+      nodeRows = [];
+    }
+  }
+
+  const documentRow: InsertDocumentRow = {
+    uid: doc.uid,
+    uploadUuid: doc.uploadUuid,
+    title: doc.title,
+    contentVersion,
+    bodyText: content.replace(/\r\n?/gu, "\n"),
+  };
+  const written = await deps.store.replaceDocument(rows, nodeRows, documentRow);
   if (written !== rows.length) {
     throw new Error(`云盘索引写入不完整：written=${written} expected=${rows.length}`);
   }

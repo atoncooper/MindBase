@@ -73,6 +73,8 @@ export function registerSystemRoutes(
 
   app.get("/agent/runtime", async (req, reply) => {
     if (!opsAuthorized(req)) return unauthorized(reply);
+    const plans = deps.quota ? await deps.quota.getPlanCatalog() : null;
+    const policy = plans?.policy ?? null;
     return {
       uptime_s: Math.floor(process.uptime()),
       ...deps.harness.runtimeStatus(),
@@ -81,12 +83,13 @@ export function registerSystemRoutes(
       admission: admissionStatus(),
       mcp: mcpClientStats(),
       quota: {
-        enabled: config.quota.enabled,
+        enabled: policy?.enabled ?? false,
         unit: "credit",
-        costGuardEnabled: config.quota.costGuardEnabled,
-        plans: config.quota.plans,
-        kindTokenCost: config.quota.kindTokenCost,
-        countCaps: config.quota.limits,
+        costGuardEnabled: policy?.costGuardEnabled ?? false,
+        referencePricePerMTok: plans?.referencePricePerMTok ?? null,
+        plans: plans?.plans ?? null,
+        kindTokenCost: policy?.kindTokenCost ?? {},
+        policy,
         trackedTurns: trackedTurns(),
         ...(deps.recon?.snapshot() ? { lastReconciliation: deps.recon!.snapshot() } : {}),
       },

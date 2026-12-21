@@ -13,6 +13,7 @@ import {
   createAppUserAuthClientFromConfig,
   createAppUserSettingsMcpClientFromConfig,
   createOcrClientFromConfig,
+  appPayClientOptions,
 } from "../infra/service-clients.js";
 import { createRAGService } from "../rag/bootstrap.js";
 import { ModelCapabilityRegistry } from "../llm/model-capabilities.js";
@@ -20,6 +21,7 @@ import type { OcrClient } from "../doc-parser/ocr.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { AgentRuntime } from "../agent/runtime.js";
 import { createVectorSearchTool } from "../tools/chat/vector-search.js";
+import { createCloudGrepTool } from "../tools/chat/cloud-grep.js";
 import {
   createDeleteMemoryTool,
   createListMemoriesTool,
@@ -205,6 +207,7 @@ import { QuizGenerationService } from "../services/quiz-generation.js";
 import { QuizGradingService } from "../services/quiz-grading.js";
 
 import { QuotaService } from "../services/quota.js";
+import { AppPayAiQuotaPlanCatalog } from "../services/ai-quota-plans.js";
 import { UsageReconciliationJob } from "../services/usage-reconciliation.js";
 import { RedisQuotaCounter } from "../repository/redis/quota-counter.js";
 import { MemoryQuotaCounter } from "../repository/memory/quota-counter.js";
@@ -379,7 +382,19 @@ export async function bootstrap() {
   } else {
     log.info("[BOOT] quota counter: memory fallback (REDIS__URL not set)");
   }
-  const quota = new QuotaService({ counter: quotaCounter });
+  // Membership tier allowances + Coding Plan turns + reference price are
+  // backend policy (app-pay pay_ai_quota_plan, admin-editable); app-ts loads
+  // them at runtime instead of carrying a quota.plans block in config.
+  const quotaPlans = new AppPayAiQuotaPlanCatalog(appPayClientOptions());
+  const quota = new QuotaService({ counter: quotaCounter, planCatalog: quotaPlans });
+  void quotaPlans.get().then((catalog) => {
+    if (!catalog) {
+      log.warn(
+        "[BOOT] quota plan catalog unavailable — AI quota limits fail open until app-pay responds" +
+          "（GET /internal/pay/ai-quota-plans）",
+      );
+    }
+  });
   if (!config.appPay.apiKey) {
     // 部署级事故要启动时喊出来：key 缺失时所有用户档位永远按 free 解析
     //（配额展示与加权排队静默降级），比线上逐请求 warn 更可发现。
@@ -415,6 +430,7 @@ export async function bootstrap() {
   // 3. Tool registration + Runtime
   const registry = new ToolRegistry();
   registry.register(createVectorSearchTool(rag));
+  registry.register(createCloudGrepTool(rag));
   // Long-term memory: Mongo keeps save_memory durable across restarts; memory
   // only when Mongo is unreachable/unconfigured (logs an explicit warning —
   // silently dropping memories on restart is a data-loss bug, not a fallback).
@@ -1636,10 +1652,9 @@ export async function bootstrap() {
     if (mongoResume) quizResumeStore = mongoResume;
     else log.warn("[BOOT] quiz resume plans: memory fallback (mongodb unreachable)");
   }
-  // quota 必须注入 quizGen/quizGrade：会员档位限额（config quota.limits 的
-  // generate/grade/ocr）只在注入 QuotaService 后生效；缺省会静默回落 app-quiz
-  // 的单档旧端点——付费会员在出题/批改/错题图片出题上被按 free 档限额，
-  // 而 /quota/summary 与权益对照表仍展示 VIP/SVIP 额度（口径不一致）。
+  // quota 必须注入 quizGen/quizGrade：会员档位限额（后台下发的 AI 额度方案）
+  // 只在注入 QuotaService 后生效；缺省会静默回落 app-quiz 的单档旧端点——
+  // 付费会员在出题/批改/错题图片出题上被按 free 档限额。
   const quizGen = new QuizGenerationService({
     appQuiz: appQuizClient,
     prompts,

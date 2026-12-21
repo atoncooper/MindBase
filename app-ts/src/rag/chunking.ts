@@ -77,6 +77,7 @@ export class SemanticChunker {
 
     const segments = this.splitIntoSegments(normalized, outline ?? undefined);
     const merged = this.mergeAndSplitSegments(segments);
+    const sectionPaths = this.computeSectionPaths(merged);
 
     return merged.map((body, i) => {
       const sectionTitle = this.detectSectionTitle(body);
@@ -85,9 +86,62 @@ export class SemanticChunker {
         displayText: body,
         embeddingText: this.buildEmbeddingText(body, videoTitle, pageTitle, sectionTitle),
         sectionTitle,
+        sectionPath: sectionPaths[i] ?? "",
         contentType,
       };
     });
+  }
+
+  // ---------- section heading path ----------
+
+  /** Markdown heading depth, Chinese chapter/section, or bracketed heading. */
+  private static headingAt(line: string): { depth: number; title: string } | null {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return null;
+    const markdown = /^(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(trimmed);
+    if (markdown) {
+      return { depth: markdown[1].length, title: markdown[2].trim().slice(0, 120) };
+    }
+    const chinese = /^第[一二三四五六七八九十百千0-9]+([章节篇回部]).*$/u.exec(trimmed);
+    if (chinese) {
+      return { depth: chinese[1] === "节" ? 2 : 1, title: trimmed.slice(0, 120) };
+    }
+    if (/^【[^】]{1,50}】\s*$/u.test(trimmed)) {
+      return { depth: 2, title: trimmed.slice(0, 120) };
+    }
+    return null;
+  }
+
+  /**
+   * Derive a heading path per final chunk in document order. Headings inside
+   * fenced code blocks are ignored; chunks without a heading inherit the
+   * preceding path so every chunk belongs to the active section.
+   */
+  private computeSectionPaths(bodies: string[]): string[] {
+    const stack: Array<{ depth: number; title: string }> = [];
+    const paths: string[] = [];
+    for (const body of bodies) {
+      let fence: { char: string; length: number } | null = null;
+      for (const rawLine of body.split("\n")) {
+        if (fence) {
+          if (SemanticChunker.isFenceClose(rawLine, fence)) fence = null;
+          continue;
+        }
+        const open = SemanticChunker.fenceStart(rawLine);
+        if (open) {
+          fence = open;
+          continue;
+        }
+        const heading = SemanticChunker.headingAt(rawLine);
+        if (!heading) continue;
+        while (stack.length > 0 && stack[stack.length - 1].depth >= heading.depth) {
+          stack.pop();
+        }
+        stack.push(heading);
+      }
+      paths.push(stack.map((item) => item.title).join(" > "));
+    }
+    return paths;
   }
 
   // ---------- phase 1: protected blocks + prose preprocessing ----------

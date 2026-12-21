@@ -8,6 +8,8 @@ export interface Chunk {
   /** Text sent for embedding (with title prefix) */
   embeddingText: string;
   sectionTitle: string;
+  /** Heading path (e.g. "第一章 > 1.2 方法") used for section-node grouping. */
+  sectionPath: string;
   contentType: ChunkContentType;
 }
 
@@ -25,6 +27,10 @@ export interface DocumentMetadata {
   chunkIndex?: number;
   title?: string;
   sectionTitle?: string;
+  /** Raw chunk body without the embedding title prefix. */
+  bodyText?: string;
+  /** Heading path of the chunk (section-node routing / citation). */
+  sectionPath?: string;
   contentType?: string;
   /** Cloud-drive dimensions */
   uploadUuid?: string;
@@ -49,9 +55,156 @@ export interface InsertRow {
   chunkId: string;
   title?: string;
   sectionTitle?: string;
+  /** Raw chunk body used by exact grep/display; falls back to text when absent. */
+  bodyText?: string;
+  /** Heading path used to build section nodes. */
+  sectionPath?: string;
   contentType?: string;
   text: string;
   embedding: number[];
+}
+
+/** Structured fields generated for one section node. */
+export interface NodeSummaryFields {
+  summary: string;
+  keywords: string[];
+  entities: string[];
+  questions: string[];
+}
+
+/** Cached/current summary fields of one section node (keyed by input hash). */
+export interface NodeSummaryRow extends NodeSummaryFields {
+  summaryHash: string;
+  summaryModel: string;
+}
+
+/** One section node row written to the node table. */
+export interface InsertNodeRow extends NodeSummaryRow {
+  uid: string;
+  uploadUuid: string;
+  nodeId: string;
+  title: string;
+  sectionPath: string;
+  chunkStart: number;
+  chunkEnd: number;
+  contentVersion: string;
+  /** Routing embedding; absent when the embedding gateway was unavailable. */
+  embedding?: number[];
+}
+
+/** Full parsed document text stored for document-level exact grep. */
+export interface InsertDocumentRow {
+  uid: string;
+  uploadUuid: string;
+  title: string;
+  contentVersion: string;
+  bodyText: string;
+}
+
+/** A section node hit returned by node-level routing. */
+export interface RagNodeHit {
+  uploadUuid: string;
+  nodeId: string;
+  title: string;
+  sectionPath: string;
+  summary: string;
+  keywords: string[];
+  chunkStart: number;
+  chunkEnd: number;
+  score?: number;
+}
+
+export interface NodeSearchOptions {
+  k: number;
+  uid: string;
+  queryText: string;
+  uploadUuids?: string[];
+  excludeUploadUuid?: string;
+}
+
+/** Chunk-index span of one node, pushed into the chunk search SQL scope. */
+export interface NodeRange {
+  uploadUuid: string;
+  chunkStart: number;
+  chunkEnd: number;
+}
+
+/** One exact-search match row before snippet assembly. */
+export interface GrepRow {
+  uploadUuid: string;
+  chunkId: string;
+  chunkIndex?: number;
+  title?: string;
+  sectionTitle?: string;
+  sectionPath?: string;
+  bodyText: string;
+}
+
+export interface GrepStoreResult {
+  /** Matched documents that have a full-text row (document-level hits). */
+  documents: GrepDocumentRow[];
+  /** Matched chunk rows for legacy documents without a full-text row. */
+  rows: GrepRow[];
+  /** Total matched document rows before LIMIT/OFFSET (window count). */
+  totalDocumentMatches: number;
+  /** Total matched fallback chunk rows before LIMIT/OFFSET (window count). */
+  totalChunkMatches: number;
+  degraded: boolean;
+  /** PostgreSQL rejected the regular expression syntax. */
+  invalidPattern?: boolean;
+}
+
+/** Raw full-document match row before line/snippet extraction. */
+export interface GrepDocumentRow {
+  uploadUuid: string;
+  title?: string;
+  /** 1-based line number in the parsed document text. */
+  line: number;
+  /** The matched line text (trimmed by the consumer). */
+  bodyText: string;
+}
+
+/** One formatted exact-search hit returned to a caller/tool. */
+export interface RagGrepHit {
+  uploadUuid: string;
+  /** Present for chunk-level fallback hits; absent for document-level hits. */
+  chunkId?: string;
+  chunkIndex?: number;
+  title?: string;
+  sectionTitle?: string;
+  sectionPath?: string;
+  /** 1-based line number of the first match inside the chunk body. */
+  line?: number;
+  snippet: string;
+}
+
+export interface GrepOutcome {
+  hits: RagGrepHit[];
+  degraded: boolean;
+  /** Total matched sources (documents + legacy chunks) before truncation. */
+  totalMatches?: number;
+  /** True when more matches/pages may exist beyond the returned hits. */
+  truncated?: boolean;
+}
+
+export interface GrepFilter {
+  uid?: string;
+  uploadUuids?: string[];
+  excludeUploadUuid?: string;
+  regex?: boolean;
+  maxResults?: number;
+  offset?: number;
+}
+
+/** Store-level grep request: scope filters plus compiled match options. */
+export interface GrepOptions {
+  uid: string;
+  pattern: string;
+  regex?: boolean;
+  uploadUuids?: string[];
+  excludeUploadUuid?: string;
+  maxResults: number;
+  offset?: number;
 }
 
 /**
@@ -65,6 +218,8 @@ export interface VectorSearchOptions {
   queryText: string;
   uploadUuids?: string[];
   excludeUploadUuid?: string;
+  /** When present, restrict chunk search to these (upload_uuid, chunk range) spans. */
+  nodeRanges?: NodeRange[];
 }
 
 /** Vector-store retrieval result: degraded=true means the store could not answer. */
