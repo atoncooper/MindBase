@@ -20,6 +20,8 @@ import type { SessionDocumentRepository } from "../../src/repository/session-doc
 import type { ModelCapabilityRegistry } from "../../src/llm/model-capabilities.js";
 import type { SseFrame } from "../../src/transport/sse.js";
 import type { QuotaService } from "../../src/services/quota.js";
+import { setActiveQuotaCatalog } from "../../src/services/ai-quota-plans.js";
+import { makeTestPlanCatalog } from "../quota/plan-helpers.js";
 import type { UsageLedgerRepository, UsageTurnRecord } from "../../src/repository/usage-ledger.js";
 
 /**
@@ -363,6 +365,13 @@ function modelIdOf(model: unknown): string | undefined {
 const USAGE_FRAME: SseFrame = { type: "usage", usage: { inputTokens: 1000, outputTokens: 1000 } };
 
 describe("ChatService · per-turn model", () => {
+  // Cost accounting reads the active backend quota policy (model prices).
+  // Activate the standard test catalog so unpriced/default models fall back
+  // to the default model's price snapshot instead of costing 0.
+  beforeEach(() => {
+    setActiveQuotaCatalog(makeTestPlanCatalog());
+  });
+
   it("turns a chat-catalog pick into a gateway LanguageModel with that model id", async () => {
     const { harness, captured } = makeHarness([USAGE_FRAME, { type: "done" }]);
     const chat = new ChatService(harness, new MemoryChatSessionRepository(), new MemoryMessageRepository());
