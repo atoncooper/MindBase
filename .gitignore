@@ -33,6 +33,7 @@ env/
 
 # IDE
 .idea/
+.openidea/
 .vscode/
 *.swp
 *.swo
