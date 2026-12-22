@@ -223,11 +223,19 @@ func main() {
 	// Per-user MCP connections: user configuration (settings domain), shared
 	// AES cipher, consumed by app-ts over the internal M2M face.
 	mcpServers := settingsservice.NewMCPService(gdb, cipher, cfgSettings.MCP)
+	// Personal MCP API keys: the user settings face proxies to app-admin's
+	// internal per-user endpoints using the service credential X-Internal-Key.
+	// An empty admin_base_url/admin_key leaves the feature disabled (503).
+	userMCPKeys := settingsservice.NewUserMCPKeysService(cfgSettings.UserMCPKeys)
+	if !userMCPKeys.Enabled() {
+		slog.Warn("[MCP_USER_KEYS] personal MCP API key client disabled (settings.user_mcp_keys.admin_base_url/admin_key missing)")
+	}
 	settingsEngine := settingsrouter.New(settingsrouter.Deps{
 		Cfg:            cfgSettings,
 		Svc:            settingsSvc,
 		CodingPlans:    codingPlans,
 		MCP:            mcpServers,
+		UserMCPKeys:    userMCPKeys,
 		InternalAPIKey: cfgAuth.Internal.APIKey,
 	})
 

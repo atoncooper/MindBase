@@ -21,6 +21,9 @@ type SettingsConfig struct {
 	AppCloud   AppCloudConfig   `yaml:"app_cloud"`
 	CodingPlan CodingPlanConfig `yaml:"coding_plan"`
 	MCP        MCPConfig        `yaml:"mcp"`
+	// UserMCPKeys proxies the signed-in user's personal MCP API keys to
+	// app-admin's internal per-user endpoints (owner_uid = gateway X-Uid).
+	UserMCPKeys UserMCPKeysConfig `yaml:"user_mcp_keys"`
 }
 
 // CodingPlanConfig is the operator-owned provider catalog for Coding Plans.
@@ -75,6 +78,16 @@ type AppCloudConfig struct {
 	BaseURL   string `yaml:"base_url"`
 	APIKey    string `yaml:"api_key"`
 	TimeoutMs int    `yaml:"timeout_ms"`
+}
+
+// UserMCPKeysConfig configures the personal MCP API key proxy to app-admin
+// (/internal/mcp-keys/user/{uid}). AdminKey is the app-admin internal
+// credential sent as X-Internal-Key; an empty base URL or key disables the
+// feature (the settings routes answer 503).
+type UserMCPKeysConfig struct {
+	AdminBaseURL string `yaml:"admin_base_url"`
+	AdminKey     string `yaml:"admin_key"`
+	TimeoutMs    int    `yaml:"timeout_ms"`
 }
 
 // Load parses embedded default.yaml and applies env overrides. Best-effort
@@ -172,6 +185,14 @@ func applySettingsEnv(cfg *SettingsConfig) {
 	if v := get("APPSETTINGS__MCP__OAUTH__SCOPES"); v != "" {
 		cfg.MCP.OAuth.Scopes = v
 	}
+	// ── Personal MCP API keys (app-admin internal per-user endpoints) ──
+	if v := get("APPSETTINGS__USER_MCP_KEYS__ADMIN_BASE_URL"); v != "" {
+		cfg.UserMCPKeys.AdminBaseURL = v
+	}
+	if v := get("APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY"); v != "" {
+		cfg.UserMCPKeys.AdminKey = v
+	}
+	atoi("APPSETTINGS__USER_MCP_KEYS__TIMEOUT_MS", &cfg.UserMCPKeys.TimeoutMs)
 }
 
 // Validate fails loud on config that would silently break the service.

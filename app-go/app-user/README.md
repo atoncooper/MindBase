@@ -1,6 +1,6 @@
 # app-user — 认证与用户设置服务（Go）
 
-MindBase 的用户域服务：邮箱密码/验证码/Google OAuth 登录、会话 token、账户安全、用户偏好与头像、Coding Plan / 用户 MCP 设置等。它是网关 forward-auth 的认证权威，并通过 `/internal/auth/verify` 向 APISIX 提供身份校验。
+MindBase 的用户域服务：邮箱密码/验证码/Google OAuth 登录、会话 token、账户安全、用户偏好与头像、Coding Plan / 用户 MCP 设置、个人 MCP API Key 代理等。它是网关 forward-auth 的认证权威，并通过 `/internal/auth/verify` 向 APISIX 提供身份校验。
 
 ## 端口与入口
 
@@ -76,6 +76,72 @@ app-user 内置给公开 MCP 端点（app-content-mcp，resource = `https://<ori
 - 当前**没有**写入 `user_security_events` 或专门的 OAuth 审计事件；仅 app-user AccessLog（敏感 query 键脱敏）与 metrics，以及 app-content-mcp 的 OAuth 认证/拒绝日志（caller、jti、uid、reason；不含 token/secret）。需要合规审计时请外接日志或补实现。
 - **账号安全事件联动**：`uid` 非空的 token（授权码、带 `bound_uid` 的 `client_credentials`）在内省以及授权码换 token、refresh 刷新、bound CC 签发时都会核对 `users.status`/软删除（与 session `authGuard` 同语义）；被禁用/删除的账号立即 `active:false` / `invalid_grant`。`DELETE /auth/tokens`（退出所有设备）与 `POST /auth/password/reset` 在撤销 session 的同时调用 `OAuthProvider.RevokeAllForUser`，把该 uid 的 `oauth_tokens.revoked_at` 与未用 `oauth_codes.used_at` 置位，access/refresh/未用 code 立即失效；仅退出当前设备（单个 session）不撤销 OAuth 授权，需用 `/oauth/revoke`。
 - token 为不透明随机值；DB 只存 code/access/refresh 的 SHA-256 摘要，secret 仅内存中 SHA-256 比对；`authorization_code` 与 refresh 单次使用并轮换；无 OIDC id_token / JWT / JWKS、无同意持久化（每次重新同意）、无 refresh 家族重用检测（仅旧 refresh 失效）、无 DCR 管理端点；`can_introspect=true` 的客户端可读取任意 token 的非秘密元数据（只授予资源服务器/受信方）；DCR 匿名开放，仅靠网关限流（可关闭）。
+
+## 个人 MCP API Key 代理（settings 域）
+
+> 与上面的 **MCP OAuth 2.1 AS** 是两条独立链路：AS 签发不透明 access token（`mbo_at_`）供支持 OAuth 的 MCP 客户端经用户授权访问；个人 MCP API Key 是用户在用户端 `/mcp/keys` 自助创建的 `mcm_` API Key（`callerType=external`、`callerName=personal`、`boundUid=ownerUid=本人 uid`），供不支持 OAuth 的第三方 MCP 客户端/CLI/脚本**代表本人**调用。个人 Key 的权威存储、校验（`/internal/mcp-keys/verify`）与生命周期都在 app-admin；app-user 只提供会话鉴权的管理入口并代理到 app-admin 的按用户内部接口，**不建表、不写库**。
+
+### 路由（`/settings/mcp/api-keys`）
+
+用户端页面 `frontendv2/app/mcp/keys`（入口在 `/mcp` 页「我的访问密钥」）经本服务管理当前登录用户自己的个人 Key。公开路径为 `https://<origin>/mindbase/api/v1/settings/mcp/api-keys`（OpenResty 去前缀后到达 APISIX）；**复用现有 APISIX `mcp_connections_user` 路由**（`/settings/mcp`、`/settings/mcp/*`：forward-auth → app-user `/internal/auth/verify` 注入 `X-Uid`），没有新增网关路由；再转发到 app-user settings 域（与 auth 共用 8006 单监听）。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/settings/mcp/api-keys` | 列出本人个人 Key 的 live 状态（active/disabled；已撤销不返回用户列表、管理台仍可见；newest first）→ `200 {"items":[McpKeyView...]}` |
+| POST | `/settings/mcp/api-keys` | 创建（body：`name` / `allowedTools` / 可选 `expiresAt`）→ `201 {"key":McpKeyView,"secret":"mcm_..."}`（一次性明文，`Cache-Control: no-store`） |
+| PATCH | `/settings/mcp/api-keys/:keyId` | 修改 `name` / `allowedTools` / `expiresAt`（省略 = 保持；`null`/`""` = 清除过期时间）→ `200 {"key":McpKeyView}` |
+| POST | `/settings/mcp/api-keys/:keyId/rotate` | 轮换（body 可选 `{"graceSeconds":n}`，默认 300）→ `200 {"key":新View,"secret":新明文,"oldKey":旧View}` |
+| POST | `/settings/mcp/api-keys/:keyId/revoke` | 撤销（body 可选 `{"reason":"..."}`）→ `200 {"key":McpKeyView}`；不可逆 |
+
+用户面**不提供** disable/enable（管理台可禁用/启用个人 Key，禁用后仍出现在用户列表、可编辑但不可轮换）。每用户最多 50 把 active/disabled 个人 Key，超限 409（撤销后释放名额）；已撤销不返回用户列表。所有路由均需登录会话；缺失/非法 `X-Uid` 返回 401。
+
+### 安全不变量
+
+- **uid 只来自网关**：`currentUID` 只读 forward-auth 注入的 `X-Uid`（正整数 int64）；query/body/path 中的 `uid` / `ownerUid` / `boundUid` 一律忽略；缺失或非法 `X-Uid` 本地 401，不访问 app-admin。
+- **body 白名单**：创建/PATCH 仅转发 `name`、`allowedTools`、`expiresAt`；轮换仅 `graceSeconds`；撤销仅 `reason`。`callerType` / `callerName` / `boundUid` / `ownerUid` / `uid` / `status` / `createdBy` / `keyId` / `secret` 等字段即使出现也会被丢弃（白名单过滤后重新编码）。非法 JSON/非对象 body 本地 400。
+- **keyId 校验**：路径参数仅允许 `[A-Za-z0-9_.-]`、长度 1..128，拒绝 `.` / `..`，否则本地 400、不访问上游。
+- **一次性明文**：创建/轮换响应原样透传 `secret`，带 `Cache-Control: no-store`，不经日志；app-user 不持久化 Key。
+- **归属隔离在 app-admin**：只按 `owner_uid=uid` 定位 Key；其他用户的 Key 与管理台/内部签发的 Key（`owner_uid` 为空）统一 404，用户面不可见/不可改。
+
+### 上游契约（app-user → app-admin）
+
+代理服务 `internal/service/settings/mcp_user_keys.go` 调 app-admin 的按用户内部接口（`X-Internal-Key` = `settings.user_mcp_keys.admin_key`；与 app-admin `APPADMIN__MCP__USER_MANAGE_KEY` 同值，来自 `.env` 的 `MCP_KEY_USER_MANAGE_KEY`）：
+
+| app-user 路由 | app-admin 内部接口 |
+|------|------|
+| `GET /settings/mcp/api-keys` | `GET /internal/mcp-keys/user/{uid}` |
+| `POST /settings/mcp/api-keys` | `POST /internal/mcp-keys/user/{uid}` |
+| `PATCH /settings/mcp/api-keys/:keyId` | `PATCH /internal/mcp-keys/user/{uid}/{keyId}` |
+| `POST /settings/mcp/api-keys/:keyId/rotate` | `POST /internal/mcp-keys/user/{uid}/{keyId}/rotate` |
+| `POST /settings/mcp/api-keys/:keyId/revoke` | `POST /internal/mcp-keys/user/{uid}/{keyId}/revoke` |
+
+- 转发时设置 `X-Internal-Key: <admin_key>`、`Content-Type: application/json`（有 body 时）、`Accept: application/json`；不转发用户会话头/Origin；不转发 query。
+- `admin_base_url` 或 `admin_key` 为空 = 功能禁用（`Enabled()==false`，启动日志 warn `[MCP_USER_KEYS] personal MCP API key client disabled ...`）；代理 HTTP 客户端禁用环境 HTTP 代理，超时 `timeout_ms`（默认 5000，`<=0` 回落默认值），响应体上限 1 MiB。
+- 成功：app-admin 的 2xx JSON 对象原样透传（视图含 `ownerUid`；创建/轮换含一次性 `secret`）。
+- 失败：app-admin 的 4xx 与 503 透传状态码与 `detail`（上游无 `detail` 时按状态给中文回退）；**app-admin 401 映射为 503**（内部管理凭据失败，不是用户会话失效，避免前端误判登出）；其他 5xx、非 JSON、超时/网络失败统一 503；未知错误 500。
+- 调用方/实现：`internal/router/settings/mcp_api_keys.go` + `internal/service/settings/mcp_user_keys.go`；路由注册在 `internal/router/settings/router.go`；测试 `tests/mcp_user_keys_test.go`。上游接口与字段语义详见 [MCP API Key 管理](../../docs/mcp-api-keys.md)。
+
+### 配置（`settings.user_mcp_keys`）
+
+| 配置 / env | 默认 | 说明 |
+|------|------|------|
+| `admin_base_url` / `APPSETTINGS__USER_MCP_KEYS__ADMIN_BASE_URL` | `https://app-admin-api:8016` | app-admin 内部接口基址。Compose 根栈为 `https://app-admin-api:8016`（app-admin-api 启用 TLS，证书 SAN 含 `app-admin-api`，容器信任 dev CA bundle）；`deploy/docker` 显式 `http://app-admin-api:8016`；K8s 显式 `http://app-admin:8016`（后两者 app-admin 为明文 HTTP） |
+| `admin_key` / `APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY` | 空 | 与 app-admin `APPADMIN__MCP__USER_MANAGE_KEY` 同值（`.env` `MCP_KEY_USER_MANAGE_KEY`，`scripts/init-env.sh` 生成独立随机值）；只写入 `X-Internal-Key` 头、不落日志；为空 = 功能禁用（503） |
+| `timeout_ms` / `APPSETTINGS__USER_MCP_KEYS__TIMEOUT_MS` | `5000` | 调 app-admin 的单次超时毫秒；`<=0` 回落默认 5000 |
+
+### 禁用 / 错误行为（用户面 HTTP）
+
+| 情形 | 状态码 | `detail` / 说明 |
+|------|------|------|
+| 未配置 `admin_base_url` 或 `admin_key`（或服务未注入） | 503 | `MCP 个人访问密钥功能未启用`；不访问 app-admin |
+| app-admin 401（内部凭据错误） | **503** | `MCP 个人访问密钥服务认证失败，请检查服务端配置`；日志 error `[MCP_USER_KEYS] app-admin rejected the internal management key`；**不得**透传 401 |
+| app-admin 其他 4xx（400/403/404/409/429…） | 同状态码 | `detail` 透传（缺失时中文回退，如 404 `MCP 个人访问密钥不存在`） |
+| app-admin 503 | 503 | `detail` 透传（缺失时 `MCP 个人访问密钥服务暂时不可用，请稍后重试`） |
+| app-admin 其他 5xx / 非 JSON 错误 / 非对象或非 JSON 成功体 / 超时 / 网络失败 | 503 | `MCP 个人访问密钥服务暂时不可用，请稍后重试`；不暴露上游内部错误体 |
+| 缺失/非法 `X-Uid` | 401 | 用户会话身份缺失（登录态问题） |
+| 非法 JSON body / 非法 keyId | 400 | app-user 本地校验，不访问 app-admin |
+
+审计由 app-admin 写入 `admin_audit`（`mcp_key_*`，`admin_name=user:<uid>`，明细带 `ownerUid=<uid> user=<uid>`）；app-user 不另写业务审计表。
 
 ## 本地运行与测试
 

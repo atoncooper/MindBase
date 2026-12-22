@@ -96,6 +96,13 @@ func TestRouteParity(t *testing.T) {
 			"POST /settings/mcp/servers/:id/oauth/start",
 			"DELETE /settings/mcp/servers/:id/oauth",
 			"GET /settings/mcp/oauth/callback",
+			// Personal MCP API keys: signed-in users manage their own keys
+			// (proxy to app-admin /internal/mcp-keys/user/{uid}).
+			"GET /settings/mcp/api-keys",
+			"POST /settings/mcp/api-keys",
+			"PATCH /settings/mcp/api-keys/:keyId",
+			"POST /settings/mcp/api-keys/:keyId/rotate",
+			"POST /settings/mcp/api-keys/:keyId/revoke",
 		}},
 	}
 	for _, tc := range cases {
