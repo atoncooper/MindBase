@@ -11,18 +11,19 @@ x-defaults: &defaults
 services:
 
   mysql:
+    mem_limit: 768m
     <<: *defaults
     image: mysql:8.4
     container_name: mind-base-mysql
     ports:
       - "127.0.0.1:3306:3306"
     environment:
+      - MYSQL_BUFFER_POOL_MB=192
       - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:?set_MYSQL_ROOT_PASSWORD_in_.env}
       - MYSQL_DATABASE=mind_base
       - MYSQL_USER=mind_base
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:?set_MYSQL_PASSWORD_in_.env}
     entrypoint: ["/bin/sh", "/opt/mindbase/entrypoint-autosize.sh"]
-    mem_limit: 4g
     cpus: 2.0
     volumes:
       - ../deploy/config/mysql/conf.d/00-base.cnf:/etc/mysql/conf.d/00-base.cnf:ro
@@ -32,17 +33,20 @@ services:
       - mysql_data:/var/lib/mysql
       - ../db/system.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
+      start_period: 45s
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:?set_MYSQL_ROOT_PASSWORD_in_.env}"]
       interval: 10s
       timeout: 5s
       retries: 5
 
   app-pay-mysql:
+    mem_limit: 576m
     <<: *defaults
     image: mysql:8.4
     container_name: mind-base-app-pay-mysql
     profiles: ["", "pay", "full"]
     environment:
+      - MYSQL_BUFFER_POOL_MB=128
       - MYSQL_ROOT_PASSWORD=${PAY_MYSQL_ROOT_PASSWORD:?set_PAY_MYSQL_ROOT_PASSWORD_in_.env}
       - MYSQL_DATABASE=app_pay
       - MYSQL_USER=app_pay
@@ -50,7 +54,6 @@ services:
     ports:
       - "127.0.0.1:3307:3306"
     entrypoint: ["/bin/sh", "/opt/mindbase/entrypoint-autosize.sh"]
-    mem_limit: 2g
     cpus: 1.0
     volumes:
       - ../deploy/config/mysql/conf.d/00-base.cnf:/etc/mysql/conf.d/00-base.cnf:ro
@@ -59,19 +62,23 @@ services:
       - ../deploy/config/mysql/entrypoint-autosize.sh:/opt/mindbase/entrypoint-autosize.sh:ro
       - app_pay_mysql_data:/var/lib/mysql
     healthcheck:
+      start_period: 45s
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${PAY_MYSQL_ROOT_PASSWORD:?set_PAY_MYSQL_ROOT_PASSWORD_in_.env}"]
       interval: 10s
       timeout: 5s
       retries: 5
 
   redis:
+    depends_on:
+      cert-gen:
+        condition: service_completed_successfully
+    mem_limit: 192m
     <<: *defaults
     image: redis:7-alpine
     container_name: mind-base-redis
     ports:
       - "127.0.0.1:6379:6379"
     entrypoint: ["/bin/sh", "/opt/mindbase/entrypoint-autosize.sh"]
-    mem_limit: 1g
     cpus: 1.0
     environment:
       - REDIS_CONF=/usr/local/etc/redis/redis.conf
@@ -88,6 +95,10 @@ services:
       retries: 5
 
   mongo:
+    depends_on:
+      cert-gen:
+        condition: service_completed_successfully
+    mem_limit: 576m
     <<: *defaults
     image: mongo:7
     container_name: mind-base-mongo
@@ -99,7 +110,6 @@ services:
       - MONGO_TLS=1
       - MONGO_TMPL=/opt/mindbase/mongod.tmpl.conf
     entrypoint: ["/bin/sh", "/opt/mindbase/entrypoint-autosize.sh"]
-    mem_limit: 1g
     cpus: 1.0
     volumes:
       - mongo_data:/data/db
@@ -113,11 +123,15 @@ services:
       retries: 5
 
   postgres:
+    mem_limit: 384m
     <<: *defaults
     image: pgvector/pgvector:pg17
     container_name: mind-base-postgres
     profiles: ["", "storage", "full"]
-    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    # 仅覆盖 Compose 的桌面低内存配置，部署模板仍保留独立生产参数。
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf",
+              "-c", "shared_buffers=64MB", "-c", "effective_cache_size=256MB",
+              "-c", "maintenance_work_mem=32MB", "-c", "work_mem=4MB"]
     depends_on:
       # TLS 服务端证书由 cert-gen 生成（secrets/certs/postgres，dev CA 签发，SAN 含 postgres）
       cert-gen:
@@ -142,6 +156,10 @@ services:
       retries: 5
 
   minio:
+    depends_on:
+      cert-gen:
+        condition: service_completed_successfully
+    mem_limit: 320m
     <<: *defaults
     image: atoncooper/mind-base-minio:latest
     pull_policy: missing
@@ -150,6 +168,8 @@ services:
     ports:
       - "127.0.0.1:9001:9001"
     environment:
+      - GOMEMLIMIT=224MiB
+      - GOMAXPROCS=2
       - MINIO_ROOT_USER=${MINIO_ACCESS_KEY:?set_MINIO_ACCESS_KEY_in_.env}
       - MINIO_ROOT_PASSWORD=${MINIO_SECRET_KEY:?set_MINIO_SECRET_KEY_in_.env}
       - MINIO_NOTIFY_REDIS_ENABLE_clouddrive=on
@@ -196,6 +216,7 @@ services:
       - ../deploy/config/mysql/entrypoint-autosize.sh:/opt/mindbase/entrypoint-autosize.sh:ro
       - app_pay_test_mysql_data:/var/lib/mysql
     healthcheck:
+      start_period: 45s
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-proot123"]
       interval: 10s
       timeout: 5s

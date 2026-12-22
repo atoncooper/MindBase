@@ -58,6 +58,9 @@ jobs:
           add REDIS__URL "redis://:ci-dummy@redis:6379/1"
           add MONGO__URI "mongodb://admin:ci-dummy@mongo:27017/?authSource=admin"
           add APISIX_CONSUMER_KEY ci-dummy-consumer-key
+          add CONTENT_MCP_SERVICE_KEY ci-dummy-mcp-service
+          add MCP_KEY_VERIFY_KEY ci-dummy-verify
+          add MCP_KEY_USER_MANAGE_KEY ci-dummy-manage
           add POSTGRES__PASSWORD ci-dummy-postgres
 
       - name: Validate compose (default profile)
@@ -68,7 +71,13 @@ jobs:
 
       - name: Assert critical fallback env is materialized
         run: |
-          docker compose config --format json | python3 scripts/check_compose_effective_env.py
+          docker compose config --format json | python3 scripts/check_compose_effective_env.py --expect-pay-fallback
+
+      - name: Validate dynamic MCP service key without static fallback
+        env:
+          CONTENT_MCP_APP_TS_KEY: mcm_ci_dynamic_service
+          CONTENT_MCP_SERVICE_KEY: ""
+        run: docker compose config --format json | python3 scripts/check_compose_effective_env.py
 
   apisix-render:
     name: APISIX template render + YAML parse

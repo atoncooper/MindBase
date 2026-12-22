@@ -8,6 +8,7 @@ x-defaults: &defaults
 services:
 
   redis-commander:
+    mem_limit: 160m
     <<: *defaults
     image: rediscommander/redis-commander:latest
     container_name: mind-base-redis-ui
@@ -18,6 +19,7 @@ services:
       - REDIS_HOSTS=local:redis:6379:0:${REDIS_PASSWORD:?set_REDIS_PASSWORD_in_.env}
 
   mongo-express:
+    mem_limit: 192m
     <<: *defaults
     image: mongo-express:latest
     container_name: mind-base-mongo-ui

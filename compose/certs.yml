@@ -19,6 +19,7 @@ x-defaults: &defaults
 services:
 
   cert-gen:
+    mem_limit: 96m
     image: atoncooper/mind-base-certgen:latest
     pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
     build:
@@ -45,7 +46,15 @@ services:
     restart: "no"
 
   cert-truststore:
+    depends_on:
+      cert-gen:
+        condition: service_completed_successfully
+    mem_limit: 192m
     image: atoncooper/mind-base-app-pay:latest
+    pull_policy: never
+    build:
+      context: ../app-pay
+      dockerfile: Dockerfile
     container_name: mind-base-cert-truststore
     profiles: ["", "pay", "full"]
     entrypoint: ["/bin/sh", "-c"]

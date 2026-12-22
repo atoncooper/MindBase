@@ -1,5 +1,7 @@
 # MindBase — 生产编排入口（模块化：compose/*.yml，按职责拆分）
 #
+# docker compose up -d 启动全部业务服务（含 Higress、Gotenberg）。
+# 默认按单机轻负载限额。调试工具和测试支付实例仅显式选择 profile 时启动。
 #   compose/data.yml     数据组件：mysql / redis / mongo / postgres(pgvector) / minio
 #   compose/apps.yml     业务服务：frontend / app-ts / app-go / app-pay / app-admin / sandbox
 #   compose/gateway.yml  入口与 AI 网关：openresty / apisix / higress
