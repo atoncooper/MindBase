@@ -41,6 +41,7 @@ export interface McpKey {
   allowedTools: string[];
   /** external 调用方绑定的用户 UID（字符串，避免大整数精度丢失）；service / third_party 为 null。 */
   boundUid: string | null;
+  ownerUid?: number | string;
   status: McpKeyStatus;
   expiresAt: string | null;
   /** 轮换来源的旧 keyId；非轮换生成则为 null。 */
@@ -63,12 +64,9 @@ export interface McpKeyListParams {
 /** POST /api/mcp-keys 请求体（admin）。 */
 export interface McpKeyCreateBody {
   name: string;
-  callerType: McpCallerType;
-  /** service 必填；external 可省略，由服务端取默认值。 */
-  callerName?: string;
+  callerType: "service";
+  callerName: string;
   allowedTools: string[];
-  /** external 必填：正整数 UID 字符串（避免大整数精度丢失）；service 不提交。 */
-  boundUid?: string;
   expiresAt?: string;
 }
 
