@@ -153,7 +153,7 @@ type CloudShare struct {
 	TargetType       *string    `gorm:"column:target_type;type:varchar(10)"` // 'file' | 'folder' (NULL = legacy row -> file)
 	FolderID         *int64     `gorm:"column:folder_id"`
 	LegalAck         *bool      `gorm:"column:legal_ack"`
-	ExtractionCode   *string    `gorm:"column:extraction_code;type:varchar(64)"`
+	ExtractionCode   *string    `gorm:"column:extraction_code;type:varchar(255)"`
 	ExpiresAt        *time.Time `gorm:"column:expires_at"`
 	MaxDownloads     *int       `gorm:"column:max_downloads"`
 	ViewCount        int        `gorm:"column:view_count;not null;default:0"`
