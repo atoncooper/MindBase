@@ -76,7 +76,7 @@ MySQL / MongoDB / Redis / PostgreSQL+pgvector / MinIO
 | `app-admin` + `app-admin-api` | 3001 / 8016 | 统一管理后台（UI + API） |
 | `app-sandbox` | 8017 | 沙箱控制层：租约、配额、审计、产物 |
 | `opensandbox-server` | 8080（容器内） | 创建/执行/删除沙箱（Docker 或 K8s 运行时） |
-| `higress` | 18080 / 18443 / 18081 | AI 网关：统一模型出口与控制台（`--profile ai`） |
+| `higress` | 18080 / 18443 / 18081 | AI 网关：统一模型出口与控制台（默认启动） |
 | 数据层 | 回环端口 | MySQL、app-pay MySQL、MongoDB、Redis、PostgreSQL(pgvector)、MinIO |
 
 - **数据归属**：每个域只有一个写者。MySQL 存业务元数据；MongoDB 存会话/笔记正文/科研数据；PostgreSQL 的 `mind_base_ts.cloud_drive_chunks` 是唯一向量表；Redis 做缓存/限流/队列；MinIO 存文件、技能包、沙箱产物。
@@ -106,7 +106,7 @@ MySQL / MongoDB / Redis / PostgreSQL+pgvector / MinIO
 
 部署分两条路：**单机 Docker Compose**（推荐，最快跑通）和 **Kubernetes**（多副本/隔离/多租户沙箱）。下面先讲单机，K8s 在最后给出入口。
 
-> **最短路径**：`bash scripts/init-env.sh` → `docker compose up -d` → `docker compose --profile ai up -d` → 打开 `http://127.0.0.1:18081` 配 AI 网关 → 打开 `http://127.0.0.1:3001` 登录管理台。每一步的细节和排错见下文。
+> **最短路径**：`bash scripts/init-env.sh` → `docker compose up -d` → 打开 `http://127.0.0.1:18081` 配 AI 网关 → 打开 `http://127.0.0.1:3001` 登录管理台。每一步的细节和排错见下文。
 
 ### 先理解 5 件事
 
@@ -114,7 +114,7 @@ MySQL / MongoDB / Redis / PostgreSQL+pgvector / MinIO
 |---|---|
 | **Docker Compose** | 一个命令把数据库、后端、前端、网关全部拉起来；所有服务跑在同一台机器上。 |
 | **`.env` 与主密钥** | 密码、API Key、连接串都放在 `.env`；主密钥 `secrets/api_key_encryption_key` 用来加密用户凭证/分享提取码，**部署后不要更换**。 |
-| **profile** | Compose 的“分组开关”。默认启动主栈；AI 网关、Office 渲染（Gotenberg）、调试工具、支付测试各自是可选分组。 |
+| **profile** | Compose 的“分组开关”。默认包含 AI 网关和 Office 渲染（Gotenberg），调试工具、支付测试按需开启。 |
 | **Higress** | AI 网关：模型供应商的 Key 只放在这里，业务服务拿一个本地 key 调它。这样用户不用各自配 Key，也方便换模型。 |
 | **账号** | 管理台有初始管理员 `admin`；**用户端没有内置账号**，必须先用邮箱或 Google 注册。 |
 
@@ -158,17 +158,13 @@ docker compose config -q && echo 'compose 配置正常'
 ### 2. 启动主栈与 AI 网关
 
 ```bash
-docker compose up -d                 # 默认主栈：数据库、业务服务、入口、支付、沙箱、管理台
-docker compose --profile ai up -d    # 追加 Higress AI 网关（AI 功能必须）
-docker compose ps                    # 等所有服务变成 healthy / running
+docker compose up -d
+docker compose ps -a
 ```
 
-- 首次启动会构建第一方镜像并拉取第三方镜像，**通常 10–20 分钟**，取决于网络；耐心等待 `docker compose ps` 全绿。
-- 默认启动已包含：前端、OpenResty、APISIX、app-ts、app-user、app-cloud、app-content、app-content-mcp、app-pay、app-admin、app-sandbox、OpenSandbox、全部数据库与证书初始化。
-- 默认**不包含**：Higress（`ai`）、Office 渲染（`office`，Gotenberg）、调试工具（`tools`）、支付测试实例（`pay-test`）。
-- `--profile` 是“选择要启动哪些分组”，不是叠加：先起主栈，再追加 `ai`；单独执行 `--profile ai up -d` 只起 Higress 及其无 profile 基础依赖（mysql/mongo/redis/cert-gen），不含业务应用。
-- `--profile office up -d`（或 `--profile office up -d gotenberg`）启用 Gotenberg：Office 导出/渲染需要；`office` 不在默认栈和 `full` 中，需单独启用。
-- `--profile full` = 主栈 + AI + 调试工具 + 支付测试实例（仍不含 `office`），**只用于演示，生产不要用**。
+- 默认启动全部业务服务，包括 Higress、higress-tls、Gotenberg、沙箱和管理台。证书任务 cert-gen 与 cert-truststore 正常完成后显示 Exited (0)。仅调试工具和支付测试实例保留为可选项，生产环境不要启用 full。
+- 本地镜像存在时会复用。拉取代码后需要更新镜像时运行 `docker compose up -d --build`。内存紧张时可先用 `docker compose --parallel 1 build` 逐个构建，再启动。
+- 默认按单机轻负载限制内存，降低 MySQL、PostgreSQL 缓存、JVM 堆和网关工作进程数。用 `docker stats --no-stream` 查看实际占用。大文件转换、高并发、向量建索引和动态实验沙箱需要额外余量，详见[部署说明](docs/deploy/standard.md)。
 - 数据库、Redis、MinIO、Higress 控制台等端口默认只监听 `127.0.0.1`；远程访问请用 SSH 隧道。
 
 ### 3. 配置 AI 网关（Higress）
@@ -185,7 +181,7 @@ docker compose ps                    # 等所有服务变成 healthy / running
 
 完成后可以继续下一步；如果 AI 对话报错，先看 [常见问题](#6-常见问题) 的 AI 排查。
 
-> **使用外部网关**：如果已有独立 Higress/AI 网关，可以不用启动本机 `--profile ai`；把 `app-ts/config/default.yaml` 的 `aiGateway.baseUrl` 和 `app-go/app-cloud/default.yaml` 的 `embedding.base_url` 改成外部地址（或 compose override 加同名环境变量），再重建 `app-ts`、`app-cloud`。外部网关同样要配好路由和消费者 key。
+> **使用外部网关**：如果已有独立 Higress/AI 网关，本机 Higress 默认仍会启动；把 `app-ts/config/default.yaml` 的 `aiGateway.baseUrl` 和 `app-go/app-cloud/default.yaml` 的 `embedding.base_url` 改成外部地址（或 compose override 加同名环境变量），再重建 `app-ts`、`app-cloud`。外部网关同样要配好路由和消费者 key。
 > 说明：Compose 不再把 `.env` 全量注入容器；`.env` 只放密钥/连接串，其他配置改对应 YAML 或 compose override。
 > **不要随意更换 embedding 模型**：不同模型的向量空间不兼容，换模型后需要清空并重建 `cloud_drive_chunks`（脚本：`scripts/reindex-cloud-vectors.sh`）。
 
@@ -227,7 +223,7 @@ curl -fsS http://127.0.0.1:8017/health   # app-sandbox
 | 第一次启动很久 / 页面打不开 | 首次构建+初始化本来慢；`docker compose ps` 看是否还在 build/starting；`docker compose logs -f openresty frontend` |
 | `compose` 报 `set_..._in_.env` | `.env` 里对应的必填项为空；重新跑 `bash scripts/init-env.sh`（已存在会拒绝，可手工补）或按 `.env.example` 填 |
 | 80/443 被占用 | 停掉占用程序，或改 compose 中 `openresty` 的端口映射 |
-| AI 对话报错 | ① 是否执行过 `docker compose --profile ai up -d`；② `higress` 是否 healthy；③ 供应商 Key/默认模型路由是否配好；④ `.env` 的 `AI_GATEWAY__API_KEY` 与消费者 key 是否一致；⑤ 改过 `.env` 后是否执行 `docker compose up -d app-ts app-cloud app-user`；⑥ 是否换过 embedding 模型 |
+| AI 对话报错 | ① 用 `docker compose ps higress higress-tls` 检查网关；② `higress` 是否 healthy；③ 供应商 Key/默认模型路由是否配好；④ `.env` 的 `AI_GATEWAY__API_KEY` 与消费者 key 是否一致；⑤ 改过 `.env` 后是否执行 `docker compose up -d app-ts app-cloud app-user`；⑥ 是否换过 embedding 模型 |
 | 管理台打不开/登录失败 | 看 `docker compose logs -f app-admin-api`；确认使用的是 `init-env.sh` 打印的初始密码（`APPADMIN__SEED__PASSWORD`）；管理台只在回环 3001 |
 | 用户端无法注册/收不到验证码 | 是否配了 `EMAIL__API_KEY` 或 Google 凭证；是否在 `app-go/app-user/default.yaml` 启用 Google/配置发件人；改配置或 `.env` 后是否重建 `app-user` |
 | 沙箱 `run_code` 不可用 | 沙箱三件套是否 healthy（`app-sandbox`/`sandbox-tls`/`opensandbox-server`）；`OPENSANDBOX_API_KEY` 是否非空；是否构建过硬化镜像；`docker compose logs app-sandbox` |
@@ -240,7 +236,7 @@ curl -fsS http://127.0.0.1:8017/health   # app-sandbox
 docker compose logs -f app-ts                 # 看日志（替换服务名）
 docker compose down                           # 停止，保留数据卷
 docker compose up -d --build                  # 更新后重新构建并启动主栈
-docker compose --profile ai up -d             # 确保 AI 网关也在运行
+docker compose ps higress higress-tls       # 确认 AI 网关状态
 # docker compose down -v                      # ⚠️ 删除所有数据卷，生产严禁
 ```
 

@@ -1,6 +1,6 @@
 # MCP OAuth 2.1 授权（标准 OAuth 链）
 
-app-content-mcp 支持标准 MCP Authorization 流程：**OAuth 2.1（OAuth 2.0 + PKCE 必填）**。app-user 作为内置授权服务器（Authorization Server，AS），app-content-mcp 作为资源服务器（Resource Server，RS）。原有 API Key（静态 key、管理台动态 Key `mcp_api_keys`、内部签发 `POST /internal/mcp-keys/issue`）继续并存，本页只描述 OAuth 链路；两者在 `/mcp` 与 `/mcp/keys/verify` 上的并存与优先级见 [MCP API Key 管理](../mcp-api-keys.md)。
+app-content-mcp 支持标准 MCP Authorization 流程：**OAuth 2.1（OAuth 2.0 + PKCE 必填）**。app-user 作为内置授权服务器（Authorization Server，AS），app-content-mcp 作为资源服务器（Resource Server，RS）。API Key 继续并存：静态 key、管理台/内部签发动态 Key（`mcp_api_keys`、`POST /internal/mcp-keys/issue`），以及**用户自助个人 Key**（用户端 `/mcp/keys` → `/settings/mcp/api-keys`；`callerType=external`、`callerName=personal`、`boundUid=ownerUid=本人 uid`，只代表本人，用于不支持 OAuth 的客户端）。本页只描述 OAuth 链路；API Key 与 OAuth 在 `/mcp` 与 `/mcp/keys/verify` 上的并存、优先级与个人 Key 的信任模型见 [MCP API Key 管理](../mcp-api-keys.md)。
 
 相关实现/文档：
 
@@ -191,7 +191,7 @@ OAuth 用**按工具粒度的 scope**；每个 scope 对应一个 MCP 工具：`
 
 **凭据解析顺序**（`AuthWithOAuth`）：
 
-1. `apikey` 请求头存在 → 只走服务模式（静态 service key 或动态 `service`/`third_party` Key），未通过不回落到 `Authorization`。
+1. `apikey` 请求头存在 → 公网拒绝，内网只走服务模式（静态或动态 service Key），未通过不回落到 `Authorization`。
 2. 否则看 `Authorization`：
    - 缺失 → 401；OAuth 启用时带 `WWW-Authenticate: Bearer resource_metadata="<PRM URL>"`（无 `error`），禁用时保留旧 `Bearer realm="app-content-mcp"`。
    - 精确等于旧静态 Bearer token（常量时间比较）→ 直接放行（`static-bearer`，行为不变）。
@@ -322,7 +322,7 @@ DDL 在 `internal/infra/db/auth/db.go`，均在 `ownedTables` 内；迁移策略
 
 - **APISIX**（`apisix/apisix.yaml.template`）：
   - `upstream-app-content-mcp`：`https://app-content-mcp:8019`（Compose 默认；K8s 由 `APISIX_TOPOLOGY=k8s` 改写为 http）、读超时 3600s（Streamable HTTP 的 GET SSE 长连接）、主动健康检查 `/health`。
-  - `mcp_public`（priority 60）：**精确** `/mcp` 与 `/mcp/keys/verify`（不能扩成 `/mcp/*`：`/mcp/servers/*` 属 app-ts 的 `chat_ts` 用户 MCP 设置路由）；无 forward-auth、无 proxy-rewrite（保留客户端 `X-Uid`）；RS 自验 Bearer/API Key。挂 `request-id` 与按 `remote_addr` 的 `limit-req`（30 rps / burst 20）；timeout connect 5s / send 30s / read 3600s。
+  - `mcp_public`（priority 60）：**精确** `/mcp` 与 `/mcp/keys/verify`（不能扩成 `/mcp/*`：`/mcp/servers/*` 属 app-ts 的 `chat_ts` 用户 MCP 设置路由）；无 forward-auth、proxy-rewrite 覆盖 `X-MCP-Public: 1`（保留客户端 `X-Uid`）；RS 自验 Bearer/API Key。挂 `request-id` 与按 `remote_addr` 的 `limit-req`（30 rps / burst 20）；timeout connect 5s / send 30s / read 3600s。
   - `oauth_as_public`（priority 60）：`/oauth`、`/oauth/*` → `upstream-app-user-auth`；无 forward-auth；`proxy-rewrite` 剥离客户端伪造的 `X-Uid`/`X-Roles`；`limit-req` 20 rps / burst 20。app-user 自己验证会话 Bearer（同意 API）或 OAuth 客户端凭据。
   - `oauth_as_metadata`：仅 GET `/.well-known/oauth-authorization-server`、`/.well-known/openid-configuration` → app-user；`limit-req` 20/20。
   - `oauth_protected_resource_metadata`：仅 GET `/.well-known/oauth-protected-resource`、`/.well-known/oauth-protected-resource/*` → app-content-mcp；`limit-req` 20/20。
@@ -333,9 +333,9 @@ DDL 在 `internal/infra/db/auth/db.go`，均在 `ownedTables` 内；迁移策略
   - `location ^~ /mindbase/api/v1/oauth/`：前缀匹配，`proxy_buffering off`、`proxy_cache off`、`limit_req burst=60`（浏览器同意页与第三方客户端可能共用出口 IP），rewrite 剥前缀后转发 APISIX。
   - `/mindbase/api/v1/mcp/servers/*` 等仍走 `location ^~ /mindbase/api/v1/`（app-ts 用户 MCP 设置）；同意页 `/oauth/authorize`（根路径）由 `location /` 交给 frontend（Next.js 页面），不经 APISIX。
   - `/mindbase/api/v1/internal/*` 在边缘直接 404（内部端点不可从公网到达）。
-- **X-Uid**：`/mcp` 经网关后仍保留客户端自带的 `X-Uid`（`service`/`third_party` API Key 与无 `bound_uid` 的 `client_credentials` 需要它）；网关不得 remove `X-Uid`。OAuth 授权码 token（及带 `bound_uid` 的 `client_credentials` token）忽略 `X-Uid`（身份来自 token 的 uid）。
+- **X-Uid**：`/mcp` 经网关后仍保留客户端自带的 `X-Uid`（仅无 `bound_uid` 的 `client_credentials` 需要它）；网关不得 remove `X-Uid`。OAuth 授权码 token（及带 `bound_uid` 的 `client_credentials` token）忽略 `X-Uid`（身份来自 token 的 uid）。
 - **第三方网络可达性**：外部 MCP 客户端只需访问公开入口的 `/mcp`、`/mcp/keys/verify`、`/oauth/*`（API base 下）、`/.well-known/*` 与同意页 `/oauth/authorize`；不需要访问容器端口 8019。Compose 仍只把 app-content-mcp 绑定到回环（8019 调试口），公网/跨机接入走既有 edge/网关/隧道；K8s 的 `app-content-mcp` Service 仍是 ClusterIP（经 APISIX 而非 Service 暴露）。`/health` 与 `/metrics` 仍只供容器内网/回环，不新增 APISIX 路由。
-- **部署契约自检**：`scripts/check_compose_effective_env.py` 断言 Compose 生效配置中 app-user 与 app-content-mcp 的 OAuth secret 同值或同空，且与 `APISIX_CONSUMER_KEY`/`APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY`/`CONTENT_MCP_SERVICE_KEY`/`MCP_KEY_VERIFY_KEY`/`MCP_KEY_ISSUE_KEY`/`PAY_OPS_KEY` 不同。
+- **部署契约自检**：`scripts/check_compose_effective_env.py` 断言 Compose 生效配置中 app-user 与 app-content-mcp 的 OAuth secret 同值或同空，且与 `APISIX_CONSUMER_KEY`/`APISIX_MCP_KEY`/`APISIX_SANDBOX_KEY`/`CONTENT_MCP_SERVICE_KEY`/`MCP_KEY_VERIFY_KEY`/`MCP_KEY_ISSUE_KEY`/`MCP_KEY_USER_MANAGE_KEY`/`PAY_OPS_KEY` 不同。
 
 ## 安全边界与已知限制
 

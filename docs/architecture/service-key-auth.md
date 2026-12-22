@@ -16,7 +16,7 @@ APISIX 启动时从环境变量渲染消费者配置。排查 401 或 403 时先
 
 以下章节记录动态签发、审计和吊销方案，完整目标尚未实施。当前已落地的消费者和白名单变更见第 16 节。
 
-> MCP 入站动态 Key（管理台「MCP Key」、app-admin 自有 `mcp_api_keys` 表、app-content-mcp 短缓存校验）是独立的 MCP 专用实现，不复用本文 §8/§9 规划的 app-user 服务 Key 体系；详见 [MCP API Key 管理](../mcp-api-keys.md)。
+> MCP 入站动态 Key（管理台「MCP Key」/内部签发、用户端 `/mcp/keys` 自助个人 Key；app-admin 自有 `mcp_api_keys` 表（`owner_uid` 标记个人 Key）、app-content-mcp 短缓存校验）是独立的 MCP 专用实现，不复用本文 §8/§9 规划的 app-user 服务 Key 体系；详见 [MCP API Key 管理](../mcp-api-keys.md)。
 
 > 2026-11-08 更新：原 `app-board-mcp` / `app-note-mcp` / `app-quiz-mcp` 三个 MCP server 已合并为
 > **`app-content-mcp`**（8019，12 工具），本文涉及 MCP 的示例统一改为该单一服务（可声明三条 internal 路由的 scope）。

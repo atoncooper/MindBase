@@ -66,6 +66,7 @@ docker build -t atoncooper/mind-base-app-ts:latest -f app-ts/Dockerfile .
 | APISIX → app-pay | HTTPS 8002 | TLS 加密，但当前**不校验证书**；`upstream-app-pay` 未写 `tls` 块，主动探活 `https_verify_certificate: false` |
 | app-ts → app-cloud/app-user/sandbox | HTTP（K8s 显式 env） | `APP_CLOUD__BASE_URL`、`APP_AUTH__BASE_URL`、`APP_USER_SETTINGS__BASE_URL`、`SANDBOX__BASE_URL` |
 | app-user → APISIX/app-cloud | HTTP（K8s 显式 env） | `APPAUTH__APP_PAY__BASE_URL=http://apisix:9080`、`APPSETTINGS__APP_CLOUD__BASE_URL=http://app-cloud:8007` |
+| app-user → app-admin | HTTP | `APPSETTINGS__USER_MCP_KEYS__ADMIN_BASE_URL=http://app-admin:8016`（个人 MCP API Key 代理，`X-Internal-Key`=`MCP_KEY_USER_MANAGE_KEY`；K8s app-admin 为明文 HTTP） |
 | app-content-mcp → app-user | HTTP | `CONTENTMCP__OAUTH__INTROSPECTION_URL=http://app-user:8006/oauth/introspect`（OAuth 2.1 RFC 7662 内省）；`CONTENTMCP__OAUTH__CLIENT_SECRET` 来自 Secret `MCP_OAUTH_RESOURCE_SERVER_SECRET` |
 | app-content-mcp → app-admin | HTTP | `CONTENTMCP__KEYSERVICE__URL=http://app-admin:8016`（动态 MCP Key 校验） |
 | app-content-mcp → APISIX | HTTP | `CONTENTMCP__UPSTREAM__BASE_URL=http://apisix:9080`（三条 internal 路由） |

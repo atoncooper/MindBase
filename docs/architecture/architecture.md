@@ -30,9 +30,9 @@ APISIX :9080 / :9443（鉴权 + 路由 + 限流；standalone，运行时真值 =
   └──► app-content-mcp :8019  内容域 MCP server（公开 /mcp、/mcp/keys/verify；API Key 与 OAuth 2.1 RS 并存）
 ```
 
-服务间协作（多数不经 APISIX）：app-ts → app-content-mcp 仍可经容器网络直连 `http://app-content-mcp:8019/mcp` 走 MCP（服务模式 `apikey` + `X-Uid`，入站静态 key 或管理台/内部签发 API 签发的动态 Key，`callerType` 支持 service / external / third_party；动态 Key 由 app-content-mcp 以短缓存查询 app-admin `POST /internal/mcp-keys/verify`）；同时 `/mcp` 与同端口 `POST /mcp/keys/verify` 已通过公开网关路径暴露（OpenResty 精确 location → APISIX `mcp_public`，无 forward-auth），凭据自检供内部与第三方使用，**OAuth 2.1**（app-user 作 AS、app-content-mcp 作 RS；`mbo_at_` Bearer 经 `/oauth/introspect` 校验，`mcp:tool:*` scope）与 API Key 并存，见 [MCP OAuth 2.1 授权](./mcp-oauth.md) 与 [MCP API Key 管理](../mcp-api-keys.md)。app-ts → app-sandbox 走 APISIX key-auth；**app-cloud → app-ts 直连内部 API（`/internal/cloud/document-text` 与 `/internal/rag/{ingest,delete,search}`，apikey 共享）**：云盘解析后的切块/embedding/向量写入/语义检索全部由 app-ts 提供；app-ts/app-go 各服务经内网直连 MySQL/Mongo/Redis/PostgreSQL(pgvector)/MinIO/Higress。
+服务间协作（多数不经 APISIX）：app-ts → app-content-mcp 仍可经容器网络直连 `http://app-content-mcp:8019/mcp` 走 MCP（服务模式 `apikey` + `X-Uid`，入站静态 key 或动态 Key；动态 Key 分两类来源：管理台/内部签发 API 签发的服务 Key（`callerType` 仅支持 service，`owner_uid` 为空）与用户在用户端 `/mcp/keys` 自助创建的个人 Key（`callerType=external`、`callerName=personal`、`boundUid=ownerUid=本人 uid`；app-user settings 经 `/settings/mcp/api-keys` 代理到 app-admin `/internal/mcp-keys/user/{uid}/*`，凭据 `MCP_KEY_USER_MANAGE_KEY`）。两类动态 Key 都由 app-content-mcp 以短缓存查询 app-admin `POST /internal/mcp-keys/verify`；同时 `/mcp` 与同端口 `POST /mcp/keys/verify` 已通过公开网关路径暴露（OpenResty 精确 location → APISIX `mcp_public`，无 forward-auth），凭据自检供内部与第三方使用，**OAuth 2.1**（app-user 作 AS、app-content-mcp 作 RS；`mbo_at_` Bearer 经 `/oauth/introspect` 校验，`mcp:tool:*` scope）与 API Key 并存，见 [MCP OAuth 2.1 授权](./mcp-oauth.md) 与 [MCP API Key 管理](../mcp-api-keys.md)。app-ts → app-sandbox 走 APISIX key-auth；**app-cloud → app-ts 直连内部 API（`/internal/cloud/document-text` 与 `/internal/rag/{ingest,delete,search}`，apikey 共享）**：云盘解析后的切块/embedding/向量写入/语义检索全部由 app-ts 提供；app-ts/app-go 各服务经内网直连 MySQL/Mongo/Redis/PostgreSQL(pgvector)/MinIO/Higress。
 
-**管理台（不经主站 OpenResty/APISIX）**：UI `app-admin :3001` 与 API `app-admin-api :8016` 都仅回环；浏览器访问 UI，UI Nginx 同源代理 `/api`。API 直连共享 MySQL 读用户/分享元数据、只写 `cloud_shares` 审核 4 列，并拥有 `mcp_api_keys` 表（管理台 MCP API Key 与内部摘要校验）；受控内容预览（Issue #154）经 app-cloud `GET /internal/cloud/admin-review/*`（Bearer 共享令牌）换取短时效内联授权，每次查看落 `admin_audit`。`app-cloud` 同时负责审核列 schema migration，但不代理 admin 查询。
+**管理台（不经主站 OpenResty/APISIX）**：UI `app-admin :3001` 与 API `app-admin-api :8016` 都仅回环；浏览器访问 UI，UI Nginx 同源代理 `/api`。API 直连共享 MySQL 读用户/分享元数据、只写 `cloud_shares` 审核 4 列，并拥有 `mcp_api_keys` 表（管理台/内部签发的 MCP API Key、用户自助个人 Key（`owner_uid` 标记）与内部摘要校验；app-user 经 `/settings/mcp/api-keys` 代理到其 `/internal/mcp-keys/user/:uid/*`，不直读写该表）；受控内容预览（Issue #154）经 app-cloud `GET /internal/cloud/admin-review/*`（Bearer 共享令牌）换取短时效内联授权，每次查看落 `admin_audit`。`app-cloud` 同时负责审核列 schema migration，但不代理 admin 查询。
 
 开发模式（不跑 compose）下没有 OpenResty/APISIX：前端 dev server :3000 经 `next.config.ts` 的 rewrites 把 API 转发到 APISIX :9080（dev 网关），见 [getting-started.md](../development/getting-started.md)。
 
@@ -45,7 +45,7 @@ APISIX :9080 / :9443（鉴权 + 路由 + 限流；standalone，运行时真值 =
 | 服务 | 实现 | 容器端口 | 宿主端口（回环调试口） | Profile | 说明 |
 |------|------|---------|---------|---------|------|
 | app-ts | Node 22 + Fastify（`app-ts/`） | 8000 | 127.0.0.1:8000 | 默认（ts） | AI 域唯一实现：chat/agent/云盘文档 RAG/quiz AI/学术 agent 与科研 REST（沿用退役 Python backend 的端口） |
-| app-user | Go + Gin（`app-go/app-user/`；原 auth/settings 合并） | 8006（auth/settings 单 listener） | 127.0.0.1:8006 | 默认（user） | 认证权威（APISIX forward-auth 后端）+ 用户偏好/头像（BYOK 已于 2026-10-07 退役）+ 内置 MCP OAuth 2.1 授权服务器（`/oauth/*`、AS metadata） |
+| app-user | Go + Gin（`app-go/app-user/`；原 auth/settings 合并） | 8006（auth/settings 单 listener） | 127.0.0.1:8006 | 默认（user） | 认证权威（APISIX forward-auth 后端）+ 用户偏好/头像（BYOK 已于 2026-10-07 退役）+ 内置 MCP OAuth 2.1 授权服务器（`/oauth/*`、AS metadata）+ 个人 MCP API Key 设置代理（`/settings/mcp/api-keys` → app-admin `/internal/mcp-keys/user/{uid}`） |
 | app-cloud | Go + Gin（`app-go/app-cloud/`） | 8007 | 127.0.0.1:8007–8009 | 默认（cloud） | 云盘权威 + workspaces；解析/OCR/`cloud_vector_tasks` 状态机在 Go，**切块/embedding/向量写入/语义检索调用 app-ts（AI 核心）** |
 | app-content | Go + Gin（`app-go/app-content/`；原 note/quiz/board 三服务合并） | 8004（单端口 HTTPS，三面共用） | 127.0.0.1:8004 | 默认（content；兼容 note/quiz/board） | 三域合一：笔记权威 + quiz 存储权威 + 板存储（HTTPS-only）；MCP 已合并为 app-content-mcp |
 | app-content-mcp | Go + mcp-go（`app-go/app-content-mcp/`；原 board/note/quiz 三个 MCP server 合并） | 8019 | 127.0.0.1:8019 | 默认（content-mcp/full） | 内容域 MCP server：board 6 + note 4 + quiz 2 共 12 工具 + board resources/prompts（agent 用）；API Key 与 OAuth 2.1 Resource Server 并存（PRM、401 挑战、内省） |
@@ -104,7 +104,7 @@ APISIX :9080 / :9443（鉴权 + 路由 + 限流；standalone，运行时真值 =
 | `/board/*` | app-content:8004（board 面，https） | forward-auth（OPTIONS 预检免鉴权） |
 | `/academic` `/academic/*` | app-ts（`academic_ts`，priority 55） | forward-auth（科研工作台 REST；uid 由网关注入） |
 | `/internal/sandbox/*` | app-sandbox | key-auth（app-ts 执行面；管理面 `/internal/admin/*` 不经网关） |
-| `/mcp`、`/mcp/keys/verify`（**精确**，`mcp_public`，priority 60） | app-content-mcp:8019 | 无 forward-auth；RS 自验 API Key / OAuth 2.1 Bearer（保留 `X-Uid`，不 proxy-rewrite） |
+| `/mcp`、`/mcp/keys/verify`（**精确**，`mcp_public`，priority 60） | app-content-mcp:8019 | 无 forward-auth；RS 自验 API Key / OAuth 2.1 Bearer（保留 `X-Uid`，覆盖 `X-MCP-Public: 1` 并拒绝服务密钥） |
 | `/oauth`、`/oauth/*`（`oauth_as_public`，priority 60） | app-user:8006（OAuth AS） | 无 forward-auth；app-user 自验会话 Bearer（同意页 JSON API）或 OAuth 客户端凭据；剥离客户端 `X-Uid`/`X-Roles` |
 | `/.well-known/oauth-authorization-server`、`/.well-known/openid-configuration`（GET，`oauth_as_metadata`） | app-user:8006 | 公开 AS metadata（RFC 8414 及别名） |
 | `/.well-known/oauth-protected-resource`、`/.well-known/oauth-protected-resource/*`（GET，`oauth_protected_resource_metadata`） | app-content-mcp:8019 | 公开 PRM（RFC 9728，根与 path 形式） |
@@ -122,7 +122,7 @@ forward-auth 统一调 app-user 的 `POST /internal/auth/verify` 宽验证 `Auth
 | 笔记 3 表（notes/note_anchors/note_shares） | MySQL `mind_base` | app-content（note 域） |
 | quiz 6 表（quiz_sets/quiz_submissions/quiz_answers/quiz_questions/quiz_task/quiz_task_answer） | MySQL `mind_base` | app-content（quiz 域） |
 | 云盘 3 表（cloud_files/cloud_folders/cloud_shares）+ cloud_refs + workspaces/workspace_bindings | MySQL `mind_base` | app-cloud；`cloud_shares` 的 moderation 4 列由 app-admin 写（同库，审核即时生效） |
-| 管理台 5 表（admin_user/admin_session/admin_audit/admin_invite/mcp_api_keys） | MySQL `mind_base` | app-admin 自有（仅 CREATE IF NOT EXISTS） |
+| 管理台 5 表（admin_user/admin_session/admin_audit/admin_invite/mcp_api_keys） | MySQL `mind_base` | app-admin 自有（仅 CREATE IF NOT EXISTS + 增量 AutoMigrate）；`mcp_api_keys.owner_uid` 标记用户自助个人 Key（NULL = 管理台/内部签发 Key）；app-user 只经内部接口代理管理，不直读写该表 |
 | 沙箱控制层 5 表（sandbox_lease/sandbox_execution/sandbox_artifact/sandbox_usage_daily/sandbox_audit） | MySQL `mind_base`（随共享 `RDBMS__URL`，可用 `SANDBOX__DATABASE__DSN` 覆盖） | app-sandbox（AutoMigrate，schema 权威）；产物对象在 MinIO |
 | 用户偏好（user_preferences） | MySQL `mind_base` | app-user（settings 域；BYOK 三表已于 2026-10-07 退役删除） |
 | 板元数据（board 表，AutoMigrate） | MySQL `mind_base` | app-content（board 域） |
