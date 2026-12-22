@@ -120,6 +120,12 @@ spec:
             - name: APPADMIN__MCP__ISSUE_KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: MCP_KEY_ISSUE_KEY, optional: true }
+            # 用户个人 MCP API Key 自助管理内部接口（app-user → app-admin，X-Internal-Key）。
+            # 与 app-user 的 APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY 共用 mindbase-env 同一项；
+            # optional 缺失/为空 = 用户个人 Key 功能禁用（接口 503），admin API Key / OAuth 仍可用。
+            - name: APPADMIN__MCP__USER_MANAGE_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_KEY_USER_MANAGE_KEY, optional: true }
           # 容器加固：禁止权限提升并移除全部 Linux capabilities。结合上方 Pod 级非 root
           # UID 与 fsGroup，/app/logs（emptyDir，见下方挂载）对 UID 65532 保持可写。
           securityContext:

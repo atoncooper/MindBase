@@ -41,6 +41,11 @@ services:
       # ASR 走 Higress 原生透传；.env 里配置了别的网关地址则以 .env 为准
       # ============ settings（与 auth 共用 8006） ============
       - APPSETTINGS__RDBMS__URL=${RDBMS__URL:?err_RDBMS__URL_not_set_in_.env}
+      # 用户个人 MCP API Key 自助管理：经 overlay 网络按服务名调 app-admin-api 内部接口（X-Internal-Key）。
+      # KEY 与 app-admin 的 APPADMIN__MCP__USER_MANAGE_KEY 同源（.env 的 MCP_KEY_USER_MANAGE_KEY）；
+      # 留空 = 用户个人 Key 功能禁用（接口 503），admin API Key / OAuth 仍可用。
+      - APPSETTINGS__USER_MCP_KEYS__ADMIN_BASE_URL=http://app-admin-api:8016
+      - APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY=${MCP_KEY_USER_MANAGE_KEY:-}
       # 头像对象存储归 app-cloud；app-user 仅调用内部 M2M 接口，不持有 MinIO 凭据。
       - MINIO__ENDPOINT=
       - MINIO__ACCESS_KEY=
