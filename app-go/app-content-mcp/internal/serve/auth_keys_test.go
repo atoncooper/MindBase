@@ -226,3 +226,46 @@ func TestAuthWithKeysThirdPartyCaller(t *testing.T) {
 		t.Fatalf("service key via bearer: code=%d", code)
 	}
 }
+
+func TestPublicKeyBoundary(t *testing.T) {
+	v := &fakeKeyVerifier{enabled: true}
+	h := AuthWithKeys("", "static", nil, v)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth, ok := identity.AuthFromContext(r.Context())
+		if !ok || auth.UID != 42 {
+			t.Errorf("wrong public identity: %+v", auth)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, tc := range []struct {
+		header, credential, caller string
+		want                       int
+	}{
+		{"apikey", "static", "service", 401},
+		{"apikey", "dynamic", "service", 401},
+		{"Authorization", "Bearer dynamic", "service", 401},
+		{"Authorization", "Bearer dynamic", "third_party", 401},
+		{"Authorization", "Bearer dynamic", "external", 200},
+	} {
+		v.info = keyauth.KeyInfo{Valid: true, CallerType: keyauth.CallerType(tc.caller), CallerName: "personal", BoundUID: ptrInt64(42)}
+		code, _ := probeAuth(t, h, map[string]string{"X-MCP-Public": "1", "X-Uid": "99", tc.header: tc.credential})
+		if code != tc.want {
+			t.Errorf("%s %s: status %d", tc.header, tc.caller, code)
+		}
+	}
+}
+
+func TestDynamicKeysNeverMatchStaticConfig(t *testing.T) {
+	v := &fakeKeyVerifier{enabled: true, info: keyauth.KeyInfo{Valid: false}}
+	h := AuthWithKeys("mcm_personal", "mcm_service", nil, v)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("revoked dynamic credential accepted as static")
+	}))
+	for _, headers := range []map[string]string{
+		{"apikey": "mcm_service", "X-Uid": "42"},
+		{"Authorization": "Bearer mcm_personal"},
+	} {
+		code, _ := probeAuth(t, h, headers)
+		if code != http.StatusUnauthorized {
+			t.Errorf("status %d", code)
+		}
+	}
+}

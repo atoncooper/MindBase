@@ -1,6 +1,6 @@
 # app-content-mcp — 内容域 MCP Server（Go）
 
-内容域 MCP 工具面：把 app-content 的 board/note/quiz 能力以 12 个 MCP 工具暴露给 app-ts agent 等宿主；单进程、单端口、单 `/mcp` 端点（另有同端口的凭据自检 `POST /mcp/keys/verify`）。入站鉴权支持 API Key（旧静态 key / 管理台动态 Key）与标准 **MCP OAuth 2.1 Resource Server** 两种方式并存，详见下文与 [MCP OAuth 2.1 授权](../../docs/architecture/mcp-oauth.md)。
+内容域 MCP 工具面：把 app-content 的 board/note/quiz 能力以 12 个 MCP 工具暴露给 app-ts agent 等宿主；单进程、单端口、单 `/mcp` 端点（另有同端口的凭据自检 `POST /mcp/keys/verify`）。入站鉴权支持 API Key（旧静态 key / 管理台或内部签发动态 Key / 用户自助个人 Key）与标准 **MCP OAuth 2.1 Resource Server** 两种方式并存，详见下文与 [MCP OAuth 2.1 授权](../../docs/architecture/mcp-oauth.md)。
 
 ## 端口与传输
 
@@ -23,13 +23,13 @@
 
 ## 动态 MCP API Key 校验
 
-管理台或内部签发 API 生成的服务 / 外部 / 第三方服务 Key 由 app-content-mcp 通过 app-admin 的内部接口校验，与旧静态 key 双运行：
+管理台或内部签发 API 生成的服务 / 外部 / 第三方服务 Key，以及用户在用户端 `/mcp/keys` 自助创建的个人 Key，都由 app-content-mcp 通过 app-admin 的内部接口校验，与旧静态 key 双运行。**个人 Key 固定 `callerType=external`、`callerName=personal`、`boundUid=ownerUid=本人 uid`**，请求里的 `X-Uid` 被忽略，校验链路与普通 external Key 完全一致（verify 返回体不变，不返回 `ownerUid`）。
 
 - 入站凭据为 `apikey`（服务模式，需 `X-Uid`）或 `Authorization: Bearer`（外部模式）。先比对旧静态 key；未命中且 `CONTENTMCP__KEYSERVICE__API_KEY` 已配置时，把原始 Key 的 SHA-256 摘要发往 `POST {CONTENTMCP__KEYSERVICE__URL}/internal/mcp-keys/verify`（`X-Internal-Key`），原始 Key 不离开本进程。Bearer 路径上的 OAuth token（`mbo_at_`）走独立的内省分支，见下节。
-- 动态 Key 的三种 `callerType`：`service`（`apikey` + `X-Uid`，供 app-ts 等内部服务）；`external`（`Bearer`，固定 `boundUid`，请求里的 `X-Uid` 被忽略）；`third_party`（`Bearer` 或 `apikey` + **必填** `X-Uid`，不绑 UID，供可信第三方服务代用户调用）。`apikey` 头存在时按服务路径鉴权、不回落到 `Authorization`；`external` 只能走 Bearer。旧静态服务 key / 静态 Bearer 行为不变。
+- 动态 Key 分为用户自助个人 Key（external，Bearer，固定本人 UID）和管理端签发的内网服务 Key（service，apikey + X-Uid）。公开网关覆盖 X-MCP-Public 为 1，拒绝服务密钥。升级前参阅 [迁移说明](../../docs/mcp-api-keys.md)。
 - 校验成功后在进程内缓存（默认 15s；无效结果 5s）。撤销/禁用/过期/工具权限变更最长约在缓存 TTL 后生效；缓存过期后 app-admin 不可用或超时返回 503（fail closed），不会复用过期授权。旧静态 key 不依赖该校验，仍可用。
-- 授权结果：动态 `service` / `third_party` Key 需调用方传有效 `X-Uid`（`service` 为受信内部服务，`third_party` 为可信第三方服务，可逐请求代表不同用户）；动态 `external` Key 固定使用 `boundUid`；`allowedTools` 约束 `tools/list`、`tools/call` 及白板资源读取，空列表拒绝全部工具。拒绝日志包含 `caller`/`key_id`，不含原始 Key 或摘要。`third_party` Key 信任等级等同服务 Key——只签发给可信服务，限制 `allowedTools` 并设过期时间。
-- 旧静态 Bearer 的 `CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS` 目前只约束 tools（`tools/list` / `tools/call`），**不约束** `resources/read` / `resources/list`（已知限制，待修）；管理台动态 Key 的 `allowedTools` 已覆盖白板资源读取。
+- allowedTools 限制工具列表、调用和白板资源读取，空列表拒绝全部。
+- 旧静态 Bearer 的 `CONTENTMCP__SERVER__BEARER_ALLOWED_TOOLS` 目前只约束 tools（`tools/list` / `tools/call`），**不约束** `resources/read` / `resources/list`（已知限制，待修）；动态 Key（管理台/内部签发与用户个人 Key）的 `allowedTools` 已覆盖白板资源读取。
 - 本地开发或未配置 `CONTENTMCP__KEYSERVICE__API_KEY`（或 `CONTENTMCP__KEYSERVICE__URL`）时，动态 Key 校验禁用：仅接受旧静态 key，以及已启用的 OAuth token（见下节）；启动日志会说明动态校验已禁用。
 
 ## OAuth 2.1 Resource Server
@@ -66,7 +66,7 @@ app-content-mcp 同时是 OAuth 2.1 Resource Server（RS）：app-user 作为内
 ## 凭据自检：`POST /mcp/keys/verify`
 
 - 内部服务与第三方服务可用它确认凭据是否有效、代表哪个 uid、能调哪些工具、何时过期。**不是 MCP 协议方法**（普通 JSON/HTTP，不走 JSON-RPC）；与 `/mcp` 共用同一套鉴权、限流、并发闸门与请求超时。
-- 请求：`POST`，无请求体；请求头与调用 MCP 完全一致（`Authorization: Bearer <key>`、`Authorization: Bearer <mbo_at_ OAuth token>` 或 `apikey: <key>`；`service` / `third_party` 与无绑定 OAuth token 仍需 `X-Uid`）。成功 200 返回：`valid:true`、`authMode`（`service`/`bearer`）、`callerType`（`static-service`/`static-bearer`/`service`/`external`/`third_party`/`oauth`）、`callerName`、`keyId`（OAuth 为 `jti`）、`uid`、`restricted`（OAuth 恒为 `true`）、`allowedTools`（静态凭据为 `null`；受限 Key / OAuth 为空数组表示拒绝全部）、`expiresAt`（OAuth 为 token `exp`）。
+- 请求：`POST`，无请求体；请求头与调用 MCP 完全一致（`Authorization: Bearer <key>`、`Authorization: Bearer <mbo_at_ OAuth token>` 或 `apikey: <key>`；`service` 与无绑定 OAuth token 仍需 `X-Uid`）。成功 200 返回：`valid:true`、`authMode`（`service`/`bearer`）、`callerType`（`static-service`/`static-bearer`/`service`/`external`/`oauth`）、`callerName`、`keyId`（OAuth 为 `jti`）、`uid`、`restricted`（OAuth 恒为 `true`）、`allowedTools`（静态凭据为 `null`；受限 Key / OAuth 为空数组表示拒绝全部）、`expiresAt`（OAuth 为 token `exp`）。
 - 失败与 `/mcp` 同构：401 凭据无效/缺 `X-Uid`、403 Origin 被拒、429 全局/按 uid 限流、405 已鉴权但非 POST（`Allow: POST`；鉴权先于方法判断，未鉴权时一律 401）、503 校验依赖不可用或并发闸门拒绝；不返回原始 Key/OAuth token/摘要。
 - 网络可达性：除容器内网直连 `http://app-content-mcp:8019/mcp/keys/verify` 外，本接口与 `/mcp` 一样经公开网关路径 `https://<origin>/mindbase/api/v1/mcp/keys/verify`（OpenResty 精确 location → APISIX `mcp_public`）可达；两者鉴权链一致，均可接受 API Key 与 OAuth token。内部编程签发由 app-admin 的 `POST /internal/mcp-keys/issue` 提供，使用独立的 `MCP_KEY_ISSUE_KEY`（`APPADMIN__MCP__ISSUE_KEY`），与动态校验凭据分开。详见 [MCP API Key 管理](../../docs/mcp-api-keys.md)。
 
@@ -94,7 +94,7 @@ app-content-mcp 同时是 OAuth 2.1 Resource Server（RS）：app-user 作为内
 
 - 分类规则：`GET /mcp` 计入 stream 名额；其他方法（工具调用 `POST /mcp`、`POST /mcp/keys/verify`、`DELETE` 等）计入 tool 名额。两类名额相互独立，长连接流不会耗尽工具调用并发，单 uid 的慢调用也最多占用自己的 per-uid 份额。
 - 超限非阻塞拒绝：HTTP `503` + `Retry-After: 1`；detail 区分 `server busy, retry later`（全局满）与 `too many concurrent requests for this user, retry later`（单 uid 满）。
-- 分桶键：服务模式按已鉴权的请求 `X-Uid`；静态 bearer 共用 `CONTENTMCP__UPSTREAM__UID`；管理台签发的外部 Key 按 `boundUid`。per-uid 在飞计数在归零时删除对应 map 条目，内存占用仅与当前活跃 uid 数相关。
+- 分桶键：服务模式按已鉴权的请求 `X-Uid`；静态 bearer 共用 `CONTENTMCP__UPSTREAM__UID`；管理台/内部签发的外部 Key 与用户个人 Key 均按 `boundUid`。per-uid 在飞计数在归零时删除对应 map 条目，内存占用仅与当前活跃 uid 数相关。
 - 限流保持不变：全局令牌桶（`RATE_LIMIT_RPS` / `RATE_LIMIT_BURST`，429）+ 鉴权后按 uid 令牌桶（`RATE_LIMIT_PER_UID_RPS` / `RATE_LIMIT_PER_UID_BURST`，0 表示关闭）。
 
 ## 工具发现上限

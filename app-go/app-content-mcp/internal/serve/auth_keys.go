@@ -70,6 +70,14 @@ func AuthWithOAuth(token, serviceKey string, allowedOrigins []string, verifier K
 	for _, o := range allowedOrigins {
 		allowed[strings.TrimSpace(o)] = true
 	}
+	// Reserved dynamic credentials must always go through verification,
+	// even if an operator copied one into a legacy static credential setting.
+	if strings.HasPrefix(serviceKey, "mcm_") {
+		serviceKey = ""
+	}
+	if strings.HasPrefix(token, "mcm_") {
+		token = ""
+	}
 	bearer := "Bearer " + token
 	verifyEnabled := verifier != nil && verifier.Enabled()
 	oauthEnabled := oauthCfg.Enabled() && oauthVerifier != nil && oauthVerifier.Enabled()
@@ -80,9 +88,15 @@ func AuthWithOAuth(token, serviceKey string, allowedOrigins []string, verifier K
 				return
 			}
 
+			// APISIX overwrites this marker for both public MCP endpoints.
+			public := r.Header.Get("X-MCP-Public") == "1"
 			// Service mode takes precedence when the caller presents the
 			// apikey header — a wrong key must not fall through to bearer.
 			if presented := strings.TrimSpace(r.Header.Get("apikey")); presented != "" {
+				if public {
+					writeDetail(w, http.StatusUnauthorized, "service keys require internal access")
+					return
+				}
 				if serviceKey != "" && subtle.ConstantTimeCompare([]byte(presented), []byte(serviceKey)) == 1 {
 					uid, ok := parseServiceUID(r)
 					if !ok {
@@ -251,6 +265,10 @@ func AuthWithOAuth(token, serviceKey string, allowedOrigins []string, verifier K
 				}
 				bearerUID = *info.BoundUID
 			case keyauth.CallerThirdParty:
+				if public {
+					writeDetail(w, http.StatusUnauthorized, "invalid bearer token")
+					return
+				}
 				// Third-party service key: act for the uid named in X-Uid. A valid
 				// X-Uid is mandatory on every request, just like service mode.
 				uid, ok := parseServiceUID(r)
