@@ -105,6 +105,30 @@ func UpdateMcpKeyFields(keyID string, updates map[string]any) (int64, error) {
 	return res.RowsAffected, res.Error
 }
 
+// CountLiveMcpKeysByOwner counts a user's active/disabled personal keys. It is
+// used to bound per-user key growth (revoked rows are retained for the audit
+// trail but do not count toward the live-key quota).
+func CountLiveMcpKeysByOwner(ownerUID int64) (int64, error) {
+	var n int64
+	err := mysql.DB.Model(&model.McpAPIKey{}).
+		Where("owner_uid = ? AND status <> ?", ownerUID, model.McpKeyStatusRevoked).
+		Count(&n).Error
+	return n, err
+}
+
+// ListMcpKeysByOwner returns every key owned by one user (owner_uid = uid,
+// all statuses) newest-first (created_at DESC, id DESC). Keys issued by the
+// console / internal issue API carry owner_uid NULL and are never returned.
+func ListMcpKeysByOwner(ownerUID int64) ([]model.McpAPIKey, error) {
+	var rows []model.McpAPIKey
+	err := mysql.DB.Where("owner_uid = ?", ownerUID).
+		Order("created_at DESC").Order("id DESC").Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 // TransitionMcpKey applies updates only while the row is in one of
 // fromStatuses. RowsAffected == 0 means the row is missing or its status moved
 // concurrently (ErrMcpKeyTransitionConflict is returned by callers that need

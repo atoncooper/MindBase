@@ -91,16 +91,19 @@ cloud_review:
 sandbox_admin:
   base_url: "https://app-sandbox:8443" # env: APPADMIN__SANDBOX_ADMIN__BASE_URL (sandbox TLS front)
   token: ""    # env: APPADMIN__SANDBOX_ADMIN__TOKEN
-# Internal MCP API key surface. Two independent X-Internal-Key secrets:
-#   verify_key -> POST /internal/mcp-keys/verify  digest check for app-content-mcp
-#   issue_key  -> POST /internal/mcp-keys/issue   programmable issuance
+# Internal MCP API key surface. Three independent X-Internal-Key secrets:
+#   verify_key      -> POST /internal/mcp-keys/verify      digest check for app-content-mcp
+#   issue_key       -> POST /internal/mcp-keys/issue       programmable issuance
+#   user_manage_key -> /internal/mcp-keys/user/:uid/*      per-user self-service keys
+#                      (app-user's session proxy manages one user's own keys)
 # app-content-mcp sends verify_key in X-Internal-Key (CONTENTMCP__KEYSERVICE__API_KEY).
 # Empty = the corresponding endpoint answers 503 (fail closed) while the rest
 # of the console keeps serving; startup still succeeds with a warning. Keep the
-# two secrets distinct so a verification credential can never mint new keys.
+# secrets distinct so a verification credential can never mint or manage user keys.
 mcp:
   verify_key: "" # env: APPADMIN__MCP__VERIFY_KEY
   issue_key: ""  # env: APPADMIN__MCP__ISSUE_KEY
+  user_manage_key: "" # env: APPADMIN__MCP__USER_MANAGE_KEY
 # 支付运营（app-pay 联动）
 pay:
   # 补偿开通日额度（对齐 app-pay GrantQuotaService）：app-admin 直写

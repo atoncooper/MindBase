@@ -61,6 +61,11 @@ const (
 	mcpKeyLastUsedThrottle   = 60 * time.Second
 )
 
+// Personal key conventions: a self-service key is always an external caller
+// named "personal", bound to and owned by the user uid and created by
+// "user:<uid>".
+const mcpPersonalCallerName = "personal"
+
 // MCP key verification reasons (the only values the verify endpoint emits with
 // valid=false).
 const (
@@ -77,7 +82,13 @@ var (
 	ErrMcpKeyAlreadyRevoked   = errors.New("MCP API key is already revoked")
 	ErrMcpKeyNotActive        = errors.New("only active MCP API keys can be rotated")
 	ErrMcpKeyConcurrentChange = errors.New("MCP API key changed concurrently")
+	ErrMcpKeyLimitReached     = errors.New("personal MCP API key limit reached")
 )
+
+// mcpPersonalMaxLiveKeys bounds how many active/disabled personal keys one
+// user may hold. Revoked rows stay for audit but are not returned to the user
+// list, so the per-user list response stays bounded.
+const mcpPersonalMaxLiveKeys = 50
 
 var (
 	mcpCallerNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
@@ -148,7 +159,7 @@ func (s *McpKeyService) Create(actor string, req dto.McpKeyCreateRequest) (*dto.
 	if err != nil {
 		return nil, err
 	}
-	callerType, callerName, boundUID, err := validateMcpCaller(req.CallerType, req.CallerName, req.BoundUID)
+	callerName, err := validateMcpServiceCaller(req.CallerType, req.CallerName, req.BoundUID)
 	if err != nil {
 		return nil, err
 	}
@@ -171,23 +182,23 @@ func (s *McpKeyService) Create(actor string, req dto.McpKeyCreateRequest) (*dto.
 	key := &model.McpAPIKey{
 		KeyID:        keyID,
 		Name:         name,
-		CallerType:   callerType,
+		CallerType:   model.McpCallerService,
 		CallerName:   callerName,
 		KeyPrefix:    prefix,
 		KeyHash:      hash,
 		AllowedTools: string(encodedTools),
-		BoundUID:     boundUID,
-		Status:       model.McpKeyStatusActive,
-		ExpiresAt:    expiresAt,
-		CreatedBy:    actor,
-		CreatedAt:    &now,
-		UpdatedAt:    &now,
+
+		Status:    model.McpKeyStatusActive,
+		ExpiresAt: expiresAt,
+		CreatedBy: actor,
+		CreatedAt: &now,
+		UpdatedAt: &now,
 	}
 	if err := repo.CreateMcpKey(key); err != nil {
 		return nil, err
 	}
 	detail := fmt.Sprintf("name=%s callerType=%s callerName=%s boundUid=%s keyPrefix=%s allowedTools=%s",
-		auditValue(name), callerType, auditValue(callerName), formatBoundUID(boundUID), prefix, strings.Join(tools, ","))
+		auditValue(name), model.McpCallerService, auditValue(callerName), "none", prefix, strings.Join(tools, ","))
 	if err := s.audit(actor, AuditMcpKeyCreate, keyID, detail); err != nil {
 		// Best-effort cleanup: never leave an active key without a ledger row.
 		_ = repo.DeleteMcpKey(keyID)
@@ -270,7 +281,7 @@ func (s *McpKeyService) Update(actor, keyID string, req dto.McpKeyUpdateRequest)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.audit(actor, AuditMcpKeyUpdate, updated.KeyID, "fields="+strings.Join(changed, ",")+detail); err != nil {
+	if err := s.audit(actor, AuditMcpKeyUpdate, updated.KeyID, mcpOwnerLabel(updated)+"fields="+strings.Join(changed, ",")+detail); err != nil {
 		return nil, err
 	}
 	return mcpKeyView(updated), nil
@@ -376,7 +387,7 @@ func (s *McpKeyService) Revoke(actor, keyID, reason string) (*dto.McpKeyView, er
 	}
 	// The stored reason may be up to 255 runes; the ledger detail keeps the
 	// first 60 runes so name, reason and keyPrefix all fit in varchar(500).
-	auditDetail := fmt.Sprintf("name=%s reason=%s keyPrefix=%s",
+	auditDetail := mcpOwnerLabel(updated) + fmt.Sprintf("name=%s reason=%s keyPrefix=%s",
 		auditValue(updated.Name), auditValue(truncateRunes(reason, 60)), updated.KeyPrefix)
 	if err := s.audit(actor, AuditMcpKeyRevoke, updated.KeyID, auditDetail); err != nil {
 		return nil, err
@@ -391,6 +402,10 @@ func (s *McpKeyService) Revoke(actor, keyID, reason string) (*dto.McpKeyView, er
 // its expiry is the old expiry when that lies beyond the grace window,
 // otherwise nil.
 func (s *McpKeyService) Rotate(actor, keyID string, req dto.McpKeyRotateRequest) (*dto.McpKeyRotateResult, error) {
+	return s.rotate(actor, keyID, req, 0)
+}
+
+func (s *McpKeyService) rotate(actor, keyID string, req dto.McpKeyRotateRequest, owner int64) (*dto.McpKeyRotateResult, error) {
 	old, err := s.loadKey(keyID)
 	if err != nil {
 		return nil, err
@@ -400,6 +415,9 @@ func (s *McpKeyService) Rotate(actor, keyID string, req dto.McpKeyRotateRequest)
 	}
 	if old.Status != model.McpKeyStatusActive {
 		return nil, ErrMcpKeyNotActive
+	}
+	if !validMcpIdentity(old) || (old.OwnerUID != nil && *old.OwnerUID != owner) || (old.OwnerUID == nil && owner != 0) {
+		return nil, &ValidationError{Msg: "only the issuer can rotate this key"}
 	}
 	grace := mcpKeyDefaultGraceSecond
 	if req.GraceSeconds != nil {
@@ -435,6 +453,7 @@ func (s *McpKeyService) Rotate(actor, keyID string, req dto.McpKeyRotateRequest)
 		KeyHash:      hash,
 		AllowedTools: old.AllowedTools,
 		BoundUID:     old.BoundUID,
+		OwnerUID:     old.OwnerUID,
 		Status:       model.McpKeyStatusActive,
 		ExpiresAt:    newExpiresAt,
 		RotatedFrom:  &rotatedFrom,
@@ -452,7 +471,7 @@ func (s *McpKeyService) Rotate(actor, keyID string, req dto.McpKeyRotateRequest)
 	if err != nil {
 		return nil, err
 	}
-	auditDetail := fmt.Sprintf("old=%s new=%s graceSeconds=%d name=%s keyPrefix=%s",
+	auditDetail := mcpOwnerLabel(newKey) + fmt.Sprintf("old=%s new=%s graceSeconds=%d name=%s keyPrefix=%s",
 		old.KeyID, newKeyID, grace, auditValue(old.Name), prefix)
 	if err := s.audit(actor, AuditMcpKeyRotate, newKeyID, auditDetail); err != nil {
 		return nil, err
@@ -462,6 +481,132 @@ func (s *McpKeyService) Rotate(actor, keyID string, req dto.McpKeyRotateRequest)
 		Secret: secret,
 		OldKey: *mcpKeyView(updatedOld),
 	}, nil
+}
+
+// ── personal (self-service) keys ─────────────────────────────────────────
+//
+// A personal key is an external key owned by exactly one user: owner_uid=uid,
+// bound_uid=uid, caller_name="personal", created_by="user:<uid>". Every
+// operation is scoped by owner_uid — an unknown key, an admin-issued key
+// (owner_uid NULL) and another user's key are indistinguishable (all
+// ErrMcpKeyNotFound) so this surface never leaks key existence.
+
+// ListPersonal returns the live (active/disabled) keys owned by uid, newest
+// first (created_at DESC, id DESC). Revoked rows remain for the audit trail but
+// are hidden from the user list; admin-issued keys (owner_uid NULL) are never
+// included.
+func (s *McpKeyService) ListPersonal(uid int64) (*dto.McpKeyList, error) {
+	if err := validateMcpPersonalUID(uid); err != nil {
+		return nil, err
+	}
+	rows, err := repo.ListMcpKeysByOwner(uid)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]dto.McpKeyView, 0, len(rows))
+	for i := range rows {
+		// Revoked personal keys stay in the DB for the audit trail but are
+		// hidden from the user-facing list (admin console still lists them).
+		if rows[i].Status == model.McpKeyStatusRevoked {
+			continue
+		}
+		items = append(items, *mcpKeyView(&rows[i]))
+	}
+	return &dto.McpKeyList{Items: items}, nil
+}
+
+// CreatePersonal issues a new self-service key for uid. callerType, callerName,
+// boundUid and ownerUid are forced by the server; only name / allowedTools /
+// expiresAt are read from the request. The raw secret is returned exactly once
+// and only its digest / prefix are stored.
+func (s *McpKeyService) CreatePersonal(uid int64, req dto.McpPersonalKeyCreateRequest) (*dto.McpKeyCreateResult, error) {
+	if err := validateMcpPersonalUID(uid); err != nil {
+		return nil, err
+	}
+	live, err := repo.CountLiveMcpKeysByOwner(uid)
+	if err != nil {
+		return nil, err
+	}
+	if live >= mcpPersonalMaxLiveKeys {
+		return nil, ErrMcpKeyLimitReached
+	}
+	now := time.Now()
+	name, err := validateMcpKeyName(req.Name)
+	if err != nil {
+		return nil, err
+	}
+	tools, err := validateMcpAllowedTools(req.AllowedTools)
+	if err != nil {
+		return nil, err
+	}
+	expiresAt, err := parseMcpCreateExpiry(req.ExpiresAt, now)
+	if err != nil {
+		return nil, err
+	}
+	encodedTools, err := json.Marshal(tools)
+	if err != nil {
+		return nil, err
+	}
+	keyID, secret, prefix, hash, err := generateMcpKey()
+	if err != nil {
+		return nil, err
+	}
+	boundUID := uid
+	ownerUID := uid
+	actor := mcpPersonalActor(uid)
+	key := &model.McpAPIKey{
+		KeyID:        keyID,
+		Name:         name,
+		CallerType:   model.McpCallerExternal,
+		CallerName:   mcpPersonalCallerName,
+		KeyPrefix:    prefix,
+		KeyHash:      hash,
+		AllowedTools: string(encodedTools),
+		BoundUID:     &boundUID,
+		OwnerUID:     &ownerUID,
+		Status:       model.McpKeyStatusActive,
+		ExpiresAt:    expiresAt,
+		CreatedBy:    actor,
+		CreatedAt:    &now,
+		UpdatedAt:    &now,
+	}
+	if err := repo.CreateMcpKey(key); err != nil {
+		return nil, err
+	}
+	detail := fmt.Sprintf("ownerUid=%d user=%d name=%s callerType=%s callerName=%s boundUid=%s keyPrefix=%s allowedTools=%s",
+		uid, uid, auditValue(name), model.McpCallerExternal, mcpPersonalCallerName, formatBoundUID(&ownerUID), prefix, strings.Join(tools, ","))
+	if err := s.audit(actor, AuditMcpKeyCreate, keyID, detail); err != nil {
+		// Best-effort cleanup: never leave an active key without a ledger row.
+		_ = repo.DeleteMcpKey(keyID)
+		return nil, err
+	}
+	return &dto.McpKeyCreateResult{Key: *mcpKeyView(key), Secret: secret}, nil
+}
+
+// UpdatePersonal patches a key owned by uid. Validation, status rules and
+// conflict semantics are identical to the console Update path.
+func (s *McpKeyService) UpdatePersonal(uid int64, keyID string, req dto.McpKeyUpdateRequest) (*dto.McpKeyView, error) {
+	if _, err := s.ownedKey(uid, keyID); err != nil {
+		return nil, err
+	}
+	return s.Update(mcpPersonalActor(uid), strings.TrimSpace(keyID), req)
+}
+
+// RotatePersonal rotates an active key owned by uid. The replacement keeps
+// owner_uid and bound_uid and inherits the old key's metadata and expiry rules.
+func (s *McpKeyService) RotatePersonal(uid int64, keyID string, req dto.McpKeyRotateRequest) (*dto.McpKeyRotateResult, error) {
+	if _, err := s.ownedKey(uid, keyID); err != nil {
+		return nil, err
+	}
+	return s.rotate(mcpPersonalActor(uid), strings.TrimSpace(keyID), req, uid)
+}
+
+// RevokePersonal permanently revokes a key owned by uid.
+func (s *McpKeyService) RevokePersonal(uid int64, keyID, reason string) (*dto.McpKeyView, error) {
+	if _, err := s.ownedKey(uid, keyID); err != nil {
+		return nil, err
+	}
+	return s.Revoke(mcpPersonalActor(uid), strings.TrimSpace(keyID), reason)
 }
 
 // Verify resolves a SHA-256 hex digest to a live key. It returns either the
@@ -492,6 +637,9 @@ func (s *McpKeyService) Verify(digest string) (*dto.McpKeyVerifyValid, string, e
 	if key.ExpiresAt != nil && !key.ExpiresAt.After(now) {
 		return nil, McpKeyReasonExpired, nil
 	}
+	if !validMcpIdentity(key) {
+		return nil, McpKeyReasonDisabled, nil
+	}
 	touched, err := repo.TouchMcpKeyLastUsed(key.KeyID, now, mcpKeyLastUsedThrottle)
 	if err != nil {
 		return nil, "", err
@@ -519,6 +667,46 @@ func (s *McpKeyService) Verify(digest string) (*dto.McpKeyVerifyValid, string, e
 }
 
 // ── internals ────────────────────────────────────────────────────────────
+
+// ownedKey resolves keyID only when owner_uid == uid. Unknown, admin-issued
+// (owner_uid NULL) and other users' keys all map to ErrMcpKeyNotFound.
+func (s *McpKeyService) ownedKey(uid int64, keyID string) (*model.McpAPIKey, error) {
+	if err := validateMcpPersonalUID(uid); err != nil {
+		return nil, err
+	}
+	key, err := repo.GetMcpKeyByKeyID(strings.TrimSpace(keyID))
+	if err != nil {
+		return nil, err
+	}
+	if key == nil || key.OwnerUID == nil || *key.OwnerUID != uid {
+		return nil, ErrMcpKeyNotFound
+	}
+	return key, nil
+}
+
+func validateMcpPersonalUID(uid int64) error {
+	if uid <= 0 {
+		return &ValidationError{Msg: "uid must be a positive integer"}
+	}
+	return nil
+}
+
+// mcpPersonalActor is the created_by / audit admin_name for a self-service key.
+func mcpPersonalActor(uid int64) string {
+	return "user:" + strconv.FormatInt(uid, 10)
+}
+
+// mcpOwnerLabel prefixes owner-scoped audit details with the owning uid
+// ("ownerUid=<uid> user=<uid> "); it is empty for admin-issued keys so their
+// existing detail text is unchanged. The label goes first so the 500-byte
+// detail cap can never truncate it away behind a long name or tool list.
+func mcpOwnerLabel(key *model.McpAPIKey) string {
+	if key == nil || key.OwnerUID == nil {
+		return ""
+	}
+	uid := strconv.FormatInt(*key.OwnerUID, 10)
+	return "ownerUid=" + uid + " user=" + uid + " "
+}
 
 func (s *McpKeyService) loadKey(keyID string) (*model.McpAPIKey, error) {
 	key, err := repo.GetMcpKeyByKeyID(strings.TrimSpace(keyID))
@@ -639,76 +827,27 @@ func validateMcpKeyName(raw string) (string, error) {
 	return name, nil
 }
 
-// validateMcpCaller enforces the caller type contract: service and third_party
-// callers need a pattern-valid name; external callers require a positive
-// boundUid and default their name to "external" when omitted. third_party
-// callers must NOT bind a UID — they name the acting user per request via the
-// X-Uid header, the same trust model as service keys.
-func validateMcpCaller(rawType, rawName string, rawUID json.RawMessage) (string, string, *int64, error) {
-	callerType := strings.ToLower(strings.TrimSpace(rawType))
-	if callerType != model.McpCallerService && callerType != model.McpCallerExternal && callerType != model.McpCallerThirdParty {
-		return "", "", nil, &ValidationError{Msg: "callerType must be service, external or third_party"}
+// Only internal services may be provisioned by an administrator.
+func validateMcpServiceCaller(rawType, rawName string, rawUID json.RawMessage) (string, error) {
+	if strings.ToLower(strings.TrimSpace(rawType)) != model.McpCallerService {
+		return "", &ValidationError{Msg: "admin-issued keys must use callerType service"}
 	}
-	callerName := strings.TrimSpace(rawName)
-	boundUID, uidPresent, err := parseMcpBoundUID(rawUID)
-	if err != nil {
-		return "", "", nil, err
+	if uid := bytes.TrimSpace(rawUID); len(uid) > 0 && string(uid) != "null" {
+		return "", &ValidationError{Msg: "service keys cannot bind a user"}
 	}
-	switch callerType {
-	case model.McpCallerService:
-		if callerName == "" {
-			return "", "", nil, &ValidationError{Msg: "callerName is required for service callers"}
-		}
-		if !mcpCallerNamePattern.MatchString(callerName) {
-			return "", "", nil, &ValidationError{Msg: "callerName must match [a-z0-9][a-z0-9._-]{0,63}"}
-		}
-	case model.McpCallerThirdParty:
-		if callerName == "" {
-			return "", "", nil, &ValidationError{Msg: "callerName is required for third_party callers"}
-		}
-		if !mcpCallerNamePattern.MatchString(callerName) {
-			return "", "", nil, &ValidationError{Msg: "callerName must match [a-z0-9][a-z0-9._-]{0,63}"}
-		}
-		if uidPresent {
-			return "", "", nil, &ValidationError{Msg: "boundUid is not allowed for third_party callers"}
-		}
-		boundUID = nil
-	default: // external
-		if callerName == "" {
-			callerName = "external"
-		}
-		if n := utf8.RuneCountInString(callerName); n < 1 || n > 64 {
-			return "", "", nil, &ValidationError{Msg: "callerName must be 1..64 characters"}
-		}
-		if !uidPresent {
-			return "", "", nil, &ValidationError{Msg: "boundUid is required for external callers"}
-		}
+	name := strings.TrimSpace(rawName)
+	if !mcpCallerNamePattern.MatchString(name) {
+		return "", &ValidationError{Msg: "callerName must match [a-z0-9][a-z0-9._-]{0,63}"}
 	}
-	return callerType, callerName, boundUID, nil
+	return name, nil
 }
 
-// parseMcpBoundUID accepts a positive int64 as a JSON number or a JSON string.
-// Empty string, null and absent values all mean "not supplied".
-func parseMcpBoundUID(raw json.RawMessage) (*int64, bool, error) {
-	value := bytes.TrimSpace(raw)
-	if len(value) == 0 || bytes.Equal(value, []byte("null")) {
-		return nil, false, nil
+func validMcpIdentity(key *model.McpAPIKey) bool {
+	if key.OwnerUID == nil {
+		return key.CallerType == model.McpCallerService && key.BoundUID == nil
 	}
-	if value[0] == '"' {
-		var s string
-		if err := json.Unmarshal(value, &s); err != nil {
-			return nil, false, &ValidationError{Msg: "boundUid must be a positive integer"}
-		}
-		value = bytes.TrimSpace([]byte(s))
-		if len(value) == 0 {
-			return nil, false, nil
-		}
-	}
-	n, err := strconv.ParseInt(string(value), 10, 64)
-	if err != nil || n <= 0 {
-		return nil, false, &ValidationError{Msg: "boundUid must be a positive integer"}
-	}
-	return &n, true, nil
+	return key.CallerType == model.McpCallerExternal && key.CallerName == mcpPersonalCallerName &&
+		*key.OwnerUID > 0 && key.BoundUID != nil && *key.BoundUID == *key.OwnerUID
 }
 
 func validateMcpAllowedTools(raw []string) ([]string, error) {
@@ -857,6 +996,11 @@ func mcpKeyView(key *model.McpAPIKey) *dto.McpKeyView {
 		value := strconv.FormatInt(*key.BoundUID, 10)
 		boundUID = &value
 	}
+	var ownerUID *int64
+	if key.OwnerUID != nil {
+		value := *key.OwnerUID
+		ownerUID = &value
+	}
 	return &dto.McpKeyView{
 		KeyID:        key.KeyID,
 		Name:         key.Name,
@@ -865,6 +1009,7 @@ func mcpKeyView(key *model.McpAPIKey) *dto.McpKeyView {
 		KeyPrefix:    key.KeyPrefix,
 		AllowedTools: decodeMcpTools(key.AllowedTools),
 		BoundUID:     boundUID,
+		OwnerUID:     ownerUID,
 		Status:       key.Status,
 		ExpiresAt:    rfc3339Ptr(key.ExpiresAt),
 		RotatedFrom:  key.RotatedFrom,
@@ -877,6 +1022,6 @@ func mcpKeyView(key *model.McpAPIKey) *dto.McpKeyView {
 }
 
 func mcpKeyLifecycleDetail(key *model.McpAPIKey) string {
-	return fmt.Sprintf("name=%s callerType=%s callerName=%s keyPrefix=%s",
+	return mcpOwnerLabel(key) + fmt.Sprintf("name=%s callerType=%s callerName=%s keyPrefix=%s",
 		auditValue(key.Name), key.CallerType, auditValue(key.CallerName), key.KeyPrefix)
 }

@@ -103,13 +103,17 @@ func TestSchemaDDLOnlyContainsOwnTables(t *testing.T) {
 	}
 	for _, column := range []string{
 		"key_id", "varchar(32)", "name", "caller_type", "caller_name", "key_prefix",
-		"key_hash", "char(64)", "allowed_tools", "bound_uid", "status", "expires_at",
+		"key_hash", "char(64)", "allowed_tools", "bound_uid", "owner_uid", "status", "expires_at",
 		"rotated_from", "last_used_at", "created_by", "created_at", "updated_at",
 		"revoked_at", "revoke_reason",
 	} {
 		if !strings.Contains(mcpDDL, column) {
 			t.Fatalf("mcp_api_keys DDL must declare %s: %s", column, mcpDDL)
 		}
+	}
+	// Personal keys are looked up per owner_uid; the DDL must index it.
+	if !strings.Contains(mcpDDL, "index ix_mcp_api_keys_owner (owner_uid)") {
+		t.Fatalf("mcp_api_keys DDL must declare index ix_mcp_api_keys_owner: %s", mcpDDL)
 	}
 	// The raw key must never be stored: there is no raw-key column and the
 	// digest column is the only credential material persisted.

@@ -18,14 +18,17 @@ type McpKeyView struct {
 	KeyPrefix    string   `json:"keyPrefix"`
 	AllowedTools []string `json:"allowedTools"`
 	BoundUID     *string  `json:"boundUid"`
-	Status       string   `json:"status"`
-	ExpiresAt    *string  `json:"expiresAt"`
-	RotatedFrom  *string  `json:"rotatedFrom"`
-	LastUsedAt   *string  `json:"lastUsedAt"`
-	CreatedBy    string   `json:"createdBy"`
-	CreatedAt    *string  `json:"createdAt"`
-	UpdatedAt    *string  `json:"updatedAt"`
-	RevokedAt    *string  `json:"revokedAt"`
+	// OwnerUID is set only on self-service personal keys (owner_uid); omitted
+	// for admin-issued keys so their existing response shape stays unchanged.
+	OwnerUID    *int64  `json:"ownerUid,omitempty"`
+	Status      string  `json:"status"`
+	ExpiresAt   *string `json:"expiresAt"`
+	RotatedFrom *string `json:"rotatedFrom"`
+	LastUsedAt  *string `json:"lastUsedAt"`
+	CreatedBy   string  `json:"createdBy"`
+	CreatedAt   *string `json:"createdAt"`
+	UpdatedAt   *string `json:"updatedAt"`
+	RevokedAt   *string `json:"revokedAt"`
 }
 
 // McpKeyList is the GET /api/mcp-keys body (newest first).
@@ -51,6 +54,16 @@ type McpKeyUpdateRequest struct {
 	Name         *string         `json:"name"`
 	AllowedTools *[]string       `json:"allowedTools"`
 	ExpiresAt    json.RawMessage `json:"expiresAt"`
+}
+
+// McpPersonalKeyCreateRequest is the POST /internal/mcp-keys/user/:uid body.
+// Only these three fields are meaningful: callerType, callerName, boundUid and
+// ownerUid are never accepted from the body — the service forces external /
+// personal / boundUid=uid / ownerUid=uid for every personal key.
+type McpPersonalKeyCreateRequest struct {
+	Name         string   `json:"name"`
+	AllowedTools []string `json:"allowedTools"`
+	ExpiresAt    *string  `json:"expiresAt"`
 }
 
 // McpKeyRotateRequest is the POST /api/mcp-keys/:keyId/rotate body. GraceSeconds

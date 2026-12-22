@@ -16,6 +16,16 @@
 //	POST   /internal/mcp-keys/verify      X-Internal-Key, no admin session/CSRF
 //	POST   /internal/mcp-keys/issue       X-Internal-Key, programmable key issuance
 //
+// Personal (self-service) surface (OUTSIDE the /api session gate, separate
+// X-Internal-Key = APPADMIN__MCP__USER_MANAGE_KEY; app-user's session proxy
+// calls these on behalf of the signed-in user):
+//
+//	GET    /internal/mcp-keys/user/:uid                list the user's own keys
+//	POST   /internal/mcp-keys/user/:uid                create (secret once)
+//	PATCH  /internal/mcp-keys/user/:uid/:keyId         rename / retool / expiry
+//	POST   /internal/mcp-keys/user/:uid/:keyId/rotate   rotate + grace window
+//	POST   /internal/mcp-keys/user/:uid/:keyId/revoke   irreversible revoke
+//
 // Every failure speaks {"detail": ...}; validation is 400, unknown key 404,
 // illegal state transition 409. The raw key and its digest never appear in
 // list/update responses, errors or logs.
@@ -143,6 +153,156 @@ func (r *Router) apiRotateMcpKey(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+// ── personal (self-service) key surface ─────────────────────────────────
+//
+// These handlers sit outside the /api session gate and never read a console
+// cookie: they authenticate with their OWN internal credential
+// X-Internal-Key = mcp.user_manage_key. app-user's session-authenticated proxy
+// resolves the caller's uid and passes it in the path; only after this
+// constant-time credential check is the uid trusted. A missing credential
+// fails closed (503); a wrong one is 401 before any uid/body parsing.
+
+// requireMcpUserManageKey enforces the personal-surface credential. It writes
+// the error response and returns false when the request must stop.
+func (r *Router) requireMcpUserManageKey(c *gin.Context) bool {
+	configured := strings.TrimSpace(r.cfg.MCP.UserManageKey)
+	if configured == "" {
+		detail(c, http.StatusServiceUnavailable, "MCP personal key management not configured")
+		return false
+	}
+	provided := c.GetHeader("X-Internal-Key")
+	if subtle.ConstantTimeCompare([]byte(provided), []byte(configured)) != 1 {
+		detail(c, http.StatusUnauthorized, "invalid internal key")
+		return false
+	}
+	return true
+}
+
+// personalUIDParam parses :uid as a positive int64, answering 400 otherwise.
+func personalUIDParam(c *gin.Context) (int64, bool) {
+	uid, ok := parsePositiveUID(c.Param("uid"))
+	if !ok {
+		detail(c, http.StatusBadRequest, "uid must be a positive integer")
+		return 0, false
+	}
+	return uid, true
+}
+
+// apiListPersonalMcpKeys GET /internal/mcp-keys/user/:uid answers
+// 200 {"items":[McpKeyView...]} (owner_uid = uid, all statuses, newest first).
+func (r *Router) apiListPersonalMcpKeys(c *gin.Context) {
+	if !r.requireMcpUserManageKey(c) {
+		return
+	}
+	uid, ok := personalUIDParam(c)
+	if !ok {
+		return
+	}
+	result, err := r.mcpKeys.ListPersonal(uid)
+	if err != nil {
+		mcpKeyError(c, err, "list personal mcp keys")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// apiCreatePersonalMcpKey POST /internal/mcp-keys/user/:uid answers
+// 201 {"key": View, "secret": raw}. Only name / allowedTools / expiresAt are
+// read; the service forces external / personal / bound_uid=uid / owner_uid=uid.
+func (r *Router) apiCreatePersonalMcpKey(c *gin.Context) {
+	if !r.requireMcpUserManageKey(c) {
+		return
+	}
+	uid, ok := personalUIDParam(c)
+	if !ok {
+		return
+	}
+	var req dto.McpPersonalKeyCreateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	result, err := r.mcpKeys.CreatePersonal(uid, req)
+	if err != nil {
+		mcpKeyError(c, err, "create personal mcp key")
+		return
+	}
+	// The response carries a one-time secret; never let a proxy or browser cache it.
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusCreated, result)
+}
+
+// apiUpdatePersonalMcpKey PATCH /internal/mcp-keys/user/:uid/:keyId answers
+// 200 {"key": View}. The body is the existing McpKeyUpdateRequest.
+func (r *Router) apiUpdatePersonalMcpKey(c *gin.Context) {
+	if !r.requireMcpUserManageKey(c) {
+		return
+	}
+	uid, ok := personalUIDParam(c)
+	if !ok {
+		return
+	}
+	var req dto.McpKeyUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		detail(c, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	result, err := r.mcpKeys.UpdatePersonal(uid, c.Param("keyId"), req)
+	if err != nil {
+		mcpKeyError(c, err, "update personal mcp key")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"key": result})
+}
+
+// apiRotatePersonalMcpKey POST /internal/mcp-keys/user/:uid/:keyId/rotate
+// accepts an optional {"graceSeconds": n} body and answers
+// {"key": newView, "secret": newRaw, "oldKey": oldView} with no-store.
+func (r *Router) apiRotatePersonalMcpKey(c *gin.Context) {
+	if !r.requireMcpUserManageKey(c) {
+		return
+	}
+	uid, ok := personalUIDParam(c)
+	if !ok {
+		return
+	}
+	var req dto.McpKeyRotateRequest
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
+	result, err := r.mcpKeys.RotatePersonal(uid, c.Param("keyId"), req)
+	if err != nil {
+		mcpKeyError(c, err, "rotate personal mcp key")
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, result)
+}
+
+// apiRevokePersonalMcpKey POST /internal/mcp-keys/user/:uid/:keyId/revoke
+// accepts an optional {"reason": "..."} body and answers 200 {"key": View}.
+func (r *Router) apiRevokePersonalMcpKey(c *gin.Context) {
+	if !r.requireMcpUserManageKey(c) {
+		return
+	}
+	uid, ok := personalUIDParam(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if !bindOptionalJSON(c, &req) {
+		return
+	}
+	result, err := r.mcpKeys.RevokePersonal(uid, c.Param("keyId"), req.Reason)
+	if err != nil {
+		mcpKeyError(c, err, "revoke personal mcp key")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"key": result})
+}
+
 // apiVerifyMcpKey POST /internal/mcp-keys/verify. Mounted outside the /api
 // session gate: app-content-mcp authenticates with X-Internal-Key, compared in
 // constant time against mcp.verify_key. An unconfigured key fails closed (503);
@@ -249,6 +409,8 @@ func mcpKeyError(c *gin.Context, err error, what string) {
 		detail(c, http.StatusConflict, "only active MCP API keys can be rotated")
 	case errors.Is(err, service.ErrMcpKeyConcurrentChange):
 		detail(c, http.StatusConflict, "MCP API key changed concurrently, retry")
+	case errors.Is(err, service.ErrMcpKeyLimitReached):
+		detail(c, http.StatusConflict, "personal MCP API key limit reached (max 50 active/disabled); revoke unused keys first")
 	default:
 		serverError(c, err, what)
 	}

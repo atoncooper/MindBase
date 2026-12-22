@@ -289,6 +289,7 @@ func schemaDDL() []string {
 			key_hash      char(64)     not null,
 			allowed_tools text         not null,
 			bound_uid     bigint       null,
+			owner_uid     bigint       null,
 			status        varchar(16)  not null default 'active',
 			expires_at    datetime     null,
 			rotated_from  varchar(32)  null,
@@ -302,6 +303,7 @@ func schemaDDL() []string {
 			constraint uq_mcp_api_keys_key_hash unique (key_hash),
 			index ix_mcp_api_keys_status (status),
 			index ix_mcp_api_keys_caller (caller_type, caller_name),
+			index ix_mcp_api_keys_owner (owner_uid),
 			index ix_mcp_api_keys_created (created_at)
 		)`,
 	}
