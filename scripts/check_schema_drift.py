@@ -66,6 +66,10 @@ SERVICE_OWNED_TABLES = {
     "cloud_ai_cleanup",
     "cloud_derived_usage",
     "cloud_meta",
+    # app-user auth (MCP OAuth authorization server, created by auth.Migrate)
+    "oauth_clients",
+    "oauth_codes",
+    "oauth_tokens",
     # app-user settings domain
     "coding_plan_defaults",
     "coding_plans",
