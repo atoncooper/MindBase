@@ -1,0 +1,4 @@
+MindBase app-cloud bench sample document.
+bench-doc-marker-7f3a9c
+The quick brown fox jumps over the lazy dog.
+Uploaded by media.jmx to verify preview extraction and inline raw content.

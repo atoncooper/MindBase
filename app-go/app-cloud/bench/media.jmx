@@ -1,0 +1,527 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3">
+<hashTree>
+<TestPlan guiclass="TestPlanGui" testclass="TestPlan" testname="app-cloud bench media (real upload/download/HLS watch)" enabled="true"><stringProp name="TestPlan.comments">app-cloud bench media plan: REAL end-to-end upload/download/watch. media-video uploads assets/sample.mp4 (H.264/AAC, default 640x360 2.5s) via POST /cloud/upload/init -&gt; presigned PUT to MinIO -&gt; complete -&gt; detail/raw -&gt; presigned raw download (byte compare) -&gt; preview -&gt; GET /hls lazy packaging + poll -&gt; HLS playlist + first segment from MinIO public prefix -&gt; soft delete -&gt; purge. media-doc uploads assets/sample.txt -&gt; preview extraction + inline raw + presigned download -&gt; soft delete -&gt; purge. Properties: mediaUid, mediaVideoAsset, mediaDocAsset, hlsBaseUrl, hlsMaxPolls, hlsPollIntervalMs. Requires real MinIO + Redis + ffmpeg HLS enabled; app-cloud direct HTTP, X-Uid auth.</stringProp><boolProp name="TestPlan.functional_mode">false</boolProp><boolProp name="TestPlan.tearDown_on_shutdown">true</boolProp><boolProp name="TestPlan.serialize_threadgroups">false</boolProp><elementProp name="TestPlan.user_defined_variables" elementType="Arguments" guiclass="ArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"/></elementProp><stringProp name="TestPlan.user_define_classpath"></stringProp></TestPlan>
+<hashTree>
+<ConfigTestElement guiclass="HttpDefaultsGui" testclass="ConfigTestElement" testname="HTTP Defaults" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"/></elementProp><stringProp name="HTTPSampler.domain">${__P(host,127.0.0.1)}</stringProp><stringProp name="HTTPSampler.port">${__P(port,8007)}</stringProp><stringProp name="HTTPSampler.protocol">${__P(protocol,http)}</stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path"></stringProp><stringProp name="HTTPSampler.concurrentPool">6</stringProp><stringProp name="HTTPSampler.connect_timeout">${__P(connectTimeout,3000)}</stringProp><stringProp name="HTTPSampler.response_timeout">${__P(responseTimeout,15000)}</stringProp></ConfigTestElement><hashTree></hashTree>
+<ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="media-video" enabled="true"><stringProp name="ThreadGroup.on_sample_error">continue</stringProp><elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="Loop Controller" enabled="true"><boolProp name="LoopController.continue_forever">false</boolProp><stringProp name="LoopController.loops">1</stringProp></elementProp><stringProp name="ThreadGroup.num_threads">1</stringProp><stringProp name="ThreadGroup.ramp_time">0</stringProp><boolProp name="ThreadGroup.scheduler">false</boolProp><stringProp name="ThreadGroup.delay">0</stringProp><boolProp name="ThreadGroup.same_user_on_next_iteration">true</boolProp></ThreadGroup><hashTree><HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Headers: X-Uid + JSON" enabled="true"><collectionProp name="HeaderManager.headers"><elementProp name="" elementType="Header"><stringProp name="Header.name">X-Uid</stringProp><stringProp name="Header.value">${__P(mediaUid,10102)}</stringProp></elementProp><elementProp name="" elementType="Header"><stringProp name="Header.name">Content-Type</stringProp><stringProp name="Header.value">application/json</stringProp></elementProp></collectionProp></HeaderManager><hashTree></hashTree><JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="_init media video (ignored)" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">// Compute fixture sizes + initialise per-thread state (ignored sample).
+def assetVideoSizeFile = new File(props.getProperty('mediaVideoAsset', 'assets/sample.mp4'))
+if (!assetVideoSizeFile.isFile()) { throw new RuntimeException('asset not found for mediaVideoAsset: ' + assetVideoSizeFile.getAbsolutePath()) }
+vars.put('assetVideoSize', String.valueOf(assetVideoSizeFile.length()))
+vars.put('hlsReady', 'false')
+vars.put('hlsAttempts', '0')
+vars.put('hlsAbort', 'false')
+SampleResult.setIgnore()
+vars.put('hlsMax', props.getProperty('hlsMaxPolls', '120'))</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Sampler><hashTree></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="POST /cloud/upload/init (media video)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{"filename":"bench-media-${__UUID()}.mp4","fileSize":${assetVideoSize},"mimeType":"video/mp4"}</stringProp><stringProp name="Argument.metadata">=</stringProp></elementProp></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/upload/init</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="extract uploadUuid" enabled="true"><stringProp name="JSONPostProcessor.referenceNames">uploadUuid</stringProp><stringProp name="JSONPostProcessor.jsonPathExprs">$.uploadUuid</stringProp><stringProp name="JSONPostProcessor.match_numbers">1</stringProp><stringProp name="JSONPostProcessor.defaultValues"></stringProp></JSONPostProcessor><hashTree/><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: media video init shape" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (!(body.uploadUuid instanceof String) || !body.uploadUuid) { fail('$.uploadUuid missing/empty: ' + raw.take(240)); return }
+if (!(body.sessionUuid instanceof String) || !body.sessionUuid) { fail('$.sessionUuid missing/empty'); return }
+if (!(body.minioUploadId instanceof String) || !body.minioUploadId) { fail('$.minioUploadId missing/empty'); return }
+if (!(body.chunkCount instanceof Number) || body.chunkCount &lt; 1) { fail('$.chunkCount must be &gt;= 1, got ' + body.chunkCount); return }
+if (!(body.chunkSize instanceof Number) || body.chunkSize &lt;= 0) { fail('$.chunkSize must be &gt; 0, got ' + body.chunkSize); return }
+if (!(body.presignedUrls instanceof List) || body.presignedUrls.isEmpty()) { fail('$.presignedUrls must be a non-empty array for a non-lazy init'); return }
+for (int i = 0; i &lt; body.presignedUrls.size(); i++) {
+    def p = body.presignedUrls[i]
+    if (!(p instanceof Map) || !(p.url instanceof String) || !p.url.startsWith('http')) { fail('$.presignedUrls[' + i + '].url missing/not http'); return }
+    if (!(p.chunkIndex instanceof Number) || !(p.chunkSize instanceof Number)) { fail('$.presignedUrls[' + i + '] missing chunkIndex/chunkSize'); return }
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/><JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="extract presigned URL" enabled="true"><stringProp name="JSONPostProcessor.referenceNames">presignedUrl</stringProp><stringProp name="JSONPostProcessor.jsonPathExprs">$.presignedUrls[0].url</stringProp><stringProp name="JSONPostProcessor.match_numbers">1</stringProp><stringProp name="JSONPostProcessor.defaultValues"></stringProp></JSONPostProcessor><hashTree/></hashTree><JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="PUT presigned chunk (media video)" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def fail = { String msg -&gt; SampleResult.setSuccessful(false); SampleResult.setResponseMessage(msg) }
+def assetFile = new File(props.getProperty('mediaVideoAsset', 'assets/sample.mp4'))
+if (!assetFile.isFile()) { SampleResult.setResponseCode('000'); fail('asset not found: ' + assetFile.getAbsolutePath()); return }
+def bytes = assetFile.bytes
+def urlStr = vars.get('presignedUrl')
+if (urlStr == null || urlStr.trim().isEmpty()) { SampleResult.setResponseCode('000'); fail('missing presignedUrl variable (init/presign/resume failed?)'); return }
+def conn = null
+try {
+    conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection()
+    conn.setRequestMethod('PUT')
+    conn.setDoOutput(true)
+    conn.setConnectTimeout(Integer.parseInt(props.getProperty('connectTimeout', '3000')))
+    conn.setReadTimeout(Integer.parseInt(props.getProperty('responseTimeout', '15000')))
+    conn.setRequestProperty('Content-Type', 'video/mp4')
+    conn.setFixedLengthStreamingMode(bytes.length)
+    def out = conn.getOutputStream()
+    out.write(bytes)
+    out.flush()
+    out.close()
+    int code = conn.getResponseCode()
+    def etag = conn.getHeaderField('ETag')
+    def ins = code &gt;= 400 ? conn.getErrorStream() : conn.getInputStream()
+    def respText = ins == null ? '' : new String(ins.bytes, 'UTF-8')
+    if (ins != null) ins.close()
+    SampleResult.setResponseCode(String.valueOf(code))
+    SampleResult.setResponseData(respText.getBytes('UTF-8'))
+    SampleResult.setBytes((long) bytes.length)
+    if (etag != null &amp;&amp; !etag.trim().isEmpty()) {
+        vars.put('etag', etag.trim().replaceAll('^"', '').replaceAll('"$', ''))
+    } else { vars.put('etag', '') }
+    if (code != 200) { fail('PUT failed HTTP ' + code + ': ' + respText.take(200)); return }
+    SampleResult.setResponseMessage('OK etag=' + vars.get('etag'))
+} catch (Exception e) {
+    SampleResult.setResponseCode('000')
+    fail('PUT exception: ' + e)
+} finally {
+    if (conn != null) conn.disconnect()
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Sampler><hashTree><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: PUT 200 + ETag" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def code = SampleResult.getResponseCode()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+if (code != '200') { fail('PUT to presigned URL failed: HTTP ' + code + ' ' + SampleResult.getResponseMessage()); return }
+def etag = vars.get('etag')
+if (etag == null || etag.trim().isEmpty()) { fail('PUT returned no ETag header'); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="POST /cloud/upload/{uuid}/complete (media video)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{"parts":[{"PartNumber":1,"ETag":"${etag}"}]}</stringProp><stringProp name="Argument.metadata">=</stringProp></elementProp></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/upload/${uploadUuid}/complete</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: complete status/etag" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (body.uploadUuid != vars.get('uploadUuid')) { fail('complete uploadUuid mismatch: ' + body.uploadUuid); return }
+if (body.status != 'completed') { fail('$.status expected completed, got ' + body.status); return }
+if (!(body.etag instanceof String) || !body.etag.trim()) { fail('$.etag missing in complete response'); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /cloud/video/{uuid} (media detail)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/video/${uploadUuid}</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: video detail fields" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+def expectedSize = Long.parseLong(vars.get('assetVideoSize'))
+if (body.upload_uuid != vars.get('uploadUuid')) { fail('upload_uuid mismatch: ' + body.upload_uuid); return }
+def nm = body.original_name
+if (!(nm instanceof String) || !nm.startsWith('bench-media-') || !nm.endsWith('.mp4')) { fail('original_name unexpected: ' + nm); return }
+if (!(body.file_size instanceof Number) || body.file_size.longValue() != expectedSize) { fail('file_size mismatch: got ' + body.file_size + ', expected ' + expectedSize); return }
+if (body.mime_type != 'video/mp4') { fail('mime_type expected video/mp4, got ' + body.mime_type); return }
+if (body.folder_id != null) { fail('folder_id expected null for root upload, got ' + body.folder_id); return }
+if (body.asr_status != 'not_supported') { fail("asr_status expected 'not_supported', got " + body.asr_status); return }
+if (!(body.vector_status instanceof String)) { fail('vector_status must be a string, got ' + body.vector_status); return }
+if (!(body.vector_chunk_count instanceof Number)) { fail('vector_chunk_count must be a number'); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /cloud/video/{uuid}/raw (media raw)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/video/${uploadUuid}/raw</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="extract raw download URL" enabled="true"><stringProp name="JSONPostProcessor.referenceNames">rawDownloadUrl</stringProp><stringProp name="JSONPostProcessor.jsonPathExprs">$.url</stringProp><stringProp name="JSONPostProcessor.match_numbers">1</stringProp><stringProp name="JSONPostProcessor.defaultValues"></stringProp></JSONPostProcessor><hashTree/><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: raw grant shape" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+def expectedSize = Long.parseLong(vars.get('assetVideoSize'))
+if (!(body.url instanceof String) || !body.url.startsWith('http')) { fail('$.url missing/not http'); return }
+if (body.viewMode != 'video') { fail("viewMode expected 'video', got " + body.viewMode); return }
+if (body.mimeType != 'video/mp4') { fail('mimeType expected video/mp4, got ' + body.mimeType); return }
+if (!(body.fileName instanceof String) || !body.fileName.startsWith('bench-media-') || !body.fileName.endsWith('.mp4')) { fail('fileName unexpected: ' + body.fileName); return }
+if (!(body.fileSize instanceof Number) || body.fileSize.longValue() != expectedSize) { fail('fileSize mismatch: got ' + body.fileSize + ', expected ' + expectedSize); return }
+if (!(body.expiresIn instanceof Number) || body.expiresIn &lt;= 0) { fail('expiresIn must be &gt; 0'); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="GET presigned raw URL (media download)" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def fail = { String msg -&gt; SampleResult.setSuccessful(false); SampleResult.setResponseMessage(msg) }
+def urlStr = vars.get('rawDownloadUrl')
+if (urlStr == null || urlStr.trim().isEmpty()) { SampleResult.setResponseCode('000'); fail('missing rawDownloadUrl variable'); return }
+def assetFile = new File(props.getProperty('mediaVideoAsset', 'assets/sample.mp4'))
+if (!assetFile.isFile()) { SampleResult.setResponseCode('000'); fail('asset not found: ' + assetFile.getAbsolutePath()); return }
+def expected = assetFile.bytes
+def conn = null
+try {
+    conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection()
+    conn.setRequestMethod('GET')
+    conn.setInstanceFollowRedirects(true)
+    conn.setConnectTimeout(Integer.parseInt(props.getProperty('connectTimeout', '3000')))
+    conn.setReadTimeout(Integer.parseInt(props.getProperty('responseTimeout', '15000')))
+    int code = conn.getResponseCode()
+    def ins = code &gt;= 400 ? conn.getErrorStream() : conn.getInputStream()
+    byte[] data = ins == null ? new byte[0] : ins.bytes
+    if (ins != null) ins.close()
+    SampleResult.setResponseCode(String.valueOf(code))
+    SampleResult.setResponseData(data)
+    SampleResult.setBytes((long) data.length)
+    if (code != 200) { fail('GET failed HTTP ' + code + ': ' + new String(data, 'UTF-8').take(200)); return }
+    if (data.length != expected.length) { fail('downloaded ' + data.length + ' bytes, expected ' + expected.length + ' (' + assetFile.getName() + ')'); return }
+    if (!java.util.Arrays.equals(data, expected)) { fail('downloaded bytes differ from expected asset ' + assetFile.getName()); return }
+    SampleResult.setResponseMessage('OK ' + data.length + ' bytes match fixture')
+} catch (Exception e) {
+    SampleResult.setResponseCode('000')
+    fail('GET exception: ' + e)
+} finally {
+    if (conn != null) conn.disconnect()
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Sampler><hashTree></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /cloud/video/{uuid}/preview (media video)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/video/${uploadUuid}/preview</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: video preview shape" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (body.upload_uuid != vars.get('uploadUuid')) { fail('upload_uuid mismatch: ' + body.upload_uuid); return }
+if (!(body.fileName instanceof String) || !body.fileName.startsWith('bench-media-') || !body.fileName.endsWith('.mp4')) { fail('fileName unexpected: ' + body.fileName); return }
+if (body.mime_type != 'video/mp4') { fail('mime_type expected video/mp4, got ' + body.mime_type); return }
+if (body.vectorizable != false) { fail('vectorizable expected false for video/mp4, got ' + body.vectorizable); return }
+if (!(body.preview instanceof String)) { fail('$.preview must be a string'); return }
+if (!body.containsKey('docMeta')) { fail('$.docMeta key missing'); return }
+if (!(body.offset instanceof Number) || body.offset != 0) { fail('$.offset expected 0, got ' + body.offset); return }
+if (!(body.limit instanceof Number) || body.limit &lt;= 0) { fail('$.limit must be &gt; 0'); return }
+if (!(body.totalChars instanceof Number) || body.totalChars &lt; 0) { fail('$.totalChars must be &gt;= 0'); return }
+if (!(body.hasMore instanceof Boolean)) { fail('$.hasMore must be a boolean'); return }
+if (!body.containsKey('nextOffset')) { fail('$.nextOffset key missing'); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><WhileController guiclass="WhileControllerGui" testclass="WhileController" testname="poll /hls until ready (or timeout)" enabled="true"><stringProp name="WhileController.condition">${__groovy(vars.get('hlsReady') != 'true' &amp;&amp; vars.get('hlsAbort') != 'true' &amp;&amp; Integer.parseInt(vars.get('hlsAttempts')) &lt; Integer.parseInt(vars.get('hlsMax')))}</stringProp></WhileController><hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /cloud/video/{uuid}/hls (media poll)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/video/${uploadUuid}/hls</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" testname="HLS poll interval" enabled="true"><stringProp name="ConstantTimer.delay">${__P(hlsPollIntervalMs,500)}</stringProp></ConstantTimer><hashTree/><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: HLS state + update poll vars" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try { body = new groovy.json.JsonSlurper().parseText(raw) } catch (Exception e) { fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200)); return }
+if (!(body instanceof Map)) { fail('JSON body is not an object: ' + raw.take(200)); return }
+def maxPolls = Integer.parseInt(props.getProperty('hlsMaxPolls', '120'))
+int attempts = Integer.parseInt(vars.get('hlsAttempts') ?: '0') + 1
+vars.put('hlsAttempts', String.valueOf(attempts))
+if (!(body.ready instanceof Boolean)) { fail('$.ready must be a boolean, got ' + body.ready); return }
+if (!(body.status instanceof String)) { fail('$.status must be a string, got ' + body.status); return }
+if (body.ready) {
+    if (body.status != 'ready') { fail('ready=true but status=' + body.status); return }
+    if (!(body.playlistUrl instanceof String) || !body.playlistUrl.startsWith('/hls/')) { fail('ready response missing /hls/ playlistUrl: ' + raw.take(240)); return }
+    if (!(body.expiresIn instanceof Number) || body.expiresIn &lt;= 0) { fail('ready response missing positive expiresIn: ' + raw.take(240)); return }
+    vars.put('hlsPlaylistPath', body.playlistUrl)
+    vars.put('hlsPosterPath', body.posterUrl ?: '')
+    vars.put('hlsReady', 'true')
+    return
+}
+def st = body.status
+if (st == 'failed' || st == 'unsupported' || st == 'disabled' || st == 'not_started') {
+    vars.put('hlsAbort', 'true')
+    fail('HLS packaging will not become ready: status=' + st + ' progress=' + body.progress + ' error=' + body.error + ' | body=' + raw.take(240))
+    return
+}
+if (!(st in ['queued', 'processing'])) { fail('unexpected HLS status: ' + st + ' | body=' + raw.take(200)); return }
+if (attempts &gt;= maxPolls) { fail('HLS not ready after ' + attempts + ' polls; last status=' + st + ' progress=' + body.progress); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree></hashTree><JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="GET HLS playlist (media)" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def fail = { String msg -&gt; SampleResult.setSuccessful(false); SampleResult.setResponseMessage(msg) }
+def playlistPath = vars.get('hlsPlaylistPath')
+if (playlistPath == null || playlistPath.trim().isEmpty()) { SampleResult.setResponseCode('000'); fail('no playlistUrl captured (HLS did not become ready)'); return }
+def base = props.getProperty('hlsBaseUrl', 'http://127.0.0.1:19000/drive-videos').replaceAll('/+$', '')
+def playlistUrl = base + playlistPath
+def httpGet = { String u -&gt;
+    def conn = (java.net.HttpURLConnection) new java.net.URL(u).openConnection()
+    conn.setRequestMethod('GET')
+    conn.setInstanceFollowRedirects(true)
+    conn.setConnectTimeout(Integer.parseInt(props.getProperty('connectTimeout', '3000')))
+    conn.setReadTimeout(Integer.parseInt(props.getProperty('responseTimeout', '15000')))
+    int code = conn.getResponseCode()
+    def ins = code &gt;= 400 ? conn.getErrorStream() : conn.getInputStream()
+    byte[] data = ins == null ? new byte[0] : ins.bytes
+    if (ins != null) ins.close()
+    String ct = conn.getContentType() ?: ''
+    conn.disconnect()
+    return [code, data, ct]
+}
+try {
+    def r = httpGet(playlistUrl)
+    if (r[0] != 200) { SampleResult.setResponseCode(String.valueOf(r[0])); fail('playlist GET ' + playlistUrl + ' -&gt; HTTP ' + r[0] + ': ' + new String(r[1], 'UTF-8').take(200)); return }
+    String body = new String(r[1], 'UTF-8')
+    String mediaUrl = playlistUrl
+    String mediaBody = body
+    if (body.contains('#EXT-X-STREAM-INF')) {
+        def lines = body.readLines()
+        String variant = ''
+        for (int i = 0; i &lt; lines.size(); i++) {
+            if (lines[i].trim().startsWith('#EXT-X-STREAM-INF')) {
+                for (int j = i + 1; j &lt; lines.size(); j++) {
+                    def cand = lines[j].trim()
+                    if (cand &amp;&amp; !cand.startsWith('#')) { variant = cand; break }
+                }
+                if (variant) break
+            }
+        }
+        if (!variant) { fail('master playlist has no variant URI: ' + body.take(200)); return }
+        mediaUrl = new java.net.URL(new java.net.URL(playlistUrl), variant).toString()
+        def r2 = httpGet(mediaUrl)
+        if (r2[0] != 200) { SampleResult.setResponseCode(String.valueOf(r2[0])); fail('variant playlist GET ' + mediaUrl + ' -&gt; HTTP ' + r2[0]); return }
+        mediaBody = new String(r2[1], 'UTF-8')
+    }
+    if (!mediaBody.startsWith('#EXTM3U')) { fail('media playlist does not start with #EXTM3U: ' + mediaBody.take(200)); return }
+    if (!mediaBody.contains('#EXTINF')) { fail('media playlist has no #EXTINF entries: ' + mediaBody.take(200)); return }
+    String seg = ''
+    for (def ln in mediaBody.readLines()) {
+        def t = ln.trim()
+        if (t &amp;&amp; !t.startsWith('#')) { seg = t; break }
+    }
+    if (!seg) { fail('media playlist has no segment URI: ' + mediaBody.take(200)); return }
+    def segUrl = new java.net.URL(new java.net.URL(mediaUrl), seg).toString()
+    vars.put('hlsFirstSegmentUrl', segUrl)
+    vars.put('hlsResolvedPlaylistUrl', mediaUrl)
+    def outBytes = mediaBody.getBytes('UTF-8')
+    SampleResult.setResponseCode('200')
+    SampleResult.setResponseData(outBytes)
+    SampleResult.setBytes((long) outBytes.length)
+    SampleResult.setResponseMessage('OK playlist ' + mediaUrl + ' -&gt; ' + segUrl)
+    SampleResult.setSuccessful(true)
+} catch (Exception e) {
+    SampleResult.setResponseCode('000')
+    fail('playlist check exception: ' + e)
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Sampler><hashTree></hashTree><JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="GET HLS first segment (media)" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def fail = { String msg -&gt; SampleResult.setSuccessful(false); SampleResult.setResponseMessage(msg) }
+def urlStr = vars.get('hlsFirstSegmentUrl')
+if (urlStr == null || urlStr.trim().isEmpty()) { SampleResult.setResponseCode('000'); fail('no first-segment URL (playlist fetch failed?)'); return }
+def conn = null
+try {
+    conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection()
+    conn.setRequestMethod('GET')
+    conn.setInstanceFollowRedirects(true)
+    conn.setConnectTimeout(Integer.parseInt(props.getProperty('connectTimeout', '3000')))
+    conn.setReadTimeout(Integer.parseInt(props.getProperty('responseTimeout', '15000')))
+    int code = conn.getResponseCode()
+    def ins = code &gt;= 400 ? conn.getErrorStream() : conn.getInputStream()
+    byte[] data = ins == null ? new byte[0] : ins.bytes
+    if (ins != null) ins.close()
+    String ct = conn.getContentType() ?: ''
+    SampleResult.setResponseCode(String.valueOf(code))
+    SampleResult.setResponseData(data)
+    SampleResult.setBytes((long) data.length)
+    if (code != 200) { fail('segment GET ' + urlStr + ' -&gt; HTTP ' + code + ': ' + new String(data, 'UTF-8').take(200)); return }
+    if (data.length == 0) { fail('segment is empty: ' + urlStr); return }
+    def lower = urlStr.toLowerCase()
+    if (lower.contains('.ts') || (data.length &gt;= 188 &amp;&amp; (data[0] &amp; 0xFF) == 0x47)) {
+        if (data.length &lt; 188) { fail('MPEG-TS segment shorter than 188 bytes: ' + data.length); return }
+        if ((data[0] &amp; 0xFF) != 0x47) { fail('MPEG-TS segment does not start with sync byte 0x47 (got 0x' + Integer.toHexString(data[0] &amp; 0xFF) + ')'); return }
+    } else if (lower.contains('.m4s') || lower.contains('.mp4')) {
+        if (data.length &lt; 8) { fail('fMP4 segment too short: ' + data.length); return }
+    } else {
+        fail('unrecognized segment type: ' + urlStr); return
+    }
+    SampleResult.setResponseMessage('OK ' + data.length + ' bytes, content-type=' + ct)
+} catch (Exception e) {
+    SampleResult.setResponseCode('000')
+    fail('segment GET exception: ' + e)
+} finally {
+    if (conn != null) conn.disconnect()
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Sampler><hashTree></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="DELETE /cloud/video/{uuid} (media video trash)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/video/${uploadUuid}</stringProp><stringProp name="HTTPSampler.method">DELETE</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: deleted video" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (body.deleted != true) { fail('$.deleted expected true, got ' + body.deleted); return }
+if (body.uploadUuid != vars.get('uploadUuid')) { fail('deleted uploadUuid mismatch: ' + body.uploadUuid); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="DELETE /cloud/trash/{uuid} (media video purge)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/trash/${uploadUuid}</stringProp><stringProp name="HTTPSampler.method">DELETE</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: purged video" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (body.purged != true) { fail('$.purged expected true, got ' + body.purged); return }
+if (body.upload_uuid != vars.get('uploadUuid')) { fail('purged upload_uuid mismatch: ' + body.upload_uuid); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree></hashTree>
+<ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="media-doc" enabled="true"><stringProp name="ThreadGroup.on_sample_error">continue</stringProp><elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="Loop Controller" enabled="true"><boolProp name="LoopController.continue_forever">false</boolProp><stringProp name="LoopController.loops">1</stringProp></elementProp><stringProp name="ThreadGroup.num_threads">1</stringProp><stringProp name="ThreadGroup.ramp_time">0</stringProp><boolProp name="ThreadGroup.scheduler">false</boolProp><stringProp name="ThreadGroup.delay">0</stringProp><boolProp name="ThreadGroup.same_user_on_next_iteration">true</boolProp></ThreadGroup><hashTree><HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Headers: X-Uid + JSON" enabled="true"><collectionProp name="HeaderManager.headers"><elementProp name="" elementType="Header"><stringProp name="Header.name">X-Uid</stringProp><stringProp name="Header.value">${__P(mediaUid,10102)}</stringProp></elementProp><elementProp name="" elementType="Header"><stringProp name="Header.name">Content-Type</stringProp><stringProp name="Header.value">application/json</stringProp></elementProp></collectionProp></HeaderManager><hashTree></hashTree><JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="_init media doc (ignored)" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">// Compute fixture sizes + initialise per-thread state (ignored sample).
+def assetDocSizeFile = new File(props.getProperty('mediaDocAsset', 'assets/sample.txt'))
+if (!assetDocSizeFile.isFile()) { throw new RuntimeException('asset not found for mediaDocAsset: ' + assetDocSizeFile.getAbsolutePath()) }
+vars.put('assetDocSize', String.valueOf(assetDocSizeFile.length()))
+SampleResult.setIgnore()</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Sampler><hashTree></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="POST /cloud/upload/init (media doc)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{"filename":"bench-doc-${__UUID()}.txt","fileSize":${assetDocSize},"mimeType":"text/plain"}</stringProp><stringProp name="Argument.metadata">=</stringProp></elementProp></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/upload/init</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="extract uploadUuid" enabled="true"><stringProp name="JSONPostProcessor.referenceNames">uploadUuid</stringProp><stringProp name="JSONPostProcessor.jsonPathExprs">$.uploadUuid</stringProp><stringProp name="JSONPostProcessor.match_numbers">1</stringProp><stringProp name="JSONPostProcessor.defaultValues"></stringProp></JSONPostProcessor><hashTree/><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: media doc init shape" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (!(body.uploadUuid instanceof String) || !body.uploadUuid) { fail('$.uploadUuid missing/empty: ' + raw.take(240)); return }
+if (!(body.sessionUuid instanceof String) || !body.sessionUuid) { fail('$.sessionUuid missing/empty'); return }
+if (!(body.minioUploadId instanceof String) || !body.minioUploadId) { fail('$.minioUploadId missing/empty'); return }
+if (!(body.chunkCount instanceof Number) || body.chunkCount &lt; 1) { fail('$.chunkCount must be &gt;= 1, got ' + body.chunkCount); return }
+if (!(body.chunkSize instanceof Number) || body.chunkSize &lt;= 0) { fail('$.chunkSize must be &gt; 0, got ' + body.chunkSize); return }
+if (!(body.presignedUrls instanceof List) || body.presignedUrls.isEmpty()) { fail('$.presignedUrls must be a non-empty array for a non-lazy init'); return }
+for (int i = 0; i &lt; body.presignedUrls.size(); i++) {
+    def p = body.presignedUrls[i]
+    if (!(p instanceof Map) || !(p.url instanceof String) || !p.url.startsWith('http')) { fail('$.presignedUrls[' + i + '].url missing/not http'); return }
+    if (!(p.chunkIndex instanceof Number) || !(p.chunkSize instanceof Number)) { fail('$.presignedUrls[' + i + '] missing chunkIndex/chunkSize'); return }
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/><JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="extract presigned URL" enabled="true"><stringProp name="JSONPostProcessor.referenceNames">presignedUrl</stringProp><stringProp name="JSONPostProcessor.jsonPathExprs">$.presignedUrls[0].url</stringProp><stringProp name="JSONPostProcessor.match_numbers">1</stringProp><stringProp name="JSONPostProcessor.defaultValues"></stringProp></JSONPostProcessor><hashTree/></hashTree><JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="PUT presigned chunk (media doc)" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def fail = { String msg -&gt; SampleResult.setSuccessful(false); SampleResult.setResponseMessage(msg) }
+def assetFile = new File(props.getProperty('mediaDocAsset', 'assets/sample.txt'))
+if (!assetFile.isFile()) { SampleResult.setResponseCode('000'); fail('asset not found: ' + assetFile.getAbsolutePath()); return }
+def bytes = assetFile.bytes
+def urlStr = vars.get('presignedUrl')
+if (urlStr == null || urlStr.trim().isEmpty()) { SampleResult.setResponseCode('000'); fail('missing presignedUrl variable (init/presign/resume failed?)'); return }
+def conn = null
+try {
+    conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection()
+    conn.setRequestMethod('PUT')
+    conn.setDoOutput(true)
+    conn.setConnectTimeout(Integer.parseInt(props.getProperty('connectTimeout', '3000')))
+    conn.setReadTimeout(Integer.parseInt(props.getProperty('responseTimeout', '15000')))
+    conn.setRequestProperty('Content-Type', 'text/plain')
+    conn.setFixedLengthStreamingMode(bytes.length)
+    def out = conn.getOutputStream()
+    out.write(bytes)
+    out.flush()
+    out.close()
+    int code = conn.getResponseCode()
+    def etag = conn.getHeaderField('ETag')
+    def ins = code &gt;= 400 ? conn.getErrorStream() : conn.getInputStream()
+    def respText = ins == null ? '' : new String(ins.bytes, 'UTF-8')
+    if (ins != null) ins.close()
+    SampleResult.setResponseCode(String.valueOf(code))
+    SampleResult.setResponseData(respText.getBytes('UTF-8'))
+    SampleResult.setBytes((long) bytes.length)
+    if (etag != null &amp;&amp; !etag.trim().isEmpty()) {
+        vars.put('etag', etag.trim().replaceAll('^"', '').replaceAll('"$', ''))
+    } else { vars.put('etag', '') }
+    if (code != 200) { fail('PUT failed HTTP ' + code + ': ' + respText.take(200)); return }
+    SampleResult.setResponseMessage('OK etag=' + vars.get('etag'))
+} catch (Exception e) {
+    SampleResult.setResponseCode('000')
+    fail('PUT exception: ' + e)
+} finally {
+    if (conn != null) conn.disconnect()
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Sampler><hashTree><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: PUT 200 + ETag" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def code = SampleResult.getResponseCode()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+if (code != '200') { fail('PUT to presigned URL failed: HTTP ' + code + ' ' + SampleResult.getResponseMessage()); return }
+def etag = vars.get('etag')
+if (etag == null || etag.trim().isEmpty()) { fail('PUT returned no ETag header'); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="POST /cloud/upload/{uuid}/complete (media doc)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{"parts":[{"PartNumber":1,"ETag":"${etag}"}]}</stringProp><stringProp name="Argument.metadata">=</stringProp></elementProp></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/upload/${uploadUuid}/complete</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: complete status/etag" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (body.uploadUuid != vars.get('uploadUuid')) { fail('complete uploadUuid mismatch: ' + body.uploadUuid); return }
+if (body.status != 'completed') { fail('$.status expected completed, got ' + body.status); return }
+if (!(body.etag instanceof String) || !body.etag.trim()) { fail('$.etag missing in complete response'); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /cloud/video/{uuid}/preview (media doc)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/video/${uploadUuid}/preview</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: doc preview extracted text" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+def expected = new File(props.getProperty('mediaDocAsset', 'assets/sample.txt')).getText('UTF-8')
+if (body.upload_uuid != vars.get('uploadUuid')) { fail('upload_uuid mismatch: ' + body.upload_uuid); return }
+if (!(body.fileName instanceof String) || !body.fileName.startsWith('bench-doc-') || !body.fileName.endsWith('.txt')) { fail('fileName unexpected: ' + body.fileName); return }
+if (body.mime_type != 'text/plain') { fail('mime_type expected text/plain, got ' + body.mime_type); return }
+if (body.vectorizable != true) { fail('vectorizable expected true for text/plain, got ' + body.vectorizable); return }
+if (!(body.preview instanceof String)) { fail('$.preview must be a string'); return }
+if (!body.preview.contains('bench-doc-marker-7f3a9c')) { fail('preview missing bench-doc-marker-7f3a9c: ' + body.preview.take(200)); return }
+if (body.preview != expected) { fail('preview text differs from sample.txt asset (got ' + body.preview.length() + ' chars, expected ' + expected.length() + ')'); return }
+if (!(body.totalChars instanceof Number) || body.totalChars != expected.length()) { fail('totalChars expected ' + expected.length() + ', got ' + body.totalChars); return }
+if (body.hasMore != false) { fail('hasMore expected false for full short doc, got ' + body.hasMore); return }
+if (body.nextOffset != null) { fail('nextOffset expected null when hasMore=false, got ' + body.nextOffset); return }
+if (!(body.offset instanceof Number) || body.offset != 0) { fail('offset expected 0'); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /cloud/video/{uuid}/raw (media doc)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/video/${uploadUuid}/raw</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="extract raw download URL" enabled="true"><stringProp name="JSONPostProcessor.referenceNames">docRawDownloadUrl</stringProp><stringProp name="JSONPostProcessor.jsonPathExprs">$.url</stringProp><stringProp name="JSONPostProcessor.match_numbers">1</stringProp><stringProp name="JSONPostProcessor.defaultValues"></stringProp></JSONPostProcessor><hashTree/><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: doc raw inline content" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+def expected = new File(props.getProperty('mediaDocAsset', 'assets/sample.txt')).getText('UTF-8')
+if (!(body.url instanceof String) || !body.url.startsWith('http')) { fail('$.url missing/not http'); return }
+if (body.viewMode != 'text') { fail("viewMode expected 'text', got " + body.viewMode); return }
+if (body.mimeType != 'text/plain') { fail('mimeType expected text/plain, got ' + body.mimeType); return }
+if (!(body.fileName instanceof String) || !body.fileName.startsWith('bench-doc-') || !body.fileName.endsWith('.txt')) { fail('fileName unexpected: ' + body.fileName); return }
+if (!(body.fileSize instanceof Number) || body.fileSize.longValue() != Long.parseLong(vars.get('assetDocSize'))) { fail('fileSize mismatch'); return }
+if (!(body.content instanceof String)) { fail('$.content must be inline text for a &lt;=5MB text/plain file, got ' + body.content); return }
+if (body.content != expected) { fail('inline raw content differs from sample.txt asset (got ' + body.content.length() + ' chars, expected ' + expected.length() + ')'); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="GET presigned raw URL (media doc)" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def fail = { String msg -&gt; SampleResult.setSuccessful(false); SampleResult.setResponseMessage(msg) }
+def urlStr = vars.get('docRawDownloadUrl')
+if (urlStr == null || urlStr.trim().isEmpty()) { SampleResult.setResponseCode('000'); fail('missing docRawDownloadUrl variable'); return }
+def assetFile = new File(props.getProperty('mediaDocAsset', 'assets/sample.txt'))
+if (!assetFile.isFile()) { SampleResult.setResponseCode('000'); fail('asset not found: ' + assetFile.getAbsolutePath()); return }
+def expected = assetFile.bytes
+def conn = null
+try {
+    conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection()
+    conn.setRequestMethod('GET')
+    conn.setInstanceFollowRedirects(true)
+    conn.setConnectTimeout(Integer.parseInt(props.getProperty('connectTimeout', '3000')))
+    conn.setReadTimeout(Integer.parseInt(props.getProperty('responseTimeout', '15000')))
+    int code = conn.getResponseCode()
+    def ins = code &gt;= 400 ? conn.getErrorStream() : conn.getInputStream()
+    byte[] data = ins == null ? new byte[0] : ins.bytes
+    if (ins != null) ins.close()
+    SampleResult.setResponseCode(String.valueOf(code))
+    SampleResult.setResponseData(data)
+    SampleResult.setBytes((long) data.length)
+    if (code != 200) { fail('GET failed HTTP ' + code + ': ' + new String(data, 'UTF-8').take(200)); return }
+    if (data.length != expected.length) { fail('downloaded ' + data.length + ' bytes, expected ' + expected.length + ' (' + assetFile.getName() + ')'); return }
+    if (!java.util.Arrays.equals(data, expected)) { fail('downloaded bytes differ from expected asset ' + assetFile.getName()); return }
+    SampleResult.setResponseMessage('OK ' + data.length + ' bytes match fixture')
+} catch (Exception e) {
+    SampleResult.setResponseCode('000')
+    fail('GET exception: ' + e)
+} finally {
+    if (conn != null) conn.disconnect()
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Sampler><hashTree></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="DELETE /cloud/video/{uuid} (media doc trash)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/video/${uploadUuid}</stringProp><stringProp name="HTTPSampler.method">DELETE</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: deleted doc" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (body.deleted != true) { fail('$.deleted expected true, got ' + body.deleted); return }
+if (body.uploadUuid != vars.get('uploadUuid')) { fail('deleted uploadUuid mismatch: ' + body.uploadUuid); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="DELETE /cloud/trash/{uuid} (media doc purge)" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/trash/${uploadUuid}</stringProp><stringProp name="HTTPSampler.method">DELETE</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: purged doc" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (body.purged != true) { fail('$.purged expected true, got ' + body.purged); return }
+if (body.upload_uuid != vars.get('uploadUuid')) { fail('purged upload_uuid mismatch: ' + body.upload_uuid); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree></hashTree>
+</hashTree>
+</hashTree>
+</jmeterTestPlan>
