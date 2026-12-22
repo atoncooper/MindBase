@@ -8,6 +8,8 @@
 
 **一键部署**：`bash deploy/k8s/bootstrap.sh` 会自动生成 `.env.k8s`、检查/生成开发证书、创建全部 Secret 与 ConfigMap、给数据节点打标签并 `kubectl apply -k`。默认走最小部署（`deploy/k8s-overlays/minimal`，不含沙箱）；`--with-sandbox` 启用沙箱（需先装 OpenSandbox），`--database-node <node>` 指定多节点集群的数据节点，`--skip-apply` 只做准备。详见脚本头部注释与手册 [02](../../docs/kubernetes/02-secrets-and-configmaps.md)、[03](../../docs/kubernetes/03-deploy-and-verify.md)。
 
+**WSL 实验集群预检**：`bash deploy/k8s/wsl-lab-preflight.sh --env-file .env.lab --database-node k8s-worker1`（只读；不 apply、不打印密钥）。它检查节点/CNI/存储/MetalLB/metrics-server、环境隔离、必需密钥、AI 网关可达性与证书；适用说明与门禁见 [WSL 实验集群企业级部署指导](../../docs/kubernetes/06-wsl-lab-enterprise-playbook.md)。
+
 ## 目录结构
 
 ```text
