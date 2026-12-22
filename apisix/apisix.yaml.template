@@ -1440,8 +1440,7 @@ routes:
   # MCP 公共接入 & OAuth 2.1（docs/architecture/mcp-oauth.md）
   # ============================================================
   # /mcp 与 /mcp/keys/verify 精确匹配 —— 绝不能写成 /mcp/*：/mcp/servers/* 属 app-ts（chat_ts）。
-  # 无 forward-auth、无 proxy-rewrite：API Key（service/third_party）与无 bound_uid 的
-  # client_credentials 依赖调用方自带的 X-Uid，由 app-content-mcp 自行校验 Bearer/API Key。
+  # 覆盖入口标记，公开路径拒绝内部服务 Key。OAuth 仍按原协议处理 X-Uid。
   - id: mcp_public
     uris: [/mcp, /mcp/keys/verify]
     priority: 60
@@ -1453,6 +1452,10 @@ routes:
       send: 30
       read: 3600
     plugins:
+      proxy-rewrite:
+        headers:
+          set:
+            X-MCP-Public: "1"
       request-id:
         include_in_response: true
         header_name: X-Request-Id
