@@ -11,13 +11,17 @@
 //
 // Exception 1: cloud_shares is app-cloud's OWN table, so a PINNED idempotent
 // ALTER set is allowed for exactly the moderation/target columns + one index
-// below (ensureShareColumns). infra/db/guard_test.go pins that whole list.
+// below (ensureShareColumns) plus one width-only MODIFY widening
+// extraction_code to varchar(255) (ensureShareExtractionCodeWidth).
+// infra/db/guard_test.go pins that whole list.
 // Exception 2: extraIndexAlters() only ADDs INDEXes on owned tables (the
 // retired shared cloud_files included) for sweeper/reconciler queries; the
 // guard test pins that every statement is an 'alter table <owned> add index'.
 package db
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -86,6 +90,9 @@ func Migrate() error {
 	}
 	if err := ensureShareColumns(); err != nil {
 		return fmt.Errorf("ensure cloud_shares columns: %w", err)
+	}
+	if err := ensureShareExtractionCodeWidth(); err != nil {
+		return fmt.Errorf("ensure cloud_shares extraction_code width: %w", err)
 	}
 	if err := ensureExtraIndexes(); err != nil {
 		return fmt.Errorf("ensure extra indexes: %w", err)
@@ -208,6 +215,52 @@ const shareIndexDDL = "alter table cloud_shares add index idx_cloud_shares_moder
 
 const shareIndexName = "idx_cloud_shares_moderation"
 
+// shareExtractionCodeMaxLen is the widened width of cloud_shares.extraction_code.
+// Stored codes are one of: legacy SHA-256 hex (64 chars), the PBKDF2 fallback
+// "p1:" + 22-char salt + ":" + 43-char key (69 chars), or AES-GCM
+// "enc:v1:" + base64(nonce|ciphertext|tag) (66 chars for a 16-char code).
+// The historical varchar(64) rejected the PBKDF2 format and long encrypted
+// codes with MySQL error 1406 (Data too long) whenever the encryption key was
+// unset/invalid at share-create time.
+const shareExtractionCodeMaxLen int64 = 255
+
+// shareExtractionCodeWidenDDL is the single pinned width-only ALTER allowed on
+// cloud_shares (own table). It never touches nullability/defaults/indexes.
+const shareExtractionCodeWidenDDL = "alter table cloud_shares modify column extraction_code varchar(255) null"
+
+// needsExtractionCodeWiden reports whether an information_schema width probe
+// shows extraction_code narrower than the widened width. Missing/NULL metadata
+// (no column row) is left to the CREATE phase and never triggers an ALTER.
+func needsExtractionCodeWiden(width sql.NullInt64) bool {
+	return width.Valid && width.Int64 < shareExtractionCodeMaxLen
+}
+
+// ensureShareExtractionCodeWidth widens an existing cloud_shares.extraction_code
+// column to varchar(255) when its information_schema.character_maximum_length
+// is below 255. Fresh schemas are already born at 255 and skip the ALTER;
+// concurrent replicas converge because MODIFY to the same width is idempotent.
+// Only app-cloud's own cloud_shares table is ever touched.
+func ensureShareExtractionCodeWidth() error {
+	var width sql.NullInt64
+	err := DB.Raw(
+		"SELECT character_maximum_length FROM information_schema.columns " +
+			"WHERE table_schema = DATABASE() AND table_name = 'cloud_shares' AND column_name = 'extraction_code'",
+	).Row().Scan(&width)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // no column to widen; fresh CREATE DDL creates it at 255
+	}
+	if err != nil {
+		return fmt.Errorf("probe extraction_code width: %w", err)
+	}
+	if !needsExtractionCodeWiden(width) {
+		return nil
+	}
+	if err := DB.Exec(shareExtractionCodeWidenDDL).Error; err != nil {
+		return fmt.Errorf("widen extraction_code: %w", err)
+	}
+	return nil
+}
+
 // ensureShareColumns applies shareColumnAlters() + shareIndexDDL idempotently:
 // each statement runs only if information_schema proves its column/index is
 // missing for THIS database (table_schema = DATABASE()). Racing replicas may
@@ -312,7 +365,7 @@ func schemaDDL() []string {
 			share_token    varchar(64) not null,
 			uid            bigint      not null,
 			file_id        int         not null,
-			extraction_code varchar(64) null,
+			extraction_code varchar(255) null,
 			expires_at     datetime    null,
 			max_downloads  int         null,
 			view_count     int         not null default 0,

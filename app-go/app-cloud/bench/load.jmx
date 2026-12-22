@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3">
+<hashTree>
+<TestPlan guiclass="TestPlanGui" testclass="TestPlan" testname="app-cloud bench load" enabled="true"><stringProp name="TestPlan.comments">app-cloud bench load plan. Sustained read mix + bounded empty-folder create/delete lifecycle. Configure via bench.properties or -J: host/port/protocol, loadThreads/loadRamp/loadDuration, weights, limit, searchQuery, requireSearchHits, uidsFile. Run via run.ps1 / run.sh (see README).</stringProp><boolProp name="TestPlan.functional_mode">false</boolProp><boolProp name="TestPlan.tearDown_on_shutdown">true</boolProp><boolProp name="TestPlan.serialize_threadgroups">false</boolProp><elementProp name="TestPlan.user_defined_variables" elementType="Arguments" guiclass="ArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"/></elementProp><stringProp name="TestPlan.user_define_classpath"></stringProp></TestPlan>
+<hashTree>
+<ConfigTestElement guiclass="HttpDefaultsGui" testclass="ConfigTestElement" testname="HTTP Defaults" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"/></elementProp><stringProp name="HTTPSampler.domain">${__P(host,127.0.0.1)}</stringProp><stringProp name="HTTPSampler.port">${__P(port,8007)}</stringProp><stringProp name="HTTPSampler.protocol">${__P(protocol,http)}</stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path"></stringProp><stringProp name="HTTPSampler.concurrentPool">6</stringProp><stringProp name="HTTPSampler.connect_timeout">${__P(connectTimeout,3000)}</stringProp><stringProp name="HTTPSampler.response_timeout">${__P(responseTimeout,15000)}</stringProp></ConfigTestElement><hashTree></hashTree>
+<ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="load-threads" enabled="true"><stringProp name="ThreadGroup.on_sample_error">continue</stringProp><elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="Loop Controller" enabled="true"><boolProp name="LoopController.continue_forever">false</boolProp><stringProp name="LoopController.loops">-1</stringProp></elementProp><stringProp name="ThreadGroup.num_threads">${__P(loadThreads,20)}</stringProp><stringProp name="ThreadGroup.ramp_time">${__P(loadRamp,10)}</stringProp><boolProp name="ThreadGroup.scheduler">true</boolProp><stringProp name="ThreadGroup.duration">${__P(loadDuration,60)}</stringProp><stringProp name="ThreadGroup.delay">0</stringProp><boolProp name="ThreadGroup.same_user_on_next_iteration">true</boolProp></ThreadGroup><hashTree><CSVDataSet guiclass="TestBeanGUI" testclass="CSVDataSet" testname="uids seed pool (uidsFile)" enabled="true"><stringProp name="filename">${__P(uidsFile,seed/uids.csv)}</stringProp><stringProp name="fileEncoding">UTF-8</stringProp><stringProp name="variableNames">uid</stringProp><boolProp name="ignoreFirstLine">true</boolProp><stringProp name="delimiter">,</stringProp><boolProp name="quotedData">false</boolProp><boolProp name="recycle">true</boolProp><boolProp name="stopThread">false</boolProp><stringProp name="shareMode">shareMode.all</stringProp></CSVDataSet><hashTree></hashTree><HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Headers: X-Uid + JSON" enabled="true"><collectionProp name="HeaderManager.headers"><elementProp name="" elementType="Header"><stringProp name="Header.name">X-Uid</stringProp><stringProp name="Header.value">${uid}</stringProp></elementProp><elementProp name="" elementType="Header"><stringProp name="Header.name">Content-Type</stringProp><stringProp name="Header.value">application/json</stringProp></elementProp></collectionProp></HeaderManager><hashTree></hashTree><JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="_pick action (ignored sample)" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def weights = [
+    health: Integer.parseInt(props.getProperty('weightHealth', '5')),
+    folders: Integer.parseInt(props.getProperty('weightFolders', '20')),
+    videos: Integer.parseInt(props.getProperty('weightVideos', '30')),
+    quota: Integer.parseInt(props.getProperty('weightQuota', '15')),
+    trash: Integer.parseInt(props.getProperty('weightTrash', '15')),
+    search: Integer.parseInt(props.getProperty('weightSearch', '10')),
+    folderLifecycle: Integer.parseInt(props.getProperty('loadFolderLifecycleWeight', '5'))
+]
+int total = 0
+for (def e in weights.entrySet()) {
+    if (e.value &lt; 0) { throw new IllegalArgumentException('negative weight for ' + e.key) }
+    total += e.value
+}
+if (total &lt;= 0) { throw new IllegalArgumentException('all read-mix weights are zero') }
+int roll = java.util.concurrent.ThreadLocalRandom.current().nextInt(total)
+int acc = 0
+String chosen = 'health'
+for (def e in weights.entrySet()) {
+    acc += e.value
+    if (roll &lt; acc) { chosen = e.key; break }
+}
+vars.put('action', chosen)
+SampleResult.setIgnore()</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Sampler><hashTree></hashTree><IfController guiclass="IfControllerPanel" testclass="IfController" testname="action == health" enabled="true"><stringProp name="IfController.condition">${__groovy(vars.get('action') == 'health')}</stringProp><boolProp name="IfController.evaluateAll">false</boolProp><boolProp name="IfController.useExpression">true</boolProp></IfController><hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /health" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/health</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: health body" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (body.status != 'ok' || body.service != 'app-cloud') {
+    fail("expected {status:'ok', service:'app-cloud'}, got " + raw.take(200))
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree></hashTree><IfController guiclass="IfControllerPanel" testclass="IfController" testname="action == folders" enabled="true"><stringProp name="IfController.condition">${__groovy(vars.get('action') == 'folders')}</stringProp><boolProp name="IfController.evaluateAll">false</boolProp><boolProp name="IfController.useExpression">true</boolProp></IfController><hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /cloud/folders" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/folders</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: folder tree shape" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+def checkNode
+checkNode = { node, path -&gt;
+    if (!(node instanceof Map)) { fail(path + ' must be an object'); return false }
+    if (!(node.id instanceof Number) || node.id &lt;= 0) { fail(path + '.id must be a positive number, got ' + node.id); return false }
+    if (!(node.name instanceof String)) { fail(path + '.name must be a string'); return false }
+    if (!(node.video_count instanceof Number) || node.video_count &lt; 0) { fail(path + '.video_count must be a non-negative number, got ' + node.video_count); return false }
+    if (!node.containsKey('parent_id')) { fail(path + '.parent_id missing'); return false }
+    if (!(node.children instanceof List)) { fail(path + '.children must be an array'); return false }
+    for (int i = 0; i &lt; node.children.size(); i++) {
+        if (!checkNode(node.children[i], path + '.children[' + i + ']')) { return false }
+    }
+    return true
+}
+if (!(body.folders instanceof List)) { fail('$.folders must be an array: ' + raw.take(200)); return }
+for (int i = 0; i &lt; body.folders.size(); i++) {
+    if (!checkNode(body.folders[i], '$.folders[' + i + ']')) { return }
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree></hashTree><IfController guiclass="IfControllerPanel" testclass="IfController" testname="action == videos" enabled="true"><stringProp name="IfController.condition">${__groovy(vars.get('action') == 'videos')}</stringProp><boolProp name="IfController.evaluateAll">false</boolProp><boolProp name="IfController.useExpression">true</boolProp></IfController><hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /cloud/videos" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"><elementProp name="page" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">true</boolProp><stringProp name="Argument.name">page</stringProp><stringProp name="Argument.value">1</stringProp><stringProp name="Argument.metadata">=</stringProp><boolProp name="HTTPArgument.use_equals">true</boolProp></elementProp><elementProp name="pageSize" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">true</boolProp><stringProp name="Argument.name">pageSize</stringProp><stringProp name="Argument.value">${__P(limit,20)}</stringProp><stringProp name="Argument.metadata">=</stringProp><boolProp name="HTTPArgument.use_equals">true</boolProp></elementProp></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/videos</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: video list shape" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+def videos = body.videos
+if (!(videos instanceof List)) { fail('$.videos must be an array: ' + raw.take(200)); return }
+if (!(body.total instanceof Number) || body.total &lt; videos.size()) { fail('$.total must be a number &gt;= videos.length, got ' + body.total); return }
+if (!(body.page instanceof Number) || body.page != 1) { fail('$.page expected 1, got ' + body.page); return }
+if (!(body.pageSize instanceof Number) || body.pageSize &lt;= 0) { fail('$.pageSize must be a positive number, got ' + body.pageSize); return }
+if (videos.size() &gt; body.pageSize) { fail('returned ' + videos.size() + ' videos &gt; pageSize ' + body.pageSize); return }
+if (!(body.hasMore instanceof Boolean)) { fail('$.hasMore must be a boolean, got ' + body.hasMore); return }
+for (int i = 0; i &lt; videos.size(); i++) {
+    def v = videos[i]
+    if (!(v instanceof Map)) { fail('$.videos[' + i + '] must be an object'); return }
+    if (!(v.upload_uuid instanceof String) || !v.upload_uuid) { fail('$.videos[' + i + '].upload_uuid missing'); return }
+    if (!(v.original_name instanceof String)) { fail('$.videos[' + i + '].original_name must be a string'); return }
+    if (!(v.file_size instanceof Number)) { fail('$.videos[' + i + '].file_size must be a number'); return }
+    if (!(v.mime_type instanceof String)) { fail('$.videos[' + i + '].mime_type must be a string'); return }
+    if (!(v.asr_status instanceof String) || !(v.vector_status instanceof String)) { fail('$.videos[' + i + '] must include asr_status and vector_status'); return }
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree></hashTree><IfController guiclass="IfControllerPanel" testclass="IfController" testname="action == quota" enabled="true"><stringProp name="IfController.condition">${__groovy(vars.get('action') == 'quota')}</stringProp><boolProp name="IfController.evaluateAll">false</boolProp><boolProp name="IfController.useExpression">true</boolProp></IfController><hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /cloud/quota" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/quota</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: quota body, no error field" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (body.containsKey('error') &amp;&amp; body.error != null &amp;&amp; body.error.toString().trim() != '') {
+    fail('GET /cloud/quota returned an error field (dependency failure): ' + body.error + ' | body=' + raw.take(240))
+    return
+}
+if (!(body.quota instanceof Number) || body.quota &lt;= 0) { fail('$.quota must be a positive number, got ' + body.quota + ' | body=' + raw.take(240)); return }
+if (!(body.used instanceof Number) || body.used &lt; 0) { fail('$.used must be &gt;= 0, got ' + body.used); return }
+if (!(body.pending instanceof Number) || body.pending &lt; 0) { fail('$.pending must be &gt;= 0, got ' + body.pending); return }
+if (!(body.tier instanceof String) || !body.tier.trim()) { fail('$.tier must be a non-empty string, got ' + body.tier); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree></hashTree><IfController guiclass="IfControllerPanel" testclass="IfController" testname="action == trash" enabled="true"><stringProp name="IfController.condition">${__groovy(vars.get('action') == 'trash')}</stringProp><boolProp name="IfController.evaluateAll">false</boolProp><boolProp name="IfController.useExpression">true</boolProp></IfController><hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /cloud/trash" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"><elementProp name="page" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">true</boolProp><stringProp name="Argument.name">page</stringProp><stringProp name="Argument.value">1</stringProp><stringProp name="Argument.metadata">=</stringProp><boolProp name="HTTPArgument.use_equals">true</boolProp></elementProp><elementProp name="pageSize" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">true</boolProp><stringProp name="Argument.name">pageSize</stringProp><stringProp name="Argument.value">${__P(limit,20)}</stringProp><stringProp name="Argument.metadata">=</stringProp><boolProp name="HTTPArgument.use_equals">true</boolProp></elementProp></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/trash</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: trash list shape" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+def items = body.items
+if (!(items instanceof List)) { fail('$.items must be an array: ' + raw.take(200)); return }
+if (!(body.total instanceof Number) || body.total &lt; items.size()) { fail('$.total must be a number &gt;= items.length, got ' + body.total); return }
+for (int i = 0; i &lt; items.size(); i++) {
+    def t = items[i]
+    if (!(t instanceof Map)) { fail('$.items[' + i + '] must be an object'); return }
+    if (!(t.upload_uuid instanceof String) || !t.upload_uuid) { fail('$.items[' + i + '].upload_uuid missing'); return }
+    if (!(t.original_name instanceof String)) { fail('$.items[' + i + '].original_name must be a string'); return }
+    if (!(t.file_size instanceof Number)) { fail('$.items[' + i + '].file_size must be a number'); return }
+    if (!(t.mime_type instanceof String)) { fail('$.items[' + i + '].mime_type must be a string'); return }
+    if (t.deleted_at == null) { fail('$.items[' + i + '].deleted_at must not be null'); return }
+    if (t.purge_at == null) { fail('$.items[' + i + '].purge_at must not be null'); return }
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree></hashTree><IfController guiclass="IfControllerPanel" testclass="IfController" testname="action == search" enabled="true"><stringProp name="IfController.condition">${__groovy(vars.get('action') == 'search')}</stringProp><boolProp name="IfController.evaluateAll">false</boolProp><boolProp name="IfController.useExpression">true</boolProp></IfController><hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="GET /cloud/search" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"><elementProp name="q" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">true</boolProp><stringProp name="Argument.name">q</stringProp><stringProp name="Argument.value">${__P(searchQuery,perf)}</stringProp><stringProp name="Argument.metadata">=</stringProp><boolProp name="HTTPArgument.use_equals">true</boolProp></elementProp></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/search</stringProp><stringProp name="HTTPSampler.method">GET</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: keyword search shape + hits" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+def results = body.results
+if (!(results instanceof List)) { fail('$.results must be an array: ' + raw.take(200)); return }
+if (!(body.total instanceof Number) || body.total != results.size()) { fail('$.total must equal results.length (got ' + body.total + ' vs ' + results.size() + ')'); return }
+if (results.size() &gt; 50) { fail('keyword search returned ' + results.size() + ' results; endpoint caps at 50'); return }
+for (int i = 0; i &lt; results.size(); i++) {
+    def r = results[i]
+    if (!(r instanceof Map)) { fail('$.results[' + i + '] must be an object'); return }
+    if (!(r.upload_uuid instanceof String) || !r.upload_uuid) { fail('$.results[' + i + '].upload_uuid missing'); return }
+    if (!(r.original_name instanceof String)) { fail('$.results[' + i + '].original_name must be a string'); return }
+    if (!(r.file_size instanceof Number)) { fail('$.results[' + i + '].file_size must be a number'); return }
+    if (!(r.mime_type instanceof String)) { fail('$.results[' + i + '].mime_type must be a string'); return }
+}
+if (Boolean.parseBoolean(props.getProperty('requireSearchHits', 'true')) &amp;&amp; results.isEmpty()) {
+    fail("keyword search returned 0 results for q='" + props.getProperty('searchQuery', 'perf') + "' (seed data missing or query mismatch; see bench/README.md seeding, or set requireSearchHits=false)")
+}</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree></hashTree><IfController guiclass="IfControllerPanel" testclass="IfController" testname="action == folderLifecycle" enabled="true"><stringProp name="IfController.condition">${__groovy(vars.get('action') == 'folderLifecycle')}</stringProp><boolProp name="IfController.evaluateAll">false</boolProp><boolProp name="IfController.useExpression">true</boolProp></IfController><hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="POST /cloud/folders" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{"name":"bench-${__UUID()}"}</stringProp><stringProp name="Argument.metadata">=</stringProp></elementProp></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/folders</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><JSONPostProcessor guiclass="JSONPostProcessorGui" testclass="JSONPostProcessor" testname="extract created folder id" enabled="true"><stringProp name="JSONPostProcessor.referenceNames">createdFolderId</stringProp><stringProp name="JSONPostProcessor.jsonPathExprs">$.id</stringProp><stringProp name="JSONPostProcessor.match_numbers">1</stringProp><stringProp name="JSONPostProcessor.defaultValues">0</stringProp></JSONPostProcessor><hashTree/><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 201" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">201</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: created folder" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (!(body.id instanceof Number) || body.id &lt;= 0) { fail('$.id must be a positive number, got ' + body.id + ' | body=' + raw.take(200)); return }
+if (!(body.name instanceof String) || !body.name.startsWith('bench-')) { fail('$.name expected a bench-* name, got ' + body.name); return }
+if (!body.containsKey('parent_id') || body.parent_id != null) { fail('$.parent_id expected null for a root folder, got ' + body.parent_id); return }
+if (!(body.video_count instanceof Number) || body.video_count != 0) { fail('$.video_count expected 0 for a new empty folder, got ' + body.video_count); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree><HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="DELETE /cloud/folders/{id}" enabled="true"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments" testname="User Defined Variables" enabled="true"><collectionProp name="Arguments.arguments"></collectionProp></elementProp><stringProp name="HTTPSampler.domain"></stringProp><stringProp name="HTTPSampler.port"></stringProp><stringProp name="HTTPSampler.protocol"></stringProp><stringProp name="HTTPSampler.contentEncoding">UTF-8</stringProp><stringProp name="HTTPSampler.path">/cloud/folders/${createdFolderId}</stringProp><stringProp name="HTTPSampler.method">DELETE</stringProp><boolProp name="HTTPSampler.follow_redirects">true</boolProp><boolProp name="HTTPSampler.auto_redirects">false</boolProp><boolProp name="HTTPSampler.use_keepalive">true</boolProp><boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp><stringProp name="HTTPSampler.embedded_url_re"></stringProp><stringProp name="HTTPSampler.connect_timeout"></stringProp><stringProp name="HTTPSampler.response_timeout"></stringProp></HTTPSamplerProxy><hashTree><ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="HTTP 200" enabled="true"><collectionProp name="Asserion.test_strings"><stringProp name="0">200</stringProp></collectionProp><stringProp name="Assertion.custom_message"></stringProp><stringProp name="Assertion.test_field">Assertion.response_code</stringProp><boolProp name="Assertion.assume_success">false</boolProp><intProp name="Assertion.test_type">8</intProp></ResponseAssertion><hashTree/><JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="assert: deleted empty folder" enabled="true"><stringProp name="cacheKey">true</stringProp><stringProp name="filename"></stringProp><stringProp name="parameters"></stringProp><stringProp name="script">def raw = SampleResult.getResponseDataAsString()
+def fail = { String msg -&gt; AssertionResult.setFailure(true); AssertionResult.setFailureMessage(msg) }
+def body
+try {
+    body = new groovy.json.JsonSlurper().parseText(raw)
+} catch (Exception e) {
+    fail('response is not valid JSON: ' + e.getMessage() + ' | body=' + raw.take(200))
+    return
+}
+if (!(body instanceof Map)) {
+    fail('JSON body is not an object: ' + raw.take(200))
+    return
+}
+if (body.deleted != true) { fail('$.deleted expected true, got ' + body.deleted + ' | body=' + raw.take(200)); return }
+if (!(body.affectedFiles instanceof Number) || body.affectedFiles != 0) { fail('$.affectedFiles expected 0 for an empty folder, got ' + body.affectedFiles); return }</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223Assertion><hashTree/></hashTree></hashTree></hashTree>
+</hashTree>
+</hashTree>
+</jmeterTestPlan>

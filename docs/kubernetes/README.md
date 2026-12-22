@@ -124,6 +124,7 @@ K8s 与 Compose 使用同一套服务配置约定：
 - 部署与端到端验收：[03-deploy-and-verify.md](03-deploy-and-verify.md)
 - 节点分工、扩缩容、升级/回滚、备份、密钥轮换、监控：[04-operations.md](04-operations.md)
 - 故障排查与已知限制：[05-troubleshooting.md](05-troubleshooting.md)
+- WSL 实验集群（本机 libvirt 三 VM）企业级落地指导：[06-wsl-lab-enterprise-playbook.md](06-wsl-lab-enterprise-playbook.md)
 - 清单实现说明：[`deploy/k8s/README.md`](../../deploy/k8s/README.md)；OpenSandbox 脚本说明：[`deploy/k8s/40-sandbox/README.md`](../../deploy/k8s/40-sandbox/README.md)
 
 ## 8. 与其他文档的关系

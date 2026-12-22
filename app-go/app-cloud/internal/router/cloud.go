@@ -13,6 +13,7 @@ import (
 	"app-cloud/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func registerCloud(e *gin.Engine, d Deps) {
@@ -654,7 +655,10 @@ func updateVideo(d Deps) gin.HandlerFunc {
 			}
 		}
 		if req.TagsSet {
-			fields["tags"] = req.Tags
+			// model.StringList implements driver.Valuer (JSON array). Passing the
+			// raw []string here made GORM render `tags=(?,?)` (a row-value
+			// assignment) which MySQL rejects; an empty selection persists as [].
+			fields["tags"] = model.StringList(req.Tags)
 		}
 		if req.FolderSet {
 			if req.FolderID == nil {
@@ -674,13 +678,24 @@ func updateVideo(d Deps) gin.HandlerFunc {
 			}
 		}
 		if err := d.Files.UpdateMeta(d.DB, c.Param("upload_uuid"), uid, fields); err != nil {
-			apiErr(c, http.StatusNotFound, "File not found")
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				apiErr(c, http.StatusNotFound, "File not found")
+				return
+			}
+			// A real storage failure must not masquerade as a missing file.
+			apiErr(c, http.StatusInternalServerError, "服务异常，请稍后重试")
 			return
 		}
 		invalidateFolderCache(d, c)
 		f, err := d.Files.GetByUUID(d.DB, c.Param("upload_uuid"), uid)
-		if err != nil || f == nil {
+		if err != nil {
 			apiErr(c, http.StatusInternalServerError, "服务异常，请稍后重试")
+			return
+		}
+		if f == nil {
+			// An empty PATCH ({}) is a no-op in the repo; the file must still
+			// exist for the caller to read it back.
+			apiErr(c, http.StatusNotFound, "File not found")
 			return
 		}
 		resp := toVideoDetail(f)
