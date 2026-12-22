@@ -207,6 +207,7 @@ func consoleUserError(c *gin.Context, err error, what string) {
 	case errors.Is(err, repo.ErrEmailExists):
 		detail(c, http.StatusConflict, "邮箱已被使用")
 	case errors.Is(err, service.ErrConsoleInvalidUsername),
+		errors.Is(err, service.ErrConsoleReservedUsername),
 		errors.Is(err, service.ErrConsoleInvalidEmail),
 		errors.Is(err, service.ErrConsoleInvalidRole),
 		errors.Is(err, service.ErrConsoleInvalidStatus),

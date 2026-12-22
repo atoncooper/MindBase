@@ -37,7 +37,10 @@ import (
 // contract status code: 400 validation, 409 duplicate, 404 missing, 410
 // expired/used activation link).
 var (
-	ErrConsoleInvalidUsername  = errors.New("用户名长度需为 2-64 个字符")
+	ErrConsoleInvalidUsername = errors.New("用户名长度需为 2-64 个字符")
+	// ErrConsoleReservedUsername prevents an admin username from colliding with
+	// the personal MCP key audit actor namespace "user:<uid>".
+	ErrConsoleReservedUsername = errors.New("用户名不能使用 user:<数字> 形式（保留给个人 MCP API Key 的审计归属）")
 	ErrConsoleInvalidEmail     = errors.New("邮箱格式不正确")
 	ErrConsoleInvalidRole      = errors.New("角色必须为 admin 或 viewer")
 	ErrConsoleInvalidStatus    = errors.New("状态必须为 active 或 disabled")
@@ -675,6 +678,21 @@ func validateConsoleUsername(username string) (string, error) {
 	trimmed := strings.TrimSpace(username)
 	if n := utf8.RuneCountInString(trimmed); n < 2 || n > 64 {
 		return "", ErrConsoleInvalidUsername
+	}
+	if strings.HasPrefix(trimmed, "user:") {
+		suffix := trimmed[len("user:"):]
+		if suffix != "" {
+			allDigits := true
+			for _, r := range suffix {
+				if r < '0' || r > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return "", ErrConsoleReservedUsername
+			}
+		}
 	}
 	return trimmed, nil
 }

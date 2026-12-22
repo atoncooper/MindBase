@@ -118,6 +118,7 @@ func TestConsoleCreateAndResetRules(t *testing.T) {
 	}{
 		{"short username", dto.ConsoleUserCreateRequest{Username: "x", Mode: "password", Password: "Ops-Pass-123"}, service.ErrConsoleInvalidUsername},
 		{"blank username", dto.ConsoleUserCreateRequest{Username: "   ", Mode: "password", Password: "Ops-Pass-123"}, service.ErrConsoleInvalidUsername},
+		{"reserved personal-key actor prefix", dto.ConsoleUserCreateRequest{Username: "user:123", Mode: "password", Password: "Ops-Pass-123"}, service.ErrConsoleReservedUsername},
 		{"short password", dto.ConsoleUserCreateRequest{Username: "ok-name", Mode: "password", Password: "short"}, service.ErrPasswordLength},
 		{"long password", dto.ConsoleUserCreateRequest{Username: "ok-name", Mode: "password", Password: strings.Repeat("Aa1!", 20)}, service.ErrPasswordLength},
 		{"weak classes", dto.ConsoleUserCreateRequest{Username: "ok-name", Mode: "password", Password: "alllowercase"}, service.ErrPasswordClasses},
