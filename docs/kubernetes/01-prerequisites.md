@@ -55,21 +55,27 @@ docker build -t atoncooper/mind-base-app-ts:latest -f app-ts/Dockerfile .
 - **Required DNS names / 内部地址**（清单已配置）：`mysql`、`app-pay-mysql`、`mongo`、`redis`、`minio`、`postgres`、`app-ts`、`app-user`、`app-cloud`、`app-content`、`app-content-mcp`、`app-pay`、`app-sandbox`、`apisix`、`frontend`、`nginx`、`higress`。
 - **K8s 内网协议矩阵（目标拓扑）**：
 
-> **拓扑适配已内置**：K8s 与 Compose 共用 `openresty/`、`apisix/` 源配置（按 Compose 的 HTTPS 内网编写），K8s 清单在运行时做定向改写，无需手工改共享配置：APISIX 通过 `APISIX_TOPOLOGY=k8s` 让 `render-config.sh` 把 app-ts/app-user/app-cloud 的 upstream scheme、主动健康检查类型与 forward-auth 地址改为 HTTP；OpenResty 在 Pod 启动脚本里把 `nginx.conf` 的 `frontend`/`minio`/`app-cloud`/`app-user` 上游改写为 K8s 的 HTTP 端口。其余上游（app-content、app-pay 为 HTTPS）不变。修改共享网关配置时请同时检查这两处改写（见 `apisix/render-config.sh`、`deploy/k8s/30-apps/openresty.yaml`）。下表是 K8s 当前拓扑。
+> **拓扑适配已内置**：K8s 与 Compose 共用 `openresty/`、`apisix/` 源配置（按 Compose 的 HTTPS 内网编写），K8s 清单在运行时做定向改写，无需手工改共享配置：APISIX 通过 `APISIX_TOPOLOGY=k8s` 让 `render-config.sh` 把 **app-ts/app-user/app-cloud/app-content-mcp** 的 upstream scheme、主动/被动健康检查类型改为 HTTP，并把 forward-auth 地址 `https://app-user:8006` 改为 `http://app-user:8006`；OpenResty 在 Pod 启动脚本里把 `nginx.conf` 的 `frontend`/`minio`/`app-cloud`/`app-user` 上游改写为 K8s 的 HTTP 端口。其余上游（app-content、app-pay 为 HTTPS）不变。修改共享网关配置时请同时检查这两处改写（见 `apisix/render-config.sh`、`deploy/k8s/30-apps/openresty.yaml`）。下表是 K8s 当前拓扑。`deploy/docker` 也设置 `APISIX_TOPOLOGY=k8s`（其内网与 K8s 类似，app-user/app-cloud/app-ts/app-content-mcp 为明文 HTTP），因此同样享受上述改写。
 
 | 调用方 → 被调方 | 协议/地址 | 说明 |
 |---|---|---|
 | OpenResty → frontend/apisix/minio | HTTP | nginx 反代；`MINIO_PROXY_DEST=http://nginx:80` |
 | OpenResty → APISIX | HTTP/HTTPS | 与 OpenResty 配置一致 |
-| APISIX → app-ts/app-user/app-cloud/app-admin? | HTTP（app-admin 不经 APISIX） | K8s 内部 HTTP 拓扑 |
+| APISIX → app-ts/app-user/app-cloud/app-content-mcp | HTTP（app-admin 不经 APISIX） | K8s 内部 HTTP 拓扑；app-content-mcp 的 `upstream-app-content-mcp`（公开 `/mcp`、`/mcp/keys/verify`、PRM）也被改写为 http |
 | APISIX → app-content | HTTPS 8004 | TLS 加密，但当前**不校验证书**；`app-board-certs/dev-ca.crt` 只追加进 APISIX 的 cosocket trust store（`/tmp/ca-bundle.crt`），不是上游校验锚 |
 | APISIX → app-pay | HTTPS 8002 | TLS 加密，但当前**不校验证书**；`upstream-app-pay` 未写 `tls` 块，主动探活 `https_verify_certificate: false` |
 | app-ts → app-cloud/app-user/sandbox | HTTP（K8s 显式 env） | `APP_CLOUD__BASE_URL`、`APP_AUTH__BASE_URL`、`APP_USER_SETTINGS__BASE_URL`、`SANDBOX__BASE_URL` |
 | app-user → APISIX/app-cloud | HTTP（K8s 显式 env） | `APPAUTH__APP_PAY__BASE_URL=http://apisix:9080`、`APPSETTINGS__APP_CLOUD__BASE_URL=http://app-cloud:8007` |
+| app-user → app-admin | HTTP | `APPSETTINGS__USER_MCP_KEYS__ADMIN_BASE_URL=http://app-admin:8016`（个人 MCP API Key 代理，`X-Internal-Key`=`MCP_KEY_USER_MANAGE_KEY`；K8s app-admin 为明文 HTTP） |
+| app-content-mcp → app-user | HTTP | `CONTENTMCP__OAUTH__INTROSPECTION_URL=http://app-user:8006/oauth/introspect`（OAuth 2.1 RFC 7662 内省）；`CONTENTMCP__OAUTH__CLIENT_SECRET` 来自 Secret `MCP_OAUTH_RESOURCE_SERVER_SECRET` |
+| app-content-mcp → app-admin | HTTP | `CONTENTMCP__KEYSERVICE__URL=http://app-admin:8016`（动态 MCP Key 校验） |
+| app-content-mcp → APISIX | HTTP | `CONTENTMCP__UPSTREAM__BASE_URL=http://apisix:9080`（三条 internal 路由） |
 | app-cloud → app-ts/APISIX | HTTP（K8s 显式 env） | `APPCLOUD__APP_TS__BASE_URL=http://app-ts:8000`、`APPCLOUD__QUOTA__MEMBERSHIP_BASE_URL=http://apisix:9080/internal/pay` |
 | app-admin → app-cloud/app-sandbox/APISIX | HTTP | `APPADMIN__CLOUD_REVIEW__BASE_URL`、`APPADMIN__SANDBOX_ADMIN__BASE_URL`、`APPADMIN__PAY__OPS__BASE_URL` |
 | app-sandbox → MySQL/OpenSandbox | HTTP | `SANDBOX__RUNTIME__OPENSANDBOX__LIFECYCLE_BASE_URL`、`opensandbox-server` |
 | app-cloud/app-ts/app-sandbox → MinIO | HTTP `http://minio:9000` | `MINIO__SECURE=false`（`mindbase-defaults`），见 [minio.md](components/minio.md) |
+
+> **OAuth 2.1 公开 URL 提醒**：K8s 清单已为 OAuth 添加 optional `secretKeyRef` 映射（读 `mindbase-env`，来自 `.env` / `.env.k8s`）：app-user 映射 `MCP_OAUTH_ISSUER`→`APPAUTH__MCP_OAUTH__ISSUER`、`MCP_OAUTH_API_BASE_URL`→`APPAUTH__MCP_OAUTH__API_BASE_URL`、`MCP_OAUTH_AUTHORIZATION_PAGE_URL`→`APPAUTH__MCP_OAUTH__AUTHORIZATION_PAGE_URL`、`MCP_OAUTH_RESOURCE_URL`→`APPAUTH__MCP_OAUTH__RESOURCE`；app-content-mcp 映射 `MCP_OAUTH_ISSUER`→`CONTENTMCP__OAUTH__ISSUER`、`MCP_OAUTH_RESOURCE_URL`→`CONTENTMCP__OAUTH__RESOURCE_URL`、`MCP_OAUTH_RESOURCE_METADATA_URL`→`CONTENTMCP__OAUTH__RESOURCE_METADATA_URL`。缺失/为空时不注入，两边仍用 `https://localhost` 系默认值（issuer、resource、PRM、同意页均指向 localhost），外部客户端无法正确发现。对外域名部署须在 `.env` / `.env.k8s` **同时设置完整 5 项**（另含 `MCP_OAUTH_RESOURCE_SERVER_SECRET`），重建 `mindbase-env` 并重启 app-user / app-content-mcp，且保证 issuer/resource/PRM 与正式入口一致；仅改一侧会被 `iss`/`aud` 校验拒绝。
 
 ## 5. MetalLB（裸集群）
 

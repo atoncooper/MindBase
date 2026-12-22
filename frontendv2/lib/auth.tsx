@@ -107,6 +107,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAvatar(null);
       setUid(null);
       setStatus("unauthenticated");
+      // MCP OAuth 同意页自行弹出登录框并保留完整授权 query，不能跳回首页丢失参数。
+      if (window.location.pathname === "/oauth/authorize") return;
       router.replace("/");
     };
     window.addEventListener("auth:unauthorized", onUnauthorized);

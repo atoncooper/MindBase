@@ -65,6 +65,15 @@ func logoutAll(d Deps) gin.HandlerFunc {
 			apiErr(c, http.StatusInternalServerError, "服务异常，请稍后重试")
 			return
 		}
+		// OAuth grants authorized from this account must not outlive the
+		// user's decision to sign out of every device.
+		if d.OAuth != nil {
+			if err := d.OAuth.RevokeAllForUser(c.Request.Context(), uid); err != nil {
+				slog.Error("[AUTH] logout-all revoke oauth failed", "uid", uid, "err", err)
+				apiErr(c, http.StatusInternalServerError, "服务异常，请稍后重试")
+				return
+			}
+		}
 		c.JSON(http.StatusOK, authdto.Message{Message: "已退出所有设备"})
 	}
 }

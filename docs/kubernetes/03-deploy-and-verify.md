@@ -85,6 +85,8 @@ kubectl -n mind-base get events --sort-by=.lastTimestamp | tail -30
 - [ ] 入口可打开；`https://<域名>/` 首页正常；80→443 强制跳转已配置（生产必需，见 [components/openresty.md](components/openresty.md) §5）。
 - [ ] 用户注册/登录（邮箱验证码或 Google）；登录态在刷新后保持。
 - [ ] 云盘：上传文档 → 解析/向量化 → 状态 done；AI 对话带引用来源。
+- [ ] MCP OAuth 2.1（启用时）：按 [mcp-oauth.md](../architecture/mcp-oauth.md) 在 `.env` 设置完整 5 项 `MCP_OAUTH_*` 公开 URL、重建 `mindbase-env` 并重启 app-user/app-content-mcp 后，`curl -fsS https://<域名>/.well-known/oauth-authorization-server`、`curl -fsS https://<域名>/.well-known/oauth-protected-resource` 返回 JSON，且未带凭据的 `curl -i https://<域名>/mindbase/api/v1/mcp` 返回 401 + `WWW-Authenticate: Bearer resource_metadata="https://<域名>/.well-known/oauth-protected-resource"`；同意页 `/oauth/authorize` 可登录并授权。
+- [ ] MCP 个人 API Key（启用时）：登录用户端打开 `/mcp/keys`（或 `/mcp` 页「我的访问密钥」）可创建/列出/轮换/撤销仅代表本人的 Key（创建/轮换明文只显示一次）；用 `Authorization: Bearer <key>`（不需要 `X-Uid`）调 `/mindbase/api/v1/mcp` 的 `tools/list` 成功；`POST /mindbase/api/v1/mcp/keys/verify` 返回 `callerType=external`、`callerName=personal`、`uid=本人`；管理台「MCP Key」页可见该 Key（`ownerUid` 仅在 API view 中，页面以 `callerName=personal`/boundUid/createdBy 识别）；未配置 `MCP_KEY_USER_MANAGE_KEY` 时该页 503「功能未启用」，不影响管理台 Key 与 OAuth；
 - [ ] 笔记/思维导图/白板/测验：创建、保存、分享、受控预览（app-admin）。
 - [ ] 管理台：改密、分享审核、支付运营（若启用支付）、沙箱管理（若启用沙箱）。
 - [ ] AI 网关：`kubectl -n mind-base logs deploy/app-ts` 可见模型调用成功；AI 失败时先查网关地址/key。

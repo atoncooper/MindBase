@@ -246,6 +246,7 @@ function productAuditDetail(action: string, raw: string): string {
 function mcpCallerTypeLabel(value: string): string {
   if (value === "service") return "服务";
   if (value === "external") return "外部";
+  if (value === "third_party") return "第三方服务";
   return value || "-";
 }
 
@@ -255,7 +256,22 @@ const MCP_UPDATE_FIELD_LABEL: Record<string, string> = {
   expiresAt: "过期时间",
 };
 
+/** Personal (self-service) keys prefix every detail with ownerUid=<uid> user=<uid>. */
 function mcpKeyAuditDetail(action: string, raw: string): string {
+  if (!raw) return "-";
+  let ownerPrefix = "";
+  const owner = raw.match(/^ownerUid=(\d+)\s+user=(\d+)\s+/);
+  if (owner) {
+    ownerPrefix = `个人 UID ${owner[2]} · `;
+    raw = raw.slice(owner[0].length);
+  }
+  const formatted = mcpKeyAuditDetailCore(action, raw);
+  // If a branch could not parse the stripped payload, keep enough context to
+  // make the raw detail human-readable and never drop the owner attribution.
+  return ownerPrefix ? ownerPrefix + formatted : formatted;
+}
+
+function mcpKeyAuditDetailCore(action: string, raw: string): string {
   if (!raw) return "-";
   if (action === "mcp_key_create") {
     // detail = "name=... callerType=... callerName=... boundUid=<uid|none> keyPrefix=... allowedTools=<csv>"

@@ -57,6 +57,15 @@ func TestRouteParity(t *testing.T) {
 			"GET /auth/devices",
 			"GET /auth/security",
 			"POST /auth/google/bind",
+			// Built-in OAuth 2.1 authorization server (inbound MCP auth).
+			"GET /.well-known/oauth-authorization-server",
+			"GET /.well-known/openid-configuration",
+			"GET /oauth/authorize",
+			"POST /oauth/authorize",
+			"POST /oauth/introspect",
+			"POST /oauth/register",
+			"POST /oauth/revoke",
+			"POST /oauth/token",
 		}},
 		{"settings", "8015", settingsEngine, []string{
 			"GET /health",
@@ -87,6 +96,13 @@ func TestRouteParity(t *testing.T) {
 			"POST /settings/mcp/servers/:id/oauth/start",
 			"DELETE /settings/mcp/servers/:id/oauth",
 			"GET /settings/mcp/oauth/callback",
+			// Personal MCP API keys: signed-in users manage their own keys
+			// (proxy to app-admin /internal/mcp-keys/user/{uid}).
+			"GET /settings/mcp/api-keys",
+			"POST /settings/mcp/api-keys",
+			"PATCH /settings/mcp/api-keys/:keyId",
+			"POST /settings/mcp/api-keys/:keyId/rotate",
+			"POST /settings/mcp/api-keys/:keyId/revoke",
 		}},
 	}
 	for _, tc := range cases {

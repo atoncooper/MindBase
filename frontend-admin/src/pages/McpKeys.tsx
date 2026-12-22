@@ -16,6 +16,7 @@ import {
   Select,
   Space,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -40,18 +41,12 @@ import { useAuth } from "../auth";
 import { formatTime } from "../components/format";
 
 const MONO_FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-/** 绑定 UID 上限（正整数 int64 最大值），与后端校验保持一致。 */
-const UID_MAX = "9223372036854775807";
 
 const CALLER_TYPE_META: Record<McpCallerType, { label: string; color: string }> = {
   service: { label: "服务", color: "geekblue" },
-  external: { label: "外部", color: "purple" },
+  external: { label: "旧外部", color: "purple" },
+  third_party: { label: "旧第三方", color: "cyan" },
 };
-
-const CALLER_TYPE_OPTIONS: { value: McpCallerType; label: string }[] = [
-  { value: "service", label: "服务（service）" },
-  { value: "external", label: "外部（external）" },
-];
 
 const STATUS_META: Record<McpKeyStatus, { label: string; color: string }> = {
   active: { label: "启用中", color: "green" },
@@ -130,20 +125,21 @@ function expiryRules(original: Dayjs | null): Rule[] {
 /** 服务调用方：必填，小写字母 / 数字及 . _ -，以字母或数字开头，1..64 字符。 */
 function validateServiceCallerName(_: unknown, value: string | undefined): Promise<void> {
   const v = (value ?? "").trim();
-  if (!v) return Promise.reject(new Error("服务调用方必须填写服务名"));
+  if (!v) return Promise.reject(new Error("必须填写调用方服务名"));
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(v)) {
     return Promise.reject(new Error("仅小写字母、数字及 . _ -，以字母或数字开头，不超过 64 个字符"));
   }
   return Promise.resolve();
 }
 
-/** 外部调用方：必须绑定正整数 int64 UID（字符串提交，避免大整数精度丢失）。 */
-function validateBoundUid(_: unknown, value: string | undefined): Promise<void> {
-  const v = (value ?? "").trim();
-  if (!v) return Promise.reject(new Error("外部调用方必须绑定用户 UID"));
-  if (!/^[1-9]\d{0,18}$/.test(v)) return Promise.reject(new Error("UID 应为正整数"));
-  if (v.length === 19 && v > UID_MAX) return Promise.reject(new Error("UID 超出 int64 范围"));
-  return Promise.resolve();
+
+function isServiceKey(row: McpKey): boolean {
+  return row.callerType === "service" && !row.boundUid && !row.ownerUid;
+}
+
+function isLegacyKey(row: McpKey): boolean {
+  return !isServiceKey(row) && !(row.callerType === "external" && row.callerName === "personal" &&
+    row.ownerUid && String(row.ownerUid) === row.boundUid);
 }
 
 function callerTypeText(value: McpCallerType): string {
@@ -285,9 +281,7 @@ function ToolTags({ tools }: { tools: string[] | null | undefined }) {
 
 interface CreateFormValues {
   name: string;
-  callerType: McpCallerType;
   callerName?: string;
-  boundUid?: string;
   allowedTools: string[];
   expiresAt?: Dayjs | null;
 }
@@ -300,9 +294,7 @@ interface EditFormValues {
 
 const CREATE_DEFAULTS: CreateFormValues = {
   name: "",
-  callerType: "service",
   callerName: "",
-  boundUid: "",
   allowedTools: [],
   expiresAt: null,
 };
@@ -344,7 +336,7 @@ export default function McpKeys() {
   const [pageSize, setPageSize] = useState(10);
 
   // 服务端筛选：调用方 / 状态 / 工具即时生效；关键字按回车或「查询」生效。
-  const [fCallerType, setFCallerType] = useState<McpCallerType | undefined>(undefined);
+  const [scope, setScope] = useState<"all" | "service" | "personal" | "legacy">("all");
   const [fStatus, setFStatus] = useState<McpKeyStatus | undefined>(undefined);
   const [fTool, setFTool] = useState<string | undefined>(undefined);
   const [fQ, setFQ] = useState("");
@@ -368,8 +360,6 @@ export default function McpKeys() {
 
   const [createForm] = Form.useForm<CreateFormValues>();
   const [editForm] = Form.useForm<EditFormValues>();
-  const watchedCallerType = Form.useWatch("callerType", createForm) as McpCallerType | undefined;
-  const createCallerType = watchedCallerType ?? "service";
   const editOriginalExpiry = editTarget?.expiresAt ? dayjs(editTarget.expiresAt) : null;
 
   // 列表加载：viewer 与 admin 均可读取（GET）；筛选与刷新均以服务端结果为准。
@@ -420,11 +410,6 @@ export default function McpKeys() {
     setPage(1);
   };
 
-  const onCallerTypeChange = (value: McpCallerType | undefined) => {
-    setFCallerType(value);
-    applyFilters({ callerType: value, q: fQ.trim() || undefined });
-  };
-
   const onStatusChange = (value: McpKeyStatus | undefined) => {
     setFStatus(value);
     applyFilters({ status: value, q: fQ.trim() || undefined });
@@ -449,7 +434,7 @@ export default function McpKeys() {
   };
 
   const resetFilters = () => {
-    setFCallerType(undefined);
+    setScope("all");
     setFStatus(undefined);
     setFTool(undefined);
     setFQ("");
@@ -457,7 +442,14 @@ export default function McpKeys() {
     setPage(1);
   };
 
-  const hasActiveFilters = Boolean(applied.callerType || applied.status || applied.tool || applied.q);
+  const hasActiveFilters = Boolean(scope !== "all" || applied.status || applied.tool || applied.q);
+
+  const groups = {
+    all: items,
+    service: items.filter(isServiceKey),
+    personal: items.filter((row) => !isServiceKey(row) && !isLegacyKey(row)),
+    legacy: items.filter(isLegacyKey),
+  };
 
   const openCreate = () => {
     createForm.resetFields();
@@ -473,14 +465,12 @@ export default function McpKeys() {
     const values = await createForm.validateFields().catch(() => null);
     if (!values) return;
     const callerName = values.callerName?.trim() ?? "";
-    const boundUid = values.boundUid?.trim() ?? "";
     const body: McpKeyCreateBody = {
       name: values.name.trim(),
-      callerType: values.callerType,
+      callerType: "service",
+      callerName,
       allowedTools: values.allowedTools ?? [],
     };
-    if (callerName) body.callerName = callerName;
-    if (values.callerType === "external" && boundUid) body.boundUid = boundUid;
     if (values.expiresAt) body.expiresAt = values.expiresAt.toISOString();
     setSaving(true);
     try {
@@ -675,7 +665,7 @@ export default function McpKeys() {
       key: "caller",
       width: 180,
       render: (_, row) => {
-        const meta = CALLER_TYPE_META[row.callerType];
+        const meta = row.ownerUid ? { label: "个人", color: "purple" } : CALLER_TYPE_META[row.callerType];
         return (
           <div>
             <Tooltip title={`调用方类型：${row.callerType}`}>
@@ -714,6 +704,7 @@ export default function McpKeys() {
       dataIndex: "status",
       width: 140,
       render: (v: McpKeyStatus, row) => {
+        if (v !== "revoked" && isLegacyKey(row)) return <Tag color="orange">旧密钥，需迁移</Tag>;
         const meta = STATUS_META[v] ?? { label: v, color: "default" };
         return (
           <Space size={2} direction="vertical">
@@ -785,12 +776,15 @@ export default function McpKeys() {
             </Tooltip>
           );
         }
+        if (isLegacyKey(row)) {
+          return <Button size="small" type="link" danger onClick={() => openRevoke(row)}>吊销</Button>;
+        }
         return (
           <Space size={2} wrap>
             <Button size="small" type="link" onClick={() => openEdit(row)}>
               编辑
             </Button>
-            {row.status === "active" ? (
+            {row.status === "active" && isServiceKey(row) ? (
               <Button size="small" type="link" onClick={() => openRotate(row)}>
                 轮换
               </Button>
@@ -809,18 +803,25 @@ export default function McpKeys() {
 
   return (
     <div>
-      <Alert
-        type="info"
-        showIcon
-        style={{ marginBottom: 16 }}
-        message="MCP API Key 管理"
-        description={
-          isAdmin
-            ? "用于签发调用内容域 MCP 工具（board / note / quiz）的访问密钥。完整密钥仅在创建或轮换成功时显示一次，请立即保存；禁用、启用、轮换与吊销等操作均记入审计日志。"
-            : "当前为只读角色（viewer），可查看密钥清单与调用策略；创建、编辑、禁用/启用、轮换与吊销需管理员（admin）。"
-        }
-      />
-
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+        <Typography.Title level={4} style={{ margin: 0 }}>MCP 访问密钥</Typography.Title>
+        {isAdmin ? (
+          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建服务密钥</Button>
+        ) : <Tag>只读</Tag>}
+      </div>
+      <Tabs activeKey={scope} onChange={(key) => { setScope(key as keyof typeof groups); setPage(1); }}
+        items={[
+          { key: "all", label: `全部 (${items.length})` },
+          { key: "service", label: `内部服务 (${groups.service.length})` },
+          { key: "personal", label: `用户个人 (${groups.personal.length})` },
+          { key: "legacy", label: `旧密钥 (${groups.legacy.length})` },
+        ]} />
+      <Typography.Paragraph type="secondary">
+        {scope === "personal" ? "用户自行授权第三方客户端，仅能访问本人数据。个人密钥只能由本人创建和轮换。"
+          : scope === "legacy" ? "旧密钥已无法通过校验。请让用户创建个人密钥，或为内网调用方重新签发服务密钥。"
+          : scope === "service" ? "内网服务通过 apikey 和 X-Uid 调用 MCP。请按服务分配密钥，并只授予所需的工具权限。"
+          : "管理员为内网服务签发密钥。第三方客户端由用户在「我的访问密钥」中授权。"}
+      </Typography.Paragraph>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           allowClear
@@ -830,15 +831,6 @@ export default function McpKeys() {
           onChange={(e) => onKeywordChange(e.target.value)}
           onPressEnter={queryByKeyword}
           style={{ width: 280 }}
-        />
-        <Select
-          allowClear
-          placeholder="调用方类型"
-          aria-label="按调用方类型筛选"
-          value={fCallerType}
-          onChange={onCallerTypeChange}
-          options={CALLER_TYPE_OPTIONS}
-          style={{ width: 160 }}
         />
         <Select
           allowClear
@@ -864,11 +856,6 @@ export default function McpKeys() {
           查询
         </Button>
         <Button onClick={resetFilters}>重置</Button>
-        {isAdmin ? (
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-            新建密钥
-          </Button>
-        ) : null}
         <Button
           icon={<ReloadOutlined />}
           aria-label="刷新 MCP API Key 列表"
@@ -881,7 +868,7 @@ export default function McpKeys() {
       <Table<McpKey>
         rowKey="keyId"
         columns={columns}
-        dataSource={items}
+        dataSource={groups[scope]}
         loading={loading}
         scroll={{ x: isAdmin ? 1860 : 1600 }}
         locale={{ emptyText: hasActiveFilters ? "没有符合筛选条件的 API Key" : "暂无 MCP API Key" }}
@@ -900,9 +887,9 @@ export default function McpKeys() {
 
       {isAdmin ? (
         <>
-          {/* 新建密钥 */}
+          {/* 新建服务密钥 */}
           <Modal
-            title="新建 MCP API Key"
+            title="新建内部服务密钥"
             open={createOpen}
             width={680}
             onOk={() => void submitCreate()}
@@ -917,8 +904,8 @@ export default function McpKeys() {
               type="info"
               showIcon
               style={{ marginBottom: 16 }}
-              message="完整密钥仅在创建成功时展示一次"
-              description="创建后服务端只保存密钥摘要，关闭结果窗口后无法再次查看明文；请立即复制并妥善保管。"
+              message="仅供内网服务使用，调用时需携带 apikey 和 X-Uid"
+              description="第三方客户端请由用户在「我的访问密钥」中创建个人密钥。服务密钥明文仅展示一次。"
             />
             <Form<CreateFormValues>
               form={createForm}
@@ -936,63 +923,15 @@ export default function McpKeys() {
                       { max: 64, message: "名称不能超过 64 个字符" },
                     ]}
                   >
-                    <Input placeholder="例如：第三方笔记助手 / 内部检索服务" maxLength={64} />
+                    <Input placeholder="例如：内部检索服务" maxLength={64} />
                   </Form.Item>
                 </Col>
                 <Col xs={24} sm={12}>
-                  <Form.Item
-                    name="callerType"
-                    label="调用方类型"
-                    extra="service 供内部服务调用（需填写服务名）；external 供外部客户端调用（可绑定用户 UID）。"
-                    rules={[{ required: true, message: "请选择调用方类型" }]}
-                  >
-                    <Select options={CALLER_TYPE_OPTIONS} />
+                  <Form.Item name="callerName" label="内部服务名"
+                    rules={[{ required: true, whitespace: true, message: "请填写内部服务名" }, { validator: validateServiceCallerName }]}>
+                    <Input placeholder="例如 app-ts" maxLength={64} />
                   </Form.Item>
                 </Col>
-                <Col xs={24} sm={12}>
-                  <Form.Item
-                    name="callerName"
-                    label={createCallerType === "service" ? "调用方服务名" : "调用方名称"}
-                    extra={
-                      createCallerType === "service"
-                        ? "必填：内部服务标识，小写字母 / 数字及 . _ -，以字母或数字开头，例如 app-ts。"
-                        : "选填：外部客户端名称，不超过 64 个字符；留空时服务端默认记为 external。"
-                    }
-                    rules={
-                      createCallerType === "service"
-                        ? [
-                            { required: true, whitespace: true, message: "服务调用方必须填写服务名" },
-                            { validator: validateServiceCallerName },
-                          ]
-                        : [{ max: 64, message: "调用方名称不能超过 64 个字符" }]
-                    }
-                  >
-                    <Input
-                      placeholder={createCallerType === "service" ? "例如：app-ts / note-agent" : "选填，默认 external"}
-                      maxLength={64}
-                    />
-                  </Form.Item>
-                </Col>
-                {createCallerType === "external" ? (
-                  <Col xs={24} sm={12}>
-                    <Form.Item
-                      name="boundUid"
-                      label="绑定用户 UID"
-                      extra="外部调用方必填：绑定用户的正整数 UID（以字符串提交，避免大整数精度丢失），仅可访问该用户的资源。"
-                      rules={[
-                        { required: true, whitespace: true, message: "外部调用方必须绑定用户 UID" },
-                        { validator: validateBoundUid },
-                      ]}
-                    >
-                      <Input
-                        placeholder="例如 233830818118639616"
-                        inputMode="numeric"
-                        maxLength={19}
-                        autoComplete="off"
-                      />
-                    </Form.Item>
-                  </Col>
-                ) : null}
                 <Col span={24}>
                   <Form.Item
                     name="allowedTools"
@@ -1132,7 +1071,7 @@ export default function McpKeys() {
               showIcon
               style={{ marginBottom: 12 }}
               message="吊销为不可恢复操作"
-              description="吊销后该密钥不可恢复：不能编辑、启用或轮换；使用该密钥的调用方会在校验缓存过期后鉴权失败（默认最长约 15 秒）。如需恢复访问，只能新建密钥。"
+              description="吊销后该密钥不可恢复：不能编辑、启用或轮换；使用该密钥的调用方会在校验缓存过期后鉴权失败（默认最长约 15 秒）。如需恢复访问，只能新建服务密钥。"
             />
             {revokeTarget ? (
               <Typography.Paragraph style={{ marginBottom: 12 }}>
@@ -1178,6 +1117,11 @@ export default function McpKeys() {
                   message="请立即复制并妥善保存密钥"
                   description="完整密钥仅在此处展示一次，关闭后无法再次查看；服务端只保存密钥摘要。请勿将密钥写入代码仓库、日志、聊天记录或工单；如疑似泄露，请立即轮换或吊销。"
                 />
+                {secretResult.key.callerName === "app-ts" && (
+                  <Typography.Paragraph>
+                    Docker Compose 部署时，将密钥填入 .env 的 <Typography.Text code>CONTENT_MCP_APP_TS_KEY</Typography.Text>，再重建 app-ts。
+                  </Typography.Paragraph>
+                )}
                 <Descriptions size="small" column={1} bordered style={{ marginBottom: 12 }}>
                   <Descriptions.Item label="名称">{secretResult.key.name}</Descriptions.Item>
                   <Descriptions.Item label="密钥前缀">

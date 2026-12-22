@@ -216,12 +216,20 @@ func main() {
 	// database and therefore always wired.
 	consoleUsers := service.NewConsoleUserService()
 	// MCP API key management (mcp_api_keys) rides on the shared mind_base
-	// database and is therefore always wired. The internal verify endpoint
-	// fails closed (503) until APPADMIN__MCP__VERIFY_KEY is set.
+	// database and is therefore always wired. Verify and issue use separate
+	// internal credentials; each endpoint fails closed (503) until its key is set.
 	mcpKeys := service.NewMcpKeyService()
 	if strings.TrimSpace(cfg.MCP.VerifyKey) == "" {
 		slog.Warn("[MCP] verify key empty — /internal/mcp-keys/verify answers 503 " +
 			"(set APPADMIN__MCP__VERIFY_KEY to enable dynamic MCP key verification)")
+	}
+	if strings.TrimSpace(cfg.MCP.IssueKey) == "" {
+		slog.Warn("[MCP] issue key empty — /internal/mcp-keys/issue answers 503 " +
+			"(set APPADMIN__MCP__ISSUE_KEY to enable programmable MCP key issuance)")
+	}
+	if strings.TrimSpace(cfg.MCP.UserManageKey) == "" {
+		slog.Warn("[MCP] user manage key empty — /internal/mcp-keys/user/:uid/* answers 503 " +
+			"(set APPADMIN__MCP__USER_MANAGE_KEY to enable personal MCP key management)")
 	}
 
 	handler := router.New(cfg, router.Deps{

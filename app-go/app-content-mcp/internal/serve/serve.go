@@ -176,11 +176,12 @@ func RateLimit(l *rate.Limiter) func(http.Handler) http.Handler {
 }
 
 // RateLimitByUID applies a per-identity token bucket AFTER auth: the key is
-// the acting uid from the identity context (service mode) or the configured
-// fixed uid (bearer mode). The global limiter above protects the process; this
-// one keeps one tenant from consuming the whole shared budget. rps/burst <= 0
-// disables the limiter. Map entries are bounded by the number of uids seen;
-// a single-user/per-tenant MCP deployment does not need eviction.
+// the acting uid from the identity context (service mode, or an admin-issued
+// external key's boundUid) or the configured fixed uid (static bearer mode).
+// The global limiter above protects the process; this one keeps one tenant
+// from consuming the whole shared budget. rps/burst <= 0 disables the limiter.
+// Map entries are bounded by the number of uids seen; a single-user/per-tenant
+// MCP deployment does not need eviction.
 func RateLimitByUID(rps float64, burst int, defaultUID int64) func(http.Handler) http.Handler {
 	if rps <= 0 || burst <= 0 {
 		return func(next http.Handler) http.Handler { return next }

@@ -39,6 +39,9 @@ type Deps struct {
 	IPGuard      *service.FixedWindowLimiter
 	RateLimits   *service.RateLimits
 	Google       *service.GoogleService
+	// OAuth is the built-in OAuth 2.1 authorization server for the public
+	// app-content-mcp endpoint; nil/disabled answers OAuth routes with 503.
+	OAuth *service.OAuthProvider
 }
 
 // New builds the engine.
@@ -84,6 +87,7 @@ func New(d Deps) *gin.Engine {
 	registerInternalAuth(e, d)
 	registerInternalUser(e, d)
 	registerAuth(e, d)
+	registerOAuth(e, d)
 	return e
 }
 

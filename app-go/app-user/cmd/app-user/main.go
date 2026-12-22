@@ -166,6 +166,17 @@ func main() {
 	verification := authservice.NewVerification(cfgAuth,
 		authservice.NewEmailService(cfgAuth), authSvc)
 
+	// Built-in OAuth 2.1 authorization server for the public app-content-mcp
+	// endpoint. A broken static client config fails startup fast; an unset
+	// resource-server secret only disables introspection (with a warning).
+	oauthProvider, err := authservice.NewOAuthProvider(cfgAuth.MCPOAuth, gdb)
+	if err != nil {
+		fatal("init mcp oauth provider", err)
+	}
+	if cfgAuth.MCPOAuth.Enabled && !oauthProvider.IntrospectionClientConfigured() {
+		slog.Warn("[MCP_OAUTH] resource-server client secret missing; /oauth/introspect will reject app-content-mcp (set MCP_OAUTH_RESOURCE_SERVER_SECRET)")
+	}
+
 	authEngine := authrouter.New(authrouter.Deps{
 		Cfg: cfgAuth,
 		Health: func(ctx context.Context) error {
@@ -187,6 +198,7 @@ func main() {
 		IPGuard:      ipGuard,
 		RateLimits:   rateLimits,
 		Google:       googleSvc,
+		OAuth:        oauthProvider,
 	})
 
 	// ── settings domain (preferences / avatar / Coding Plan). ──
@@ -211,11 +223,19 @@ func main() {
 	// Per-user MCP connections: user configuration (settings domain), shared
 	// AES cipher, consumed by app-ts over the internal M2M face.
 	mcpServers := settingsservice.NewMCPService(gdb, cipher, cfgSettings.MCP)
+	// Personal MCP API keys: the user settings face proxies to app-admin's
+	// internal per-user endpoints using the service credential X-Internal-Key.
+	// An empty admin_base_url/admin_key leaves the feature disabled (503).
+	userMCPKeys := settingsservice.NewUserMCPKeysService(cfgSettings.UserMCPKeys)
+	if !userMCPKeys.Enabled() {
+		slog.Warn("[MCP_USER_KEYS] personal MCP API key client disabled (settings.user_mcp_keys.admin_base_url/admin_key missing)")
+	}
 	settingsEngine := settingsrouter.New(settingsrouter.Deps{
 		Cfg:            cfgSettings,
 		Svc:            settingsSvc,
 		CodingPlans:    codingPlans,
 		MCP:            mcpServers,
+		UserMCPKeys:    userMCPKeys,
 		InternalAPIKey: cfgAuth.Internal.APIKey,
 	})
 

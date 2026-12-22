@@ -84,7 +84,7 @@ spec:
             - name: PAY_INTERNAL_KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: PAY_INTERNAL_KEY, optional: true }
-            # 部署拓扑：K8s 内 app-ts/app-user/app-cloud 为明文 HTTP（其余上游仍 HTTPS/HTTP 不变）。
+            # 部署拓扑：K8s 内 app-ts/app-user/app-cloud/app-content-mcp 为明文 HTTP（其余上游仍 HTTPS/HTTP 不变）。
             # render-config.sh 按此把对应 upstream 的 scheme、主动健康检查类型与
             # forward-auth 地址改写为 HTTP；默认 compose 保持 HTTPS。
             - name: APISIX_TOPOLOGY

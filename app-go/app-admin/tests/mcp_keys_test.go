@@ -151,6 +151,7 @@ type mcpKeyView struct {
 	KeyPrefix    string   `json:"keyPrefix"`
 	AllowedTools []string `json:"allowedTools"`
 	BoundUID     *string  `json:"boundUid"`
+	OwnerUID     *int64   `json:"ownerUid,omitempty"`
 	Status       string   `json:"status"`
 	ExpiresAt    *string  `json:"expiresAt"`
 	RotatedFrom  *string  `json:"rotatedFrom"`
@@ -316,10 +317,10 @@ func TestMcpKeysLifecycleAndAudit(t *testing.T) {
 		`{"name":"x","callerType":"service","callerName":"svc","allowedTools":["list_boards"]}`)
 	mcpRequireDetail(t, w, http.StatusForbidden, "admin role required", "viewer create")
 
-	// Create an external key bound to a uid above 2^53 (must travel as a string).
+	// Create a service key without a bound user.
 	w = env.adminDo(t, http.MethodPost, "/api/mcp-keys",
-		`{"name":"Partner Key","callerType":"external","allowedTools":["list_boards","get_board","list_boards"],"boundUid":"9007199254740993"}`)
-	mcpRequireStatus(t, w, http.StatusCreated, "create external key")
+		`{"name":"Partner Key","callerType":"service","callerName":"partner","allowedTools":["list_boards","get_board","list_boards"]}`)
+	mcpRequireStatus(t, w, http.StatusCreated, "create service key")
 	createBody := w.Body.String()
 	var created mcpKeyCreated
 	decodeJSON(t, createBody, &created)
@@ -334,14 +335,14 @@ func TestMcpKeysLifecycleAndAudit(t *testing.T) {
 	if ext.KeyPrefix != extSecret[:12] {
 		t.Fatalf("keyPrefix = %q, want first 12 chars of secret", ext.KeyPrefix)
 	}
-	if ext.Name != "Partner Key" || ext.CallerType != "external" || ext.CallerName != "external" {
-		t.Fatalf("external key metadata: %+v", ext)
+	if ext.Name != "Partner Key" || ext.CallerType != "service" || ext.CallerName != "partner" {
+		t.Fatalf("service key metadata: %+v", ext)
 	}
 	if len(ext.AllowedTools) != 2 || ext.AllowedTools[0] != "list_boards" || ext.AllowedTools[1] != "get_board" {
 		t.Fatalf("allowedTools must be trimmed/deduped: %+v", ext.AllowedTools)
 	}
-	if ext.BoundUID == nil || *ext.BoundUID != "9007199254740993" {
-		t.Fatalf("boundUid must round-trip as a string: %+v", ext.BoundUID)
+	if ext.BoundUID != nil {
+		t.Fatalf("service key must not bind a uid: %+v", ext.BoundUID)
 	}
 	if ext.Status != "active" || ext.ExpiresAt != nil || ext.RotatedFrom != nil ||
 		ext.LastUsedAt != nil || ext.RevokedAt != nil {
@@ -364,7 +365,7 @@ func TestMcpKeysLifecycleAndAudit(t *testing.T) {
 	if row.KeyHash != extHash || row.KeyPrefix != ext.KeyPrefix {
 		t.Fatalf("stored credential material mismatch: hash=%q prefix=%q", row.KeyHash, row.KeyPrefix)
 	}
-	if row.BoundUID == nil || *row.BoundUID != 9007199254740993 {
+	if row.BoundUID != nil {
 		t.Fatalf("stored bound_uid = %+v", row.BoundUID)
 	}
 	if row.AllowedTools != `["list_boards","get_board"]` {
@@ -385,8 +386,8 @@ func TestMcpKeysLifecycleAndAudit(t *testing.T) {
 	}
 	createDetail := mcpAuditDetail(createAudit)
 	for _, want := range []string{
-		"name=Partner Key", "callerType=external", "callerName=external",
-		"boundUid=9007199254740993", "keyPrefix=" + ext.KeyPrefix,
+		"name=Partner Key", "callerType=service", "callerName=partner",
+		"boundUid=none", "keyPrefix=" + ext.KeyPrefix,
 		"allowedTools=list_boards,get_board",
 	} {
 		if !strings.Contains(createDetail, want) {
@@ -399,16 +400,16 @@ func TestMcpKeysLifecycleAndAudit(t *testing.T) {
 		}
 	}
 
-	// Create a service key: numeric boundUid is accepted and returned as a string.
+	// Create a second service key.
 	w = env.adminDo(t, http.MethodPost, "/api/mcp-keys",
-		`{"name":"Service Key","callerType":"service","callerName":"content-mcp","allowedTools":["list_boards","get_quiz"],"boundUid":12345}`)
+		`{"name":"Service Key","callerType":"service","callerName":"content-mcp","allowedTools":["list_boards","get_quiz"]}`)
 	mcpRequireStatus(t, w, http.StatusCreated, "create service key")
 	var svcCreated mcpKeyCreated
 	decodeJSON(t, w.Body.String(), &svcCreated)
 	svc, svcSecret := svcCreated.Key, svcCreated.Secret
 	secrets = append(secrets, svcSecret)
 	hashes = append(hashes, mcpSHA256Hex(svcSecret))
-	if svc.CallerType != "service" || svc.CallerName != "content-mcp" || svc.BoundUID == nil || *svc.BoundUID != "12345" {
+	if svc.CallerType != "service" || svc.CallerName != "content-mcp" || svc.BoundUID != nil {
 		t.Fatalf("service key metadata: %+v", svc)
 	}
 
@@ -439,13 +440,13 @@ func TestMcpKeysLifecycleAndAudit(t *testing.T) {
 
 	// Verify (first valid call): metadata returned, lastUsedAt persisted.
 	vv := env.mustVerifyValid(t, extSecret)
-	if vv.KeyID != ext.KeyID || vv.CallerType != "external" || vv.CallerName != "external" {
+	if vv.KeyID != ext.KeyID || vv.CallerType != "service" || vv.CallerName != "partner" {
 		t.Fatalf("verify metadata: %+v", vv)
 	}
 	if len(vv.AllowedTools) != 2 || vv.AllowedTools[0] != "list_boards" || vv.AllowedTools[1] != "get_board" {
 		t.Fatalf("verify allowedTools: %+v", vv.AllowedTools)
 	}
-	if vv.BoundUID == nil || *vv.BoundUID != "9007199254740993" || vv.ExpiresAt != nil || vv.LastUsedAt == nil {
+	if vv.BoundUID != nil || vv.ExpiresAt != nil || vv.LastUsedAt == nil {
 		t.Fatalf("verify nullable fields: %+v", vv)
 	}
 	firstLastUsed := *vv.LastUsedAt
@@ -464,7 +465,7 @@ func TestMcpKeysLifecycleAndAudit(t *testing.T) {
 	}
 	// Service key verify reports boundUid as a string too.
 	svcVerify := env.mustVerifyValid(t, svcSecret)
-	if svcVerify.KeyID != svc.KeyID || svcVerify.BoundUID == nil || *svcVerify.BoundUID != "12345" {
+	if svcVerify.KeyID != svc.KeyID || svcVerify.BoundUID != nil {
 		t.Fatalf("service verify metadata: %+v", svcVerify)
 	}
 
@@ -554,7 +555,7 @@ func TestMcpKeysLifecycleAndAudit(t *testing.T) {
 		t.Fatalf("disable audits: %+v", disables)
 	}
 	disableDetail := mcpAuditDetail(disables[0])
-	if !strings.Contains(disableDetail, "name=Renamed Key 2 callerType=external callerName=external keyPrefix="+ext.KeyPrefix) {
+	if !strings.Contains(disableDetail, "name=Renamed Key 2 callerType=service callerName=partner keyPrefix="+ext.KeyPrefix) {
 		t.Fatalf("disable audit detail = %q", disableDetail)
 	}
 	w = env.adminDo(t, http.MethodPost, "/api/mcp-keys/"+ext.KeyID+"/disable", "")
@@ -576,7 +577,7 @@ func TestMcpKeysLifecycleAndAudit(t *testing.T) {
 	if len(enables) != 1 || enables[0].TargetID == nil || *enables[0].TargetID != ext.KeyID {
 		t.Fatalf("enable audits: %+v", enables)
 	}
-	if !strings.Contains(mcpAuditDetail(enables[0]), "name=Renamed Key 2 callerType=external callerName=external keyPrefix="+ext.KeyPrefix) {
+	if !strings.Contains(mcpAuditDetail(enables[0]), "name=Renamed Key 2 callerType=service callerName=partner keyPrefix="+ext.KeyPrefix) {
 		t.Fatalf("enable audit detail = %q", mcpAuditDetail(enables[0]))
 	}
 	w = env.adminDo(t, http.MethodPost, "/api/mcp-keys/"+ext.KeyID+"/enable", "")
@@ -619,8 +620,8 @@ func TestMcpKeysLifecycleAndAudit(t *testing.T) {
 	if newKey.RotatedFrom == nil || *newKey.RotatedFrom != ext.KeyID {
 		t.Fatalf("rotatedFrom = %+v, want %q", newKey.RotatedFrom, ext.KeyID)
 	}
-	if newKey.Name != "Renamed Key 2" || newKey.CallerType != "external" || newKey.CallerName != "external" ||
-		newKey.BoundUID == nil || *newKey.BoundUID != "9007199254740993" {
+	if newKey.Name != "Renamed Key 2" || newKey.CallerType != "service" || newKey.CallerName != "partner" ||
+		newKey.BoundUID != nil {
 		t.Fatalf("rotated metadata not inherited: %+v", newKey)
 	}
 	if len(newKey.AllowedTools) != 1 || newKey.AllowedTools[0] != "get_board" {
@@ -984,7 +985,7 @@ func TestMcpKeyVerifyNotConfigured(t *testing.T) {
 // ── validation, filters and authorization ────────────────────────────────
 
 func TestMcpKeyValidationAndAccess(t *testing.T) {
-	env := newMcpKeyEnv(t, "internal-verify-secret")
+	env := newPersonalMcpKeyEnv(t)
 
 	invalidCreates := []struct{ name, body string }{
 		{"empty object", `{}`},
@@ -1038,24 +1039,17 @@ func TestMcpKeyValidationAndAccess(t *testing.T) {
 	}
 
 	// Valid service key: trimmed fields, deduped tools, a pattern-valid but
-	// unknown tool name accepted, boundUid accepted as a padded string.
-	keySvc, _ := env.mustCreate(t, `{"name":"  Service Key  ","callerType":"service","callerName":" svc-a ","allowedTools":["list_boards","future_tool_1","list_boards"],"boundUid":" 42 "}`)
-	if keySvc.Name != "Service Key" || keySvc.CallerName != "svc-a" || keySvc.BoundUID == nil || *keySvc.BoundUID != "42" {
+	// unknown tool name accepted.
+	keySvc, _ := env.mustCreate(t, `{"name":"  Service Key  ","callerType":"service","callerName":" svc-a ","allowedTools":["list_boards","future_tool_1","list_boards"]}`)
+	if keySvc.Name != "Service Key" || keySvc.CallerName != "svc-a" || keySvc.BoundUID != nil {
 		t.Fatalf("service key normalization: %+v", keySvc)
 	}
 	if len(keySvc.AllowedTools) != 2 || keySvc.AllowedTools[0] != "list_boards" || keySvc.AllowedTools[1] != "future_tool_1" {
 		t.Fatalf("service key tools: %+v", keySvc.AllowedTools)
 	}
 
-	// Valid external keys: custom callerName, default callerName, numeric uid.
-	keyExt, _ := env.mustCreate(t, `{"name":"Partner A Key","callerType":"external","callerName":"Partner A","allowedTools":["get_board"],"boundUid":9007199254740993}`)
-	if keyExt.CallerName != "Partner A" || keyExt.BoundUID == nil || *keyExt.BoundUID != "9007199254740993" {
-		t.Fatalf("external key with custom callerName: %+v", keyExt)
-	}
-	keyExtDefault, extDefaultSecret := env.mustCreate(t, `{"name":"External Default","callerType":"external","allowedTools":["list_boards"],"boundUid":"7"}`)
-	if keyExtDefault.CallerName != "external" || keyExtDefault.BoundUID == nil || *keyExtDefault.BoundUID != "7" {
-		t.Fatalf("external default callerName/boundUid: %+v", keyExtDefault)
-	}
+	keyExt, _, _ := env.personalCreate(t, "9007199254740993", `{"name":"Partner A Key","allowedTools":["get_board"]}`)
+	keyExtDefault, extDefaultSecret, _ := env.personalCreate(t, "7", `{"name":"External Default","allowedTools":["list_boards"]}`)
 
 	// 64-character name, 64 tools and a future expiry are accepted.
 	exp64 := time.Now().Add(24 * time.Hour).Truncate(time.Second)
@@ -1234,5 +1228,22 @@ func TestMcpKeyValidationAndAccess(t *testing.T) {
 	}
 	if after := len(mcpAuditRows(t, "mcp_key_enable")); after != beforeEnables {
 		t.Fatalf("idempotent enable must not add audit rows: before=%d after=%d", beforeEnables, after)
+	}
+}
+
+func TestMcpLegacyIdentitiesCannotVerifyOrRotate(t *testing.T) {
+	env := newMcpKeyEnv(t, "internal-verify-secret")
+	for _, fields := range []map[string]any{
+		{"caller_type": "third_party"},
+		{"caller_type": "external", "caller_name": "personal", "bound_uid": 42},
+		{"caller_type": "external", "caller_name": "personal", "owner_uid": 7, "bound_uid": 42},
+		{"bound_uid": 42},
+	} {
+		key, secret := env.mustCreate(t, `{"name":"Legacy","callerType":"service","callerName":"svc","allowedTools":["list_notes"]}`)
+		if err := mysql.DB.Model(&model.McpAPIKey{}).Where("key_id = ?", key.KeyID).Updates(fields).Error; err != nil {
+			t.Fatal(err)
+		}
+		env.mustVerifyInvalid(t, secret, "disabled")
+		mcpRequireStatus(t, env.adminDo(t, http.MethodPost, "/api/mcp-keys/"+key.KeyID+"/rotate", `{}`), http.StatusBadRequest, "reject legacy rotation")
 	}
 }

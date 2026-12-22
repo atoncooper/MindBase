@@ -8,6 +8,7 @@ x-defaults: &defaults
 services:
 
   openresty:
+    mem_limit: 160m
     profiles: ["", "standalone", "storage", "full"]
     image: openresty/openresty:1.27.1.2-alpine
     container_name: mind-base-openresty
@@ -54,11 +55,14 @@ services:
           - nginx
 
   higress-tls:
+    mem_limit: 32m
     image: openresty/openresty:1.27.1.2-alpine
     container_name: mind-base-higress-tls
-    profiles: ["ai", "full"]
+    profiles: ["", "ai", "full"]
     network_mode: "service:higress"
     depends_on:
+      cert-gen:
+        condition: service_completed_successfully
       higress:
         condition: service_started
     volumes:
@@ -67,6 +71,7 @@ services:
     restart: unless-stopped
 
   apisix:
+    mem_limit: 256m
     <<: *defaults
     image: atoncooper/mind-base-apisix:latest
     pull_policy: never  # 本地构建产物；不从镜像仓库拉取
@@ -114,11 +119,18 @@ services:
       start_period: 15s
 
   higress:
+    mem_limit: 896m
     <<: *defaults
     image: higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/all-in-one:latest
     container_name: mind-base-higress
-    profiles: ["ai", "full"]
+    profiles: ["", "ai", "full"]
+    cpus: 2.0
     environment:
+      - GATEWAY_CONCURRENCY=1
+      - GOMAXPROCS=2
+      - JVM_ARGS=-Xms48m -Xmx320m -XX:+UseSerialGC -XX:ActiveProcessorCount=2
+      # 仅保留代理与控制台，关闭捆绑的 Prometheus、Loki、Grafana 和 Promtail。
+      - O11Y=off
       - GATEWAY_HTTP_PORT=8080
       - GATEWAY_HTTPS_PORT=8443
       - CONSOLE_PORT=8001

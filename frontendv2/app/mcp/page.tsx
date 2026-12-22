@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { McpNavigation } from "@/components/mcp-keys/connection";
 import { NavBar } from "@/components/nav-bar";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { mcpApi, type McpAuthKind, type UserMcpServer } from "@/lib/api";
@@ -29,7 +30,7 @@ export default function McpPage() {
     const [pendingDelete, setPendingDelete] = useState<UserMcpServer | null>(null);
     const [deleting, setDeleting] = useState(false);
 
-    async function load() {
+    const load = useCallback(async () => {
         setLoading(true);
         setError("");
         try {
@@ -41,9 +42,28 @@ export default function McpPage() {
         } finally {
             setLoading(false);
         }
-    }
+    }, []);
+
+    const testServer = useCallback(async (id: number) => {
+        setBusy("test:" + id);
+        setError("");
+        setNotice("");
+        try {
+            const updated = await mcpApi.discover(id);
+            setServers((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "连接测试失败");
+            await load();
+        } finally {
+            setBusy("");
+        }
+    }, [load]);
 
     useEffect(() => {
+        // Initial list fetch on mount; the sync setState inside load() is the
+        // intended mount bootstrap (same pattern as auth.tsx), so suppress
+        // the sync-setState-in-effect rule here.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         void load();
         // The OAuth callback redirects back here with ?oauth=ok|error.
         const params = new URLSearchParams(window.location.search);
@@ -60,7 +80,7 @@ export default function McpPage() {
             setError("授权失败：" + (params.get("message") || "未知错误"));
         }
         window.history.replaceState({}, "", window.location.pathname);
-    }, []);
+    }, [load, testServer]);
 
     function openCreate() {
         setEditingId(null);
@@ -157,21 +177,6 @@ export default function McpPage() {
         }
     }
 
-    async function testServer(id: number) {
-        setBusy("test:" + id);
-        setError("");
-        setNotice("");
-        try {
-            const updated = await mcpApi.discover(id);
-            setServers((prev) => prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)));
-        } catch (err) {
-            setError(err instanceof Error ? err.message : "连接测试失败");
-            await load();
-        } finally {
-            setBusy("");
-        }
-    }
-
     async function toggleServer(server: UserMcpServer) {
         setBusy("toggle:" + server.id);
         setError("");
@@ -219,25 +224,28 @@ export default function McpPage() {
             <NavBar />
             <main className="min-h-[calc(100dvh-3rem)] bg-[#f8f9fa]">
                 <div className="mx-auto w-full max-w-[980px] px-5 py-8 sm:px-8 sm:py-10">
+                    <McpNavigation />
                     <header className="flex flex-wrap items-end justify-between gap-4">
                         <div>
                             <p className="flex items-center gap-1.5 text-[12px] text-[#5f6368]">
                                 <Plug className="h-3.5 w-3.5 text-[#0b57d0]" />
-                                Harness 扩展
+                                MindBase 调用第三方工具
                             </p>
-                            <h1 className="mt-2 text-[26px] font-medium leading-8 text-[#202124]">MCP 接入</h1>
+                            <h1 className="mt-2 text-[26px] font-medium leading-8 text-[#202124]">外部 MCP 服务</h1>
                             <p className="mt-1 max-w-[660px] text-[13px] leading-relaxed text-[#5f6368]">
                                 连接你自己的第三方 MCP Server。连接只对当前账号生效，Agent 可以在对话中自动调用这些工具。
                             </p>
                         </div>
-                        <button
-                            type="button"
-                            onClick={() => (formMode === "create" ? closeForm() : openCreate())}
-                            className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#0b57d0] px-3.5 text-[12px] font-medium text-white transition-colors hover:bg-[#0a4cb5]"
-                        >
-                            <Plus className="h-3.5 w-3.5" />
-                            添加 MCP
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => (formMode === "create" ? closeForm() : openCreate())}
+                                className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#0b57d0] px-3.5 text-[12px] font-medium text-white transition-colors hover:bg-[#0a4cb5]"
+                            >
+                                <Plus className="h-3.5 w-3.5" />
+                                添加服务
+                            </button>
+                        </div>
                     </header>
 
                     {formMode !== null && (

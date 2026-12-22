@@ -338,6 +338,13 @@ func passwordReset(d Deps) gin.HandlerFunc {
 		if err := d.Tokens.RevokeAllForUser(c.Request.Context(), uid); err != nil {
 			slog.Error("[AUTH] revoke sessions after reset failed", "uid", uid, "err", err)
 		}
+		// OAuth access/refresh tokens and unused authorization codes are
+		// separate credentials: rotate/revoke them together with sessions.
+		if d.OAuth != nil {
+			if err := d.OAuth.RevokeAllForUser(c.Request.Context(), uid); err != nil {
+				slog.Error("[AUTH] revoke oauth credentials after reset failed", "uid", uid, "err", err)
+			}
+		}
 		c.JSON(http.StatusOK, authdto.Message{Message: "密码已重置，请使用新密码登录"})
 	}
 }

@@ -25,7 +25,7 @@
 
 **仍然必须留在 `.env` 的**：密码、API key、token、加密密钥、带凭据的 DSN
 （`RDBMS__URL` / `MONGO__URI` / `REDIS__URL` / `POSTGRES__PASSWORD` / `PAY_ADMIN_RDBMS_URL`）、
-APISIX consumer key、支付/支付宝密钥、沙箱与 MCP 令牌等，见
+APISIX consumer key、支付/支付宝密钥、沙箱与 MCP 令牌、MCP OAuth 内省客户端 secret（`MCP_OAUTH_RESOURCE_SERVER_SECRET`）等，见
 [`.env.example`](../../.env.example)。
 
 升级已有部署：
@@ -47,7 +47,7 @@ APISIX consumer key、支付/支付宝密钥、沙箱与 MCP 令牌等，见
 3. **已发布的 Flyway 迁移不可修改**（哪怕只改注释）：会改变 checksum，使已有 `flyway_schema_history` 的库在启动时因 `checksum mismatch` 失败。结构变更只能新增 `V{n+1}`；`app-pay` 的 `MigrationImmutabilityTest` 会拦截对已登记迁移的修改。
 4. **Coding Plan 不在 `.env`**：套餐存在 `app-user` 的 `coding_plans` 表，走 VIP/SVIP/PROMAX 会员校验。若 `app-pay` 不可用，`GET /settings/coding-plans` 返回 503，`app-ts` 会员查询 fail-open 为 free，模型选择器就会「看不到」已配置的套餐。先查 `docker compose ps`、`docker logs mind-base-app-pay` 与 Flyway 校验；会员查询恢复后无需重配 Coding Plan。
 
-compose 冒烟检查（CI 同样执行）：`docker compose config --format json | python3 scripts/check_compose_effective_env.py`，会断言 `PAY_INTERNAL_KEY`、MCP 服务 key 等回退值在生效配置里非空且两侧一致。
+compose 冒烟检查（CI 同样执行）：`docker compose config --format json | python3 scripts/check_compose_effective_env.py`，会断言 `PAY_INTERNAL_KEY`、MCP 服务 key 等回退值在生效配置里非空且两侧一致；也会断言 app-user 与 app-content-mcp 的 OAuth 内省 secret 同值或同空、且不等于其它既有密钥。
 
 ## 组件配置目录：`deploy/config/`
 
@@ -80,15 +80,30 @@ compose 冒烟检查（CI 同样执行）：`docker compose config --format json
 | 服务 | 配置入口 | env 前缀 | 敏感值占位符 |
 |------|---------|---------|------|
 | app-ts | `app-ts/src/config/`（`default.yaml` + loader；`postgres:` 连接 + `vector:` 表/索引段） | 无前缀（如 `POSTGRES__*`、`VECTOR__INDEX_MODE`、`REDIS__URL`、`MONGO__URI`） | `AI_GATEWAY__*`（**唯一模型凭证**；OCR/embedding/rerank 复用）；`POSTGRES__PASSWORD`；`CONTENT_MCP__API_KEY`（入站 MCP 服务 key，可由管理台动态 Key 或 `CONTENT_MCP_SERVICE_KEY` 提供） |
-| app-user | `app-go/app-user/default.yaml`（服务根目录，embed 进二进制；单文件含 auth/settings 两段） | `APPAUTH__`（auth）/ `APPSETTINGS__`（settings） | auth：`EMAIL__*`/`REDIS__URL`；settings：`RDBMS__URL`/`MINIO__*`/`AI_GATEWAY__*`；主密钥走 `_FILE` |
+| app-user | `app-go/app-user/default.yaml`（服务根目录，embed 进二进制；单文件含 auth/settings 两段；`auth.mcp_oauth` 为 MCP OAuth AS；`settings.user_mcp_keys` 为个人 MCP Key 代理） | `APPAUTH__`（auth）/ `APPSETTINGS__`（settings） | auth：`EMAIL__*`/`REDIS__URL`；settings：`RDBMS__URL`/`MINIO__*`/`AI_GATEWAY__*`；主密钥走 `_FILE`；MCP OAuth：`MCP_OAUTH_RESOURCE_SERVER_SECRET`（→ `APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET`）、可选 `MCP_OAUTH_ISSUER/API_BASE_URL/AUTHORIZATION_PAGE_URL/RESOURCE_URL`；个人 MCP Key 代理：`MCP_KEY_USER_MANAGE_KEY`（→ `APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY`）、可选 `APPSETTINGS__USER_MCP_KEYS__ADMIN_BASE_URL` / `APPSETTINGS__USER_MCP_KEYS__TIMEOUT_MS` |
 | app-cloud | `app-go/app-cloud/internal/config/default.yaml` | `APPCLOUD__` | `MINIO__*`/`AI_GATEWAY__*`/`MONGO__URI`/`REDIS__URL`；AI 核心调用 app-ts（`APPCLOUD__APP_TS__*`）；提取码加密密钥走 `_FILE`（同 app-user 主密钥） |
 | app-content | `app-go/app-content/default.yaml`（服务根目录，embed；进程级 + 唯一 database 段 + quiz 参数） | `CONTENT__`（数据源 `CONTENT__DATABASE__*`；旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 兼容但须一致） | `RDBMS__URL`/`MONGO__URI`/`REDIS__URL` 仍可作为共享来源；TLS 走 `CONTENT__SERVER__TLS__*` |
-| app-content-mcp（内容域 MCP：board/note/quiz 12 工具） | 代码内默认值（少量 env，无 embed YAML） | `CONTENTMCP__`（三域共用一份） | `APISIX_MCP_KEY`（compose 注入上游 `CONTENTMCP__UPSTREAM__API_KEY`）；`CONTENT_MCP_SERVICE_KEY`（旧静态入站 `SERVICE_API_KEY`）；`MCP_KEY_VERIFY_KEY`（动态 Key 校验 `CONTENTMCP__KEYSERVICE__API_KEY`，详见 [MCP API Key 管理](../mcp-api-keys.md)） |
+| app-content-mcp（内容域 MCP：board/note/quiz 12 工具） | 代码内默认值（少量 env，无 embed YAML） | `CONTENTMCP__`（三域共用一份） | `APISIX_MCP_KEY`（compose 注入上游 `CONTENTMCP__UPSTREAM__API_KEY`）；`CONTENT_MCP_SERVICE_KEY`（旧静态入站 `SERVICE_API_KEY`）；`MCP_KEY_VERIFY_KEY`（动态 Key 校验，含用户个人 Key；app-content-mcp 映射为 `CONTENTMCP__KEYSERVICE__API_KEY`；`MCP_KEY_ISSUE_KEY` 是 app-admin 内部编程签发凭据、`MCP_KEY_USER_MANAGE_KEY` 是 app-user↔app-admin 个人 Key 管理凭据，二者都不注入本服务，详见 [MCP API Key 管理](../mcp-api-keys.md)）；**OAuth RS**：`MCP_OAUTH_RESOURCE_SERVER_SECRET`（→ `CONTENTMCP__OAUTH__CLIENT_SECRET`）、`CONTENTMCP__OAUTH__ISSUER/RESOURCE_URL/RESOURCE_METADATA_URL/INTROSPECTION_URL/CLIENT_ID` |
 | app-pay | `application.yaml` + docker/test profile 变体（Flyway 管 schema） | 经 `${VAR:默认}` 占位符 | `PAY_MYSQL_*`/`ALIPAY_*`/`PAY_TLS_*` |
-| app-admin | `app-go/app-admin/default.yaml`（embed）+ `-config` 覆盖层 | `APPADMIN__` | `APPADMIN__RDBMS__URL`；`APPADMIN__SEED__USERNAME`/`APPADMIN__SEED__PASSWORD`（种子账户）；`APPADMIN__SESSION__TTL_MINUTES`；`APPADMIN__MCP__VERIFY_KEY`（内部 MCP Key 校验）；支付运营 `APPADMIN__PAY_RDBMS__URL`/`APPADMIN__PAY__OPS__KEY`/`APPADMIN__PAY__AUDIT_FILE` |
+| app-admin | `app-go/app-admin/default.yaml`（embed）+ `-config` 覆盖层 | `APPADMIN__` | `APPADMIN__RDBMS__URL`；`APPADMIN__SEED__USERNAME`/`APPADMIN__SEED__PASSWORD`（种子账户）；`APPADMIN__SESSION__TTL_MINUTES`；`APPADMIN__MCP__VERIFY_KEY`（内部 MCP Key 校验）；`APPADMIN__MCP__ISSUE_KEY`（内部 MCP Key 签发）；`APPADMIN__MCP__USER_MANAGE_KEY`（用户个人 MCP Key 管理 `/internal/mcp-keys/user/:uid/*`，须与 VERIFY_KEY / ISSUE_KEY 均不同）；支付运营 `APPADMIN__PAY_RDBMS__URL`/`APPADMIN__PAY__OPS__KEY`/`APPADMIN__PAY__AUDIT_FILE` |
 | frontend | 构建期 `NEXT_PUBLIC_API_URL`/`NEXT_PUBLIC_APISIX_HOST`（compose 插值）；运行时 `SHARE_DOMAIN`/`SHARE_PUBLIC_IP`（分享域名链，见 [根 README](../../README.md)） | — | — |
 
 app-user 单进程监听 8006，认证与设置共用该端口。
+
+### MCP OAuth 2.1 配置入口
+
+- **app-user（AS）**：`auth.mcp_oauth`（`default.yaml` 已含全部默认值：issuer `https://localhost`、api_base_url `https://localhost/mindbase/api/v1`、authorization_page_url `https://localhost/oauth/authorize`、resource `https://localhost/mindbase/api/v1/mcp`、TTL 3600/2592000/600、`dcr_enabled:true`、`resource_server_client_id:mcp-resource-server`、`clients:[]`）。用 `APPAUTH__MCP_OAUTH__*` 覆盖；`APPAUTH__MCP_OAUTH__CLIENTS_JSON` 传预注册客户端 JSON 数组（整体覆盖 YAML）。
+- **app-content-mcp（RS）**：无 YAML，全部为 env `CONTENTMCP__OAUTH__*`：`ISSUER`、`RESOURCE_URL`、`RESOURCE_METADATA_URL`、`INTROSPECTION_URL`、`CLIENT_ID`、`CLIENT_SECRET`、`CACHE_TTL_SECONDS`（15）、`NEGATIVE_CACHE_TTL_SECONDS`（5）、`TIMEOUT_MS`（2000）。`CLIENT_SECRET` 为空即 OAuth 关闭（API Key 仍可用）。
+- **密钥**：唯一必需 secret 是 `.env` 的 `MCP_OAUTH_RESOURCE_SERVER_SECRET`，Compose 同时映射为 app-user `APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET` 与 app-content-mcp `CONTENTMCP__OAUTH__CLIENT_SECRET`（`scripts/init-env.sh` 生成，≥16 字符、独立于其他 secret）；app-user 也支持裸 env `MCP_OAUTH_RESOURCE_SERVER_SECRET` 兜底。无 `_FILE` 约定。
+- **部署差异（公开 origin）**：`MCP_OAUTH_ISSUER`、`MCP_OAUTH_API_BASE_URL`、`MCP_OAUTH_AUTHORIZATION_PAGE_URL`、`MCP_OAUTH_RESOURCE_URL`、`MCP_OAUTH_RESOURCE_METADATA_URL` 为可选的公开地址覆盖（默认 `https://localhost` 系；非密钥，`.env.example` 现以注释示例列出完整 5 项）。Compose 与 `deploy/docker` 通过 compose 环境插值映射；**K8s 已可选映射**：app-user 的 `APPAUTH__MCP_OAUTH__ISSUER` / `API_BASE_URL` / `AUTHORIZATION_PAGE_URL` / `RESOURCE` 与 app-content-mcp 的 `CONTENTMCP__OAUTH__ISSUER` / `RESOURCE_URL` / `RESOURCE_METADATA_URL` 均以 `optional: true` 的 `secretKeyRef` 读取 `mindbase-env`（来自 `.env` / `.env.k8s`；app-user 键为 `MCP_OAUTH_ISSUER` / `MCP_OAUTH_API_BASE_URL` / `MCP_OAUTH_AUTHORIZATION_PAGE_URL` / `MCP_OAUTH_RESOURCE_URL`，app-content-mcp 键为 `MCP_OAUTH_ISSUER` / `MCP_OAUTH_RESOURCE_URL` / `MCP_OAUTH_RESOURCE_METADATA_URL`），缺失/为空时不注入 → 回落 `default.yaml` 的 localhost 默认值。对外域名部署须在 `.env`/`.env.k8s` **同时设置完整 5 项**并重建 Secret/Pod，保持 issuer/resource/PRM 一致。`deploy/docker` 与 K8s 的内省 URL 为 `http://app-user:8006/oauth/introspect`（app-user 明文 HTTP），Compose 根栈为 `https://app-user:8006/oauth/introspect`。
+- 完整端点/scope/客户端/安全边界与 `MCP_OAUTH_*` 列表见 [mcp-oauth.md](./mcp-oauth.md)；MCP API Key 的 `MCP_KEY_VERIFY_KEY` 等见 [mcp-api-keys.md](../mcp-api-keys.md)。
+
+### MCP 个人 API Key 配置入口（用户自助）
+
+- **app-admin**：`mcp.user_manage_key`（`default.yaml` 默认空）由 `APPADMIN__MCP__USER_MANAGE_KEY` 覆盖（`.env` 的 `MCP_KEY_USER_MANAGE_KEY`，Compose 根栈/deploy/docker/K8s 均显式映射；K8s `mindbase-env` optional `secretKeyRef`）。为空 = `/internal/mcp-keys/user/:uid/*` 返回 503（fail closed，不影响 verify/issue/管理台）。
+- **app-user（settings 代理）**：`settings.user_mcp_keys`（`default.yaml`：`admin_base_url: https://app-admin-api:8016`、`admin_key: ""`、`timeout_ms: 5000`），env 为 `APPSETTINGS__USER_MCP_KEYS__ADMIN_BASE_URL` / `APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY` / `APPSETTINGS__USER_MCP_KEYS__TIMEOUT_MS`。对外用户 API 为 `/settings/mcp/api-keys`（经既有 APISIX `mcp_connections_user`，forward-auth 注入 `X-Uid`），转发到 app-admin `/internal/mcp-keys/user/{uid}`（`X-Internal-Key` = `admin_key`，与 `APPADMIN__MCP__USER_MANAGE_KEY` 同值）。`admin_base_url` 或 `admin_key` 为空 = 功能禁用（用户 API 返回 503）；app-admin 内部 401 映射为 503（避免前端误判用户会话失效）。
+- **协议差异**：Compose 根栈的 `app-admin-api` 启用 TLS → `APPSETTINGS__USER_MCP_KEYS__ADMIN_BASE_URL=https://app-admin-api:8016`（`default.yaml` 默认同值；证书 SAN 含 `app-admin-api`，app-user 容器挂载 `ca-bundle.crt`）；`deploy/docker` 显式 `http://app-admin-api:8016`；K8s 显式 `http://app-admin:8016`（这两处 app-admin 为明文 HTTP）。
+- **三把内部凭据独立**：`MCP_KEY_VERIFY_KEY`（verify）、`MCP_KEY_ISSUE_KEY`（issue）、`MCP_KEY_USER_MANAGE_KEY`（user manage）必须两两不同且不复用其他 secret；`scripts/check_compose_effective_env.py` 校验两端 user manage 同值或同空、独立，以及 `keyId`/body 白名单、401→503 等语义详见 [mcp-api-keys.md](../mcp-api-keys.md) 与 [app-go/app-user/README.md](../../app-go/app-user/README.md)。
 
 app-content 为**单进程 / 单端口**：唯一 HTTPS listener 由根 `server`（default.yaml）配置，env 用 `CONTENT__SERVER__*`（旧 `APPBOARD__SERVER__*` 仍兼容）；Compose 宿主回环端口为 8004。
 

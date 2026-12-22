@@ -107,6 +107,14 @@ spec:
               value: "http://apisix:9080"
             - name: APPSETTINGS__APP_CLOUD__BASE_URL
               value: "http://app-cloud:8007"
+            # 用户个人 MCP API Key 自助管理：app-user → app-admin 内部接口（X-Internal-Key）。
+            # KEY 与 app-admin 的 APPADMIN__MCP__USER_MANAGE_KEY 共用 mindbase-env 同一项；
+            # optional 缺失/为空 = 用户个人 Key 功能禁用（接口 503），admin API Key / OAuth 仍可用。
+            - name: APPSETTINGS__USER_MCP_KEYS__ADMIN_BASE_URL
+              value: "http://app-admin:8016"
+            - name: APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_KEY_USER_MANAGE_KEY, optional: true }
             # Master key (SESSDATA decrypt) via the _FILE convention; the .env
             # *_FILE path is host-relative and invalid in-container, so point at
             # the mounted Secret path.
@@ -125,6 +133,27 @@ spec:
             # auth M2M face: GET /internal/auth/user/{uid} (AI stack task-quiz).
             - name: APPAUTH__INTERNAL__API_KEY
               value: "$(APISIX_CONSUMER_KEY)"
+            # MCP OAuth 2.1 AS：资源服务器内省客户端 secret（与 app-content-mcp 的
+            # CONTENTMCP__OAUTH__CLIENT_SECRET 同值；optional 缺失/为空 = OAuth 禁用，
+            # 既有 API Key 仍可用）。
+            - name: APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_RESOURCE_SERVER_SECRET, optional: true }
+            # 公开 origin 五件套（optional；缺失时用 default.yaml 的 https://localhost）。
+            # 对外域名部署：在 .env 同时设置 MCP_OAUTH_ISSUER / API_BASE_URL /
+            # AUTHORIZATION_PAGE_URL / RESOURCE_URL / RESOURCE_METADATA_URL 后重建 Secret/Pod。
+            - name: APPAUTH__MCP_OAUTH__ISSUER
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_ISSUER, optional: true }
+            - name: APPAUTH__MCP_OAUTH__API_BASE_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_API_BASE_URL, optional: true }
+            - name: APPAUTH__MCP_OAUTH__AUTHORIZATION_PAGE_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_AUTHORIZATION_PAGE_URL, optional: true }
+            - name: APPAUTH__MCP_OAUTH__RESOURCE
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_RESOURCE_URL, optional: true }
           ports:
             - name: http-auth
               containerPort: 8006

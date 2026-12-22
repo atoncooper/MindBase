@@ -9,7 +9,9 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -33,6 +35,10 @@ type AuthConfig struct {
 	Log          LogConfig          `yaml:"log"`
 	Internal     InternalConfig     `yaml:"internal"`
 	AppPay       AppPayConfig       `yaml:"app_pay"`
+	// MCPOAuth is the built-in OAuth 2.1 authorization server used by
+	// app-content-mcp's MCP endpoint (inbound OAuth; distinct from the
+	// outbound per-user MCP OAuth client configured under settings.mcp.oauth).
+	MCPOAuth MCPOAuthProviderConfig `yaml:"mcp_oauth"`
 }
 
 // AppPayConfig points at the app-pay membership face used to gate Coding Plan
@@ -48,6 +54,87 @@ type AppPayConfig struct {
 // key = the shared APISIX consumer key.
 type InternalConfig struct {
 	APIKey string `yaml:"api_key"`
+}
+
+// MCPOAuthProviderConfig configures app-user's built-in OAuth 2.1
+// authorization server for the public app-content-mcp endpoint. Defaults are
+// applied by Effective (and seeded in default.yaml). See
+// docs/architecture/mcp-oauth.md for the endpoints and semantics.
+type MCPOAuthProviderConfig struct {
+	Enabled                     bool                          `yaml:"enabled"`
+	Issuer                      string                        `yaml:"issuer"`
+	APIBaseURL                  string                        `yaml:"api_base_url"`
+	AuthorizationPageURL        string                        `yaml:"authorization_page_url"`
+	Resource                    string                        `yaml:"resource"`
+	AccessTokenTTLSeconds       int                           `yaml:"access_token_ttl_seconds"`
+	RefreshTokenTTLSeconds      int                           `yaml:"refresh_token_ttl_seconds"`
+	AuthorizationCodeTTLSeconds int                           `yaml:"authorization_code_ttl_seconds"`
+	DCREnabled                  bool                          `yaml:"dcr_enabled"`
+	ResourceServerClientID      string                        `yaml:"resource_server_client_id"`
+	ResourceServerClientSecret  string                        `yaml:"resource_server_client_secret"`
+	Clients                     []MCPOAuthPreRegisteredClient `yaml:"clients"`
+}
+
+// MCPOAuthPreRegisteredClient is one operator-registered confidential OAuth
+// client (services and partners). Its secret is never persisted in plaintext;
+// the provider hashes it in memory on boot. May also be supplied as a JSON
+// array through APPAUTH__MCP_OAUTH__CLIENTS_JSON.
+type MCPOAuthPreRegisteredClient struct {
+	ClientID                string   `yaml:"client_id" json:"client_id"`
+	ClientSecret            string   `yaml:"client_secret" json:"client_secret"`
+	ClientName              string   `yaml:"client_name" json:"client_name"`
+	RedirectURIs            []string `yaml:"redirect_uris" json:"redirect_uris"`
+	GrantTypes              []string `yaml:"grant_types" json:"grant_types"`
+	Scopes                  []string `yaml:"scopes" json:"scopes"`
+	BoundUID                *int64   `yaml:"bound_uid" json:"bound_uid"`
+	CanIntrospect           bool     `yaml:"can_introspect" json:"can_introspect"`
+	TokenEndpointAuthMethod string   `yaml:"token_endpoint_auth_method" json:"token_endpoint_auth_method"`
+}
+
+// MCPOAuth defaults. They target the default local deployment
+// (https://localhost via OpenResty); real deployments override the issuer /
+// API base / resource / authorization page through APPAUTH__ env vars.
+const (
+	DefaultMCPOAuthIssuer            = "https://localhost"
+	DefaultMCPOAuthAPIBaseURL        = "https://localhost/mindbase/api/v1"
+	DefaultMCPOAuthAuthorizationPage = "https://localhost/oauth/authorize"
+	DefaultMCPOAuthResource          = "https://localhost/mindbase/api/v1/mcp"
+	DefaultMCPOAuthAccessTokenTTL    = 3600
+	DefaultMCPOAuthRefreshTokenTTL   = 2592000
+	DefaultMCPOAuthCodeTTL           = 600
+	DefaultMCPOAuthResourceServerID  = "mcp-resource-server"
+)
+
+// Effective fills zero values with the documented defaults. It does not flip
+// Enabled: a zero-value AuthConfig (unit tests / feature off) stays disabled.
+func (c MCPOAuthProviderConfig) Effective() MCPOAuthProviderConfig {
+	if strings.TrimSpace(c.Issuer) == "" {
+		c.Issuer = DefaultMCPOAuthIssuer
+	}
+	c.Issuer = strings.TrimRight(strings.TrimSpace(c.Issuer), "/")
+	if strings.TrimSpace(c.APIBaseURL) == "" {
+		c.APIBaseURL = DefaultMCPOAuthAPIBaseURL
+	}
+	c.APIBaseURL = strings.TrimRight(strings.TrimSpace(c.APIBaseURL), "/")
+	if strings.TrimSpace(c.AuthorizationPageURL) == "" {
+		c.AuthorizationPageURL = c.Issuer + "/oauth/authorize"
+	}
+	if strings.TrimSpace(c.Resource) == "" {
+		c.Resource = DefaultMCPOAuthResource
+	}
+	if c.AccessTokenTTLSeconds <= 0 {
+		c.AccessTokenTTLSeconds = DefaultMCPOAuthAccessTokenTTL
+	}
+	if c.RefreshTokenTTLSeconds <= 0 {
+		c.RefreshTokenTTLSeconds = DefaultMCPOAuthRefreshTokenTTL
+	}
+	if c.AuthorizationCodeTTLSeconds <= 0 {
+		c.AuthorizationCodeTTLSeconds = DefaultMCPOAuthCodeTTL
+	}
+	if strings.TrimSpace(c.ResourceServerClientID) == "" {
+		c.ResourceServerClientID = DefaultMCPOAuthResourceServerID
+	}
+	return c
 }
 
 type AppConfig struct {
@@ -370,6 +457,52 @@ func applyAuthEnv(cfg *AuthConfig) error {
 	if v := get("APPAUTH__LOG__FILE__PATH"); v != "" {
 		cfg.Log.File.Path = v
 	}
+
+	// ── inbound MCP OAuth 2.1 authorization server ──
+	// (distinct from settings.mcp.oauth, which is the outbound user MCP client)
+	if b, ok := getBool("APPAUTH__MCP_OAUTH__ENABLED"); ok {
+		cfg.MCPOAuth.Enabled = b
+	}
+	if v := get("APPAUTH__MCP_OAUTH__ISSUER"); v != "" {
+		cfg.MCPOAuth.Issuer = v
+		// If the operator only overrides the issuer, keep the consent page on
+		// the same origin instead of silently leaving it at https://localhost.
+		if get("APPAUTH__MCP_OAUTH__AUTHORIZATION_PAGE_URL") == "" {
+			cfg.MCPOAuth.AuthorizationPageURL = strings.TrimRight(v, "/") + "/oauth/authorize"
+		}
+	}
+	if v := get("APPAUTH__MCP_OAUTH__API_BASE_URL"); v != "" {
+		cfg.MCPOAuth.APIBaseURL = v
+	}
+	if v := get("APPAUTH__MCP_OAUTH__AUTHORIZATION_PAGE_URL"); v != "" {
+		cfg.MCPOAuth.AuthorizationPageURL = v
+	}
+	if v := get("APPAUTH__MCP_OAUTH__RESOURCE"); v != "" {
+		cfg.MCPOAuth.Resource = v
+	}
+	atoi("APPAUTH__MCP_OAUTH__ACCESS_TOKEN_TTL_SECONDS", &cfg.MCPOAuth.AccessTokenTTLSeconds)
+	atoi("APPAUTH__MCP_OAUTH__REFRESH_TOKEN_TTL_SECONDS", &cfg.MCPOAuth.RefreshTokenTTLSeconds)
+	atoi("APPAUTH__MCP_OAUTH__AUTHORIZATION_CODE_TTL_SECONDS", &cfg.MCPOAuth.AuthorizationCodeTTLSeconds)
+	if b, ok := getBool("APPAUTH__MCP_OAUTH__DCR_ENABLED"); ok {
+		cfg.MCPOAuth.DCREnabled = b
+	}
+	if v := get("APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_ID"); v != "" {
+		cfg.MCPOAuth.ResourceServerClientID = v
+	}
+	if v := get("APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET"); v != "" {
+		cfg.MCPOAuth.ResourceServerClientSecret = v
+	} else if v := get("MCP_OAUTH_RESOURCE_SERVER_SECRET"); v != "" {
+		// compose passes the shared secret under the APPAUTH__ name; a bare
+		// .env run still picks up the same value through this fallback.
+		cfg.MCPOAuth.ResourceServerClientSecret = v
+	}
+	if v := get("APPAUTH__MCP_OAUTH__CLIENTS_JSON"); v != "" {
+		var clients []MCPOAuthPreRegisteredClient
+		if err := json.Unmarshal([]byte(v), &clients); err != nil {
+			return fmt.Errorf("APPAUTH__MCP_OAUTH__CLIENTS_JSON: invalid JSON: %w", err)
+		}
+		cfg.MCPOAuth.Clients = clients
+	}
 	return nil
 }
 
@@ -390,6 +523,9 @@ func secretFromFile(envName string) (string, error) {
 
 // Validate fails loud on config that would silently break auth semantics.
 func validateAuth(cfg *AuthConfig) error {
+	if err := validateMCPOAuthProvider(&cfg.MCPOAuth); err != nil {
+		return fmt.Errorf("mcp_oauth: %w", err)
+	}
 	if strings.TrimSpace(cfg.RDBMS.URL) == "" {
 		return fmt.Errorf("rdbms.url is required (APPAUTH__RDBMS__URL)")
 	}
@@ -403,6 +539,43 @@ func validateAuth(cfg *AuthConfig) error {
 		!cfg.Security.AllowPlaintextFallback && !cfg.App.Debug {
 		return fmt.Errorf("security.api_key_encryption_key is required " +
 			"(or set app.debug=true / security.allow_plaintext_fallback=true for local dev)")
+	}
+	return nil
+}
+
+// validateMCPOAuthProvider validates the structural parts of the inbound OAuth
+// configuration. Client-level validation (scopes/grants/redirect URIs/secrets)
+// is done fail-fast when the OAuth provider is constructed in main.
+func validateMCPOAuthProvider(c *MCPOAuthProviderConfig) error {
+	if !c.Enabled {
+		return nil
+	}
+	eff := c.Effective()
+	for name, raw := range map[string]string{
+		"issuer":                 eff.Issuer,
+		"api_base_url":           eff.APIBaseURL,
+		"authorization_page_url": eff.AuthorizationPageURL,
+		"resource":               eff.Resource,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil || !u.IsAbs() || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("%s must be an absolute http(s) URL (got %q)", name, raw)
+		}
+		if u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("%s must not contain a query or fragment (got %q)", name, raw)
+		}
+	}
+	if iu, err := url.Parse(eff.Issuer); err == nil && strings.TrimRight(iu.Path, "/") != "" {
+		return fmt.Errorf("issuer must be an origin without a path (got %q)", eff.Issuer)
+	}
+	if eff.APIBaseURL == "" || eff.Resource == "" {
+		return fmt.Errorf("api_base_url and resource are required")
+	}
+	if eff.AccessTokenTTLSeconds <= 0 || eff.RefreshTokenTTLSeconds <= 0 || eff.AuthorizationCodeTTLSeconds <= 0 {
+		return fmt.Errorf("token/code TTL seconds must be positive")
+	}
+	if eff.RefreshTokenTTLSeconds < eff.AccessTokenTTLSeconds {
+		return fmt.Errorf("refresh_token_ttl_seconds must be >= access_token_ttl_seconds")
 	}
 	return nil
 }

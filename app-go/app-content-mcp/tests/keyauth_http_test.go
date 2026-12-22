@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -150,5 +151,71 @@ func TestDynamicKeyVerificationOutageReturns503(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("outage status = %d, want 503", resp.StatusCode)
+	}
+}
+
+// TestDynamicThirdPartyKeyUsesXUidAndAllowlist pins the third_party key flow:
+// the caller names the acting user via X-Uid on every request, through either
+// the Bearer or the apikey header, and the per-key tool allowlist still applies.
+func TestDynamicThirdPartyKeyUsesXUidAndAllowlist(t *testing.T) {
+	v := &testKeyVerifier{enabled: true, info: keyauth.KeyInfo{
+		Valid: true, KeyID: "mcpk_tp", CallerType: keyauth.CallerThirdParty, CallerName: "partner-acme",
+		AllowedTools: []string{"list_boards"},
+	}}
+	ts := startKeyAuthHTTP(t, v)
+
+	// Bearer presentation + X-Uid (third-party service style).
+	c := newKeyAuthClient(t, ts, map[string]string{"Authorization": "Bearer mcm_dynamic_third_party", "X-Uid": "88"})
+	if names := listedToolNames(t, c); len(names) != 1 || names[0] != "list_boards" {
+		t.Fatalf("third_party tools/list = %v, want [list_boards]", names)
+	}
+	res, err := callTool(t, c, context.Background(), "list_notes", map[string]any{})
+	if err != nil {
+		t.Fatalf("denied third_party call transport error: %v", err)
+	}
+	if res == nil || !res.IsError || !strings.Contains(toolResultText(t, res, nil), "无权调用工具 list_notes") {
+		t.Fatalf("disallowed third_party tool must be denied: %+v", res)
+	}
+
+	// apikey presentation + X-Uid also works for the same third_party key.
+	c2 := newKeyAuthClient(t, ts, map[string]string{"apikey": "mcm_dynamic_third_party", "X-Uid": "89"})
+	if names := listedToolNames(t, c2); len(names) != 1 || names[0] != "list_boards" {
+		t.Fatalf("third_party apikey tools/list = %v, want [list_boards]", names)
+	}
+}
+
+// TestThirdPartyKeyRequiresXUid proves X-Uid is mandatory for third_party keys
+// on both headers (unlike external keys, which use boundUid and ignore X-Uid).
+func TestThirdPartyKeyRequiresXUid(t *testing.T) {
+	v := &testKeyVerifier{enabled: true, info: keyauth.KeyInfo{
+		Valid: true, KeyID: "mcpk_tp", CallerType: keyauth.CallerThirdParty, CallerName: "partner-acme",
+		AllowedTools: []string{"list_boards"},
+	}}
+	ts := startKeyAuthHTTP(t, v)
+	for _, headers := range []map[string]string{
+		{"Authorization": "Bearer mcm_dynamic_third_party"},
+		{"apikey": "mcm_dynamic_third_party"},
+		{"Authorization": "Bearer mcm_dynamic_third_party", "X-Uid": "0"},
+		{"apikey": "mcm_dynamic_third_party", "X-Uid": "-1"},
+		{"Authorization": "Bearer mcm_dynamic_third_party", "X-Uid": "abc"},
+	} {
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		for k, val := range headers {
+			req.Header.Set(k, val)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("post /mcp: %v", err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(raw), "X-Uid") {
+			t.Fatalf("third_party headers %v: status=%d body=%s, want 401 mentioning X-Uid", headers, resp.StatusCode, raw)
+		}
 	}
 }

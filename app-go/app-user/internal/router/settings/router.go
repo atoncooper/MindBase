@@ -30,6 +30,9 @@ type Deps struct {
 	// MCP owns per-user MCP connection CRUD (settings domain); app-ts reads
 	// the decrypted list through /internal/settings/mcp/{uid}.
 	MCP *settingsservice.MCPService
+	// UserMCPKeys proxies the current user's personal MCP API keys to
+	// app-admin (/internal/mcp-keys/user/{uid}).
+	UserMCPKeys *settingsservice.UserMCPKeysService
 	// InternalAPIKey guards the M2M face (/internal/settings/coding-plan/{uid}).
 	// Main passes the shared APISIX consumer key from the auth config.
 	InternalAPIKey string
@@ -65,6 +68,7 @@ func New(d Deps) *gin.Engine {
 	registerAvatar(e)
 	registerCodingPlans(e, d)
 	registerMCP(e, d)
+	registerMCPUserKeys(e, d)
 
 	e.NoRoute(func(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"detail": "接口不存在"})

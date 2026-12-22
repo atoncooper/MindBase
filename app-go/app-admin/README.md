@@ -14,23 +14,30 @@ MindBase 的统一管理后台 API：分享审核、支付运营（订单/会员
 - K8s：清单只部署 API（`app-admin`）；管理台 UI 不在 K8s 清单内，本地 `cd frontend-admin && pnpm dev` 或另行部署，详见 [app-admin 部署](../../docs/kubernetes/components/app-admin.md)。
 - 种子账户：`admin`，初始密码为 `.env` 的 `APPADMIN__SEED__PASSWORD`。**无默认口令**：缺失、为空、仅空白或等于已知弱口令 `app-admin` 时启动自检失败（fail-closed）；请显式设为随机强口令。首次登录强制改密。
 - 支付运营需要 `PAY_ADMIN_RDBMS_URL`（未配时由 `PAY_MYSQL_*` 推导）；退款复核需 `PAY_OPS_KEY`；沙箱面板需 `SANDBOX_ADMIN_TOKEN`。
-- MCP 动态 Key 校验需 `APPADMIN__MCP__VERIFY_KEY`（与 app-content-mcp 的 `MCP_KEY_VERIFY_KEY` 相同）；留空时校验接口返回 503，控制台其余功能不受影响。
+- MCP 动态 Key 校验需 `APPADMIN__MCP__VERIFY_KEY`（与 app-content-mcp 的 `MCP_KEY_VERIFY_KEY` 相同）；内部编程签发需独立的 `APPADMIN__MCP__ISSUE_KEY`（与 `MCP_KEY_ISSUE_KEY` 相同，**必须与 VERIFY_KEY 不同**）；用户个人 MCP API Key 自助管理需第三把独立的 `APPADMIN__MCP__USER_MANAGE_KEY`（与 app-user 的 `APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY` 同值，来自 `.env` 的 `MCP_KEY_USER_MANAGE_KEY`，**必须与 VERIFY_KEY / ISSUE_KEY 不同**）。三把凭据互不通用，对应 key 留空时仅该组内部接口返回 503，控制台其余功能不受影响。
 
 ## MCP API Key 管理
 
-管理台为调用 app-content-mcp 的客户端签发入站 MCP API Key，数据存于 app-admin 自有表 `mcp_api_keys`（随 `mysql.Migrate` 创建）。Key 明文仅在创建/轮换响应中返回一次；数据库只保存公钥 ID（`mcpk_` + 16 位十六进制）、12 位展示前缀和原始 Key 的 SHA-256 十六进制摘要，不保存明文，也不写入日志或审计明细。
+入站 MCP API Key 分两类来源，数据存于 app-admin 自有表 `mcp_api_keys`（随 `mysql.Migrate` 的 `CREATE TABLE IF NOT EXISTS` + 增量 `AutoMigrate` 创建/补列）：**用户自助个人 Key**（用户经 app-user `/settings/mcp/api-keys` 代理创建，`owner_uid=uid`、`boundUid=uid`、`callerType=external`、`callerName=personal`、`createdBy=user:<uid>`，只代表本人）与**管理台 / 内部签发 Key**（管理台「MCP Key」页或 `POST /internal/mcp-keys/issue` 创建，`owner_uid` 为 NULL；`service` 内部服务 `apikey` + X-Uid）。管理台可查看和管理个人 Key，但仅所有者能轮换个人 Key。明文仅在创建或轮换时返回一次，库内只存摘要和元数据。
 
 - 管理接口（`/api/mcp-keys`，会话鉴权；GET 为 viewer+，其余仅 admin）：
-  - `GET /api/mcp-keys?callerType=&status=&tool=&q=`：列表（`created_at desc, id desc`）。`tool` 精确匹配 `allowedTools`；`q` 对 `name`/`callerName`/`keyId`/`keyPrefix` 做大小写不敏感子串匹配。
-  - `POST /api/mcp-keys`：创建，返回 `201 {"key": View, "secret": "mcm_..."}`。
+  - `GET /api/mcp-keys?callerType=&status=&tool=&q=`：列表（`created_at desc, id desc`，包含用户个人 Key 与管理台/内部签发 Key）。`tool` 精确匹配 `allowedTools`；`q` 对 `name`/`callerName`/`keyId`/`keyPrefix` 做大小写不敏感子串匹配。视图新增 `ownerUid`：个人 Key 有值；管理台/内部签发 Key **省略该字段**（不是 `null`，保持既有响应形状）。管理台页面目前通过调用方 `external`/`personal`、绑定用户 uid、创建人 `user:<uid>` 识别个人 Key。
+  - `POST /api/mcp-keys` 只签发 service，必填 callerName，禁止指定 boundUid。
   - `PATCH /api/mcp-keys/:keyId`：修改 `name` / `allowedTools` / `expiresAt`（`""` 或 `null` 清空过期时间，省略则保持），返回 `{"key": View}`；已吊销 Key 不可修改（409）。
   - `POST /api/mcp-keys/:keyId/disable`、`/enable`、`/revoke`：状态流转，返回 `{"key": View}`；重复 disable/enable 幂等且不重复审计，revoke 不可逆、重复 revoke 返回 409。
-  - `POST /api/mcp-keys/:keyId/rotate`：仅 active Key 可轮换；`graceSeconds` 默认 300、限制在 0..86400。返回 `{"key": 新 View, "secret": 新明文, "oldKey": 旧 View}`；旧 Key 在宽限期内保持 active 且可撤销，新 Key 继承元数据并记录 `rotatedFrom`。
-- 内部校验接口（不在 `/api` 会话门禁内，供 app-content-mcp 调用）：
-  - `POST /internal/mcp-keys/verify`：请求头 `X-Internal-Key` 与 `APPADMIN__MCP__VERIFY_KEY` 常量时间比较；请求体 `{"digest": "<64 位小写 SHA-256 hex>"}`。
+  - `POST /api/mcp-keys/:keyId/rotate`：仅 active 内部服务 Key 可轮换；`graceSeconds` 默认 300、限制在 0..86400。返回 `{"key": 新 View, "secret": 新明文, "oldKey": 旧 View}`；旧 Key 在宽限期内保持 active 且可撤销，新 Key 继承元数据并记录 rotatedFrom。
+- 内部接口（不在 `/api` 会话门禁内，`X-Internal-Key` 常量时间比较；免 CSRF Origin 校验，仍受 `security.ip_allowlist` 约束）：
+  - `POST /internal/mcp-keys/verify`：`X-Internal-Key` = `APPADMIN__MCP__VERIFY_KEY`；请求体 `{"digest": "<64 位小写 SHA-256 hex>"}`。
   - 有效时返回 `{"valid": true, "keyId", "callerType", "callerName", "allowedTools", "boundUid", "expiresAt", "lastUsedAt"}`；无效时返回 `{"valid": false, "reason": "not_found|disabled|revoked|expired"}`。`lastUsedAt` 最多每 60 秒写回一次。
-  - 未配置 `APPADMIN__MCP__VERIFY_KEY` 时返回 503 `{"detail":"MCP key verification not configured"}`（fail closed，不阻塞启动）；请求头缺失或错误返回 401；digest 格式错误返回 400。
-- 审计动作：`mcp_key_create` / `mcp_key_update` / `mcp_key_disable` / `mcp_key_enable` / `mcp_key_revoke` / `mcp_key_rotate`；`targetType` 为 `mcp_key`，`targetID` 为 Key ID（rotate 记录新 Key ID，明细同时包含旧/新 Key ID），明细不含明文 Key 或摘要。完整凭据模型、校验链路与迁移步骤见 [MCP API Key 管理](../../docs/mcp-api-keys.md)。
+  - `POST /internal/mcp-keys/issue`：**内部编程签发**（`X-Internal-Key` = **`APPADMIN__MCP__ISSUE_KEY`**，与 verify 凭据分离；verify key 不能签发）。请求体与 `POST /api/mcp-keys` 相同，可选 `X-Operator` 归属标签（写入 `created_by` / 审计为 `internal:<label>`，默认 `internal-api`）；成功 `201 {"key": View, "secret": "mcm_..."}`（明文仅返回一次、`Cache-Control: no-store`），写 `mcp_key_create` 审计；参数错误 400；鉴权失败 401；未配置签发凭据 503 `{"detail":"MCP key issuance not configured"}`。
+  - **个人 Key 管理内部面**（供 app-user 的会话代理 `/settings/mcp/api-keys` 调用；`X-Internal-Key` = **`APPADMIN__MCP__USER_MANAGE_KEY`**，第三把独立凭据，verify/issue 凭据不能调用；无 Admin 会话、免 Origin）：
+    - `GET /internal/mcp-keys/user/:uid`：列出 `owner_uid=uid` 的 live Key（仅 active/disabled；已撤销留审计但不返回用户列表，管理台仍可见；newest first）→ `200 {"items":[View...]}`。
+    - 每用户最多 50 把 active/disabled 个人 Key；超限 `409`（`personal MCP API key limit reached (max 50 active/disabled); revoke unused keys first`）；撤销后释放名额。
+    - `POST /internal/mcp-keys/user/:uid`：创建个人 Key（body 仅 `name`/`allowedTools`/`expiresAt`；服务端强制 `callerType=external`、`callerName=personal`、`boundUid=ownerUid=uid`、`createdBy=user:<uid>`）→ `201 {"key": View, "secret": "mcm_..."}`（`Cache-Control: no-store`）。
+    - `PATCH /internal/mcp-keys/user/:uid/:keyId`：改 `name`/`allowedTools`/`expiresAt`；`POST .../:keyId/rotate`（可选 `graceSeconds`）；`POST .../:keyId/revoke`（可选 `reason`）。
+    - 按 `owner_uid` 隔离：未知 keyId、管理台/内部签发 Key（`owner_uid` 为 NULL）、其他用户的 Key 一律 `404 {"detail":"MCP API key not found"}`；`:uid` 非正整数 400；未配置该凭据 503 `{"detail":"MCP personal key management not configured"}`；凭据错误/缺失 401（在解析 uid/body 之前）。
+  - 三把内部凭据（VERIFY_KEY / ISSUE_KEY / USER_MANAGE_KEY）未配置时各自接口 fail closed 返回 503（不阻塞启动）；请求头缺失或错误返回 401；verify 的 digest 格式错误返回 400；三把凭据须两两不同且不得与其它 secret 复用（`scripts/check_compose_effective_env.py` 断言）。
+  - 审计动作：`mcp_key_create` / `mcp_key_update` / `mcp_key_disable` / `mcp_key_enable` / `mcp_key_revoke` / `mcp_key_rotate`；`targetType` 为 `mcp_key`，`targetID` 为 Key ID（rotate 记录新 Key ID，明细同时包含旧/新 Key ID），明细不含明文 Key 或摘要。用户自助操作（经 `/internal/mcp-keys/user/:uid/*`）的 `admin_name=user:<uid>`，明细前缀 `ownerUid=<uid> user=<uid>`；管理台操作个人 Key 时 `admin_name` 为管理员账号，明细同样带 owner 标签。完整凭据模型、校验链路与迁移步骤见 [MCP API Key 管理](../../docs/mcp-api-keys.md)。
 
 ## 本地运行与测试
 

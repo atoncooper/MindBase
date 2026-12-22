@@ -14,7 +14,7 @@
       ├─ 缓存：static_cache / video_cache / media_cache / pages_cache / api_cache（软 purge）
       │
       ├── 业务 API（/auth、/pay、/chat、/notes、/cloud、/workspaces…）
-      │     └──► APISIX :9443（https，dev CA 校验证书）──► app-ts / app-go / app-pay / app-content-mcp
+      │     └──► APISIX :9443（https，dev CA 校验证书）──► app-ts / app-go / app-pay / app-content-mcp（公开 /mcp、/mcp/keys/verify、OAuth/metadata 路由；app-ts 仍可经内网直连 :8019）
       │
       └── 页面 / 静态 / 媒体（SSR 页面、/_next/static、/minio-proxy/、/cloud-stream/、/cloud/s/）
             └──► frontend:8443 / minio:9000 / app-cloud:8007（TLS 前端 sidecar，OpenResty stream）
@@ -87,13 +87,32 @@
 | 公开分享页 | `/mindbase/s/cloud/<token>`、`/mindbase/s/notes/<token>`、`/mindbase/s/quiz/<token>` | edge rewrite 到现有 Next 路由（`/cloud/s/…` 等），浏览器 URL 为规范新地址 |
 | 支付异步回调 | `/mindbase/api/v1/pay/callback/alipay` | edge 剥离前缀 → APISIX → app-pay；`ALIPAY_NOTIFY_URL` 指向新地址（渠道后台需同步登记） |
 | 预签名媒体 | `/mindbase/api/v1/media/<object>` | edge 剥离为 MinIO 根路径并回写 `Host: minio:9000`；`MINIO__PUBLIC_ENDPOINT` 指向该前缀 |
+| MCP 公共端点 | `/mindbase/api/v1/mcp`、`/mindbase/api/v1/mcp/keys/verify` | 两个**精确** location：`proxy_buffering off`、`proxy_cache off`（MCP 读超时 3600s，verify 300s），剥前缀 → APISIX `mcp_public` → app-content-mcp:8019；不 strip `X-Uid`；无 forward-auth |
+| OAuth 2.1 API | `/mindbase/api/v1/oauth/*` | 前缀 `location ^~ /mindbase/api/v1/oauth/`：不缓存/不缓冲、burst 60，剥前缀 → APISIX `oauth_as_public` → app-user:8006（register/token/introspect/revoke/authorize JSON API）；APISIX 剥离客户端 `X-Uid`/`X-Roles` |
+| OAuth discovery（根 domain） | `/.well-known/oauth-authorization-server`、`/.well-known/openid-configuration`、`/.well-known/oauth-protected-resource`（含子路径） | 根路径直通 APISIX（`oauth_as_metadata` / `oauth_protected_resource_metadata`），`proxy_cache off`；不经 API 前缀。PRM 的 path 形式由 `location ^~ /.well-known/oauth-protected-resource` 覆盖 |
+| OAuth 同意页 | `/oauth/authorize`（根路径，浏览器页面） | 由 Next.js `app/oauth/authorize/page.tsx` 提供，走 `location /` → frontend；不属 API、不经 APISIX；`route-guard` 公开路由，未登录内联登录并保留 query |
 | 旧路径 | 无前缀的 `/auth`、`/pay`、`/cloud`、`/board` 等 | **兼容层已恢复**：为旧客户端/脚本保留 legacy API location（→ APISIX，含 OPTIONS/XHR 分发），标记 deprecated；所有客户端迁到 `/mindbase/api/v1/*` 后删除 |
 
 > 备注：edge 剥离前缀后 APISIX 观测到的是裸路径；如需 APISIX 侧也看到 `/mindbase/api/v1`，下一步可改为「APISIX 增加带前缀路由 + proxy-rewrite」，属于纯配置增量。
 >
-> 现状（2026-12）：`locations.conf` 共 54 个 location。除 `/mindbase/api/v1` 统一命名空间、页面/媒体/静态/运维面外，仍保留一层 legacy compatibility location（旧客户端裸路径 → APISIX，含 OPTIONS/XHR 分发）作为过渡；待所有客户端迁移到 `/mindbase/api/v1/*` 后删除 legacy 块，目标收敛到约 22 个 location，并移除 XHR 双用途分发。
+> 现状（2026-12）：`locations.conf` 共 60 个 location（含 OAuth/MCP 新增的 3 个根 `.well-known`、2 个精确 MCP 与 1 个 OAuth API 前缀）。除 `/mindbase/api/v1` 统一命名空间、页面/媒体/静态/运维面外，仍保留一层 legacy compatibility location（旧客户端裸路径 → APISIX，含 OPTIONS/XHR 分发）作为过渡；待所有客户端迁移到 `/mindbase/api/v1/*` 后删除 legacy 块，目标收敛到约 22 个 location，并移除 XHR 双用途分发。
 >
 > legacy 块本身已标记 deprecated；新客户端统一走 `/mindbase/api/v1/*`，页面与 API 不再依赖 XHR 头区分（仅 legacy 前缀保留该语义）。
+
+### OAuth 2.1 / MCP 入口（2026-12，详见 [mcp-oauth.md](./mcp-oauth.md)）
+
+| location | 缓存/缓冲 | 说明 |
+|---|---|---|
+| `= /.well-known/oauth-authorization-server`、`= /.well-known/openid-configuration` | `proxy_cache off` | 根 domain → APISIX → app-user（AS metadata，RFC 8414 及别名） |
+| `^~ /.well-known/oauth-protected-resource` | `proxy_cache off` | 根 domain（含 `/mindbase/api/v1/mcp` 等子路径）→ APISIX → app-content-mcp（PRM，RFC 9728） |
+| `= /mindbase/api/v1/mcp` | `proxy_buffering off`、`proxy_cache off`、`proxy_read_timeout 3600s` | Streamable HTTP 的 GET SSE 长连接；`limit_conn 20`、`limit_req burst=30`；不匹配 `/mcp/servers/*`（仍属 app-ts 用户 MCP 设置，走通用 API 前缀） |
+| `= /mindbase/api/v1/mcp/keys/verify` | `proxy_buffering off`、`proxy_cache off`、`proxy_read_timeout 300s` | 凭据自检 JSON；鉴权与 `/mcp` 同链 |
+| `^~ /mindbase/api/v1/oauth/` | `proxy_buffering off`、`proxy_cache off`、`limit_req burst=60` | OAuth token/register/introspect/revoke/authorize JSON API；重写剥前缀 → APISIX `oauth_as_public` |
+| `/oauth/authorize` | — | Next.js 页面，不是 OpenResty location；由 `location /` → `$frontend_upstream` 提供 |
+
+这些精确 location 必须排在通用 `^~ /mindbase/api/v1/` 之前（Nginx 精确匹配优先、`^~` 最长前缀优先）；不要把 `/mcp` 放宽成 `/mcp/*`（会吞掉 app-ts 的 `/mcp/servers/*` 设置路由）。OpenResty 不缓存、不缓冲 MCP/OAuth 响应；限流分别在 edge（`limit_req`/`limit_conn`）与 APISIX（`mcp_public` 30rps/burst20、OAuth 路由 20rps/burst20）执行。
+
+> 拓扑提示：Compose 根栈的 APISIX 以 HTTPS 访问 app-user/app-content-mcp；`deploy/docker` 与 K8s 的内网 app-user/app-content-mcp 是明文 HTTP——`deploy/docker/13-apisix.yml` 与 K8s APISIX 清单都设置 `APISIX_TOPOLOGY=k8s`，由 `apisix/render-config.sh` 把 `upstream-app-content-mcp` 的 scheme/健康检查改写为 http，并把 forward-auth 地址改写为 `http://app-user:8006`。OpenResty 的 edge 配置本身在两种拓扑下都经 `https://apisix_backend`（APISIX 的 9443 listener 仍在）。
 ## 9. 上传路径：哪些经过 APISIX，如何完全绕过
 
 | 环节 | 路径 | 是否经过 APISIX |

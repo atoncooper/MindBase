@@ -19,6 +19,8 @@ deployment:
     config_provider: yaml
 
 apisix:
+  # 容器重建后地址可能改变，避免沿用 Docker DNS 的长缓存。
+  dns_resolver_valid: 10
   # Control API（容器内回环 9090，不发布到宿主）。健康检查按 9080 判断，
   # 此处保留用于容器内排查 APISIX 自身状态。
   control:
@@ -61,6 +63,7 @@ plugin_attr:
 # client_max_body_size 与 OpenResty 的 API 边界保持一致（50 MB）；大对象字节不经过 APISIX
 # （由边缘层直传 MinIO）。
 nginx_config:
+  worker_processes: 2
   # 说明：server_tokens 由 APISIX 自身生成（nginx_config.main_configuration），
   # 此处重复声明会产生重复指令。
   http_server_configuration_snippet: |

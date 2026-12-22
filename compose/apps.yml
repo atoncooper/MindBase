@@ -8,6 +8,10 @@ x-defaults: &defaults
 services:
 
   frontend:
+    depends_on:
+      cert-gen:
+        condition: service_completed_successfully
+    mem_limit: 320m
     <<: *defaults
     profiles: ["", "standalone", "storage", "full", "task"]
     image: atoncooper/mind-base-frontend:latest
@@ -26,6 +30,7 @@ services:
       # 仅宿主回环：对外流量统一走 openresty:80/443，8000/3000 不直接暴露。
       - "127.0.0.1:3000:3000"
     environment:
+      - NODE_OPTIONS=--max-old-space-size=192
       - NEXT_PUBLIC_API_URL=https://localhost
       - NEXT_PUBLIC_API_PREFIX=/mindbase/api/v1
       - NEXT_PUBLIC_APISIX_HOST=nginx:80
@@ -37,11 +42,14 @@ services:
       - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
   frontend-tls:
+    mem_limit: 32m
     image: openresty/openresty:1.27.1.2-alpine
     container_name: mind-base-frontend-tls
     profiles: ["", "standalone", "storage", "full", "task"]
     network_mode: "service:frontend"
     depends_on:
+      cert-gen:
+        condition: service_completed_successfully
       frontend:
         condition: service_started
     volumes:
@@ -50,11 +58,14 @@ services:
     restart: unless-stopped
 
   sandbox-tls:
+    mem_limit: 32m
     image: openresty/openresty:1.27.1.2-alpine
     container_name: mind-base-sandbox-tls
     profiles: ["", "sandbox", "full"]
     network_mode: "service:app-sandbox"
     depends_on:
+      cert-gen:
+        condition: service_completed_successfully
       app-sandbox:
         condition: service_started
     volumes:
@@ -62,14 +73,13 @@ services:
       - ../secrets/certs/sandbox:/certs:ro
     restart: unless-stopped
 
-  # Optional Office -> PDF converter (Gotenberg wraps LibreOffice): the app-ts
-  # image stays slim and delegates rendering here. Start with:
-  #   docker compose --profile office up -d gotenberg
+  # 默认启动 Office 转 PDF 服务，按需加载 LibreOffice。
   gotenberg:
+    mem_limit: 512m
     <<: *defaults
     image: gotenberg/gotenberg:8
     container_name: mind-base-gotenberg
-    profiles: ["office"]
+    profiles: ["", "office", "full"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:3000/health"]
       interval: 30s
@@ -78,6 +88,7 @@ services:
       start_period: 20s
 
   app-ts:
+    mem_limit: 640m
     <<: *defaults
     image: atoncooper/mind-base-app-ts:latest
     pull_policy: missing
@@ -89,6 +100,9 @@ services:
     container_name: mind-base-app-ts
     profiles: ["", "ts", "full"]
     depends_on:
+      app-content-mcp:
+        condition: service_started
+        required: false  # 允许独立部署 app-ts
       mongo:
         condition: service_healthy
       redis:
@@ -97,6 +111,7 @@ services:
         condition: service_healthy
         required: false   # --profile ts 单独起 app-ts 时不强制带向量库（不可用时按契约降级为空检索）
     environment:
+      - NODE_OPTIONS=--max-old-space-size=384
       - LANGSMITH_API_KEY=${LANGSMITH_API_KEY:-}
       - SKILL_STORE_API_KEY=${SKILL_STORE_API_KEY:-}
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
@@ -108,9 +123,9 @@ services:
       # 网关地址默认在 app-ts/config/default.yaml；外部网关改 YAML 或 compose override
       - SANDBOX__ENABLED=true
       - SANDBOX__API_KEY=${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}}
-      # 入站到 app-content-mcp 的服务 key：独立于 APISIX_MCP_KEY（上游出站 key）；
-      # 旧 .env 未配置时回落到旧行为，新环境由 init-env.sh 生成独立值。
-      - CONTENT_MCP__API_KEY=${CONTENT_MCP_SERVICE_KEY:-${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:-}}}
+      # 动态服务 Key 只发给 app-ts。未迁移时使用独立静态 Key，禁止复用 APISIX 出站凭据。
+      - CONTENT_MCP__URL=https://app-content-mcp:8019/mcp
+      - CONTENT_MCP__API_KEY=${CONTENT_MCP_APP_TS_KEY:-${CONTENT_MCP_SERVICE_KEY:?set_CONTENT_MCP_APP_TS_KEY_or_CONTENT_MCP_SERVICE_KEY}}
       - SERVER__TLS__ENABLED=true
       - SERVER__TLS__CERT=/app/certs/server.crt
       - SERVER__TLS__KEY=/app/certs/server.key
@@ -134,6 +149,7 @@ services:
       start_period: 30s
 
   app-user:
+    mem_limit: 128m
     <<: *defaults
     image: atoncooper/mind-base-app-user:latest
     pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
@@ -143,6 +159,8 @@ services:
     container_name: mind-base-app-user
     profiles: ["", "user", "full"]
     depends_on:
+      cert-gen:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
       mongo:
@@ -150,6 +168,8 @@ services:
       redis:
         condition: service_healthy
     environment:
+      - GOMAXPROCS=2
+      - GOMEMLIMIT=96MiB
       - GOOGLE__CLIENT_ID=${GOOGLE__CLIENT_ID:-}
       - GOOGLE__CLIENT_SECRET=${GOOGLE__CLIENT_SECRET:-}
       # 以下四项为空时不覆盖 app-go/app-user/default.yaml 的默认值（app-user 对空字符串跳过覆盖）；
@@ -168,6 +188,18 @@ services:
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
       - APPSETTINGS__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - APP_CLOUD_API_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
+      # 用户个人 MCP API Key 自助管理：app-user settings 代理 → app-admin 内部接口（X-Internal-Key）。
+      # KEY 与 app-admin-api 的 APPADMIN__MCP__USER_MANAGE_KEY 共用 .env 的 MCP_KEY_USER_MANAGE_KEY；
+      # 留空 = 个人 Key 功能禁用（接口 503），admin API Key / OAuth 仍可用。
+      - APPSETTINGS__USER_MCP_KEYS__ADMIN_BASE_URL=https://app-admin-api:8016
+      - APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY=${MCP_KEY_USER_MANAGE_KEY:-}
+      # MCP OAuth 2.1 授权服务器（AS；docs/architecture/mcp-oauth.md）。公开 origin 默认 https://localhost，
+      # 对外部署时用同名环境变量覆盖为实际公开 origin；secret 为空 = 内省客户端不注册（OAuth 禁用）。
+      - APPAUTH__MCP_OAUTH__ISSUER=${MCP_OAUTH_ISSUER:-https://localhost}
+      - APPAUTH__MCP_OAUTH__API_BASE_URL=${MCP_OAUTH_API_BASE_URL:-https://localhost/mindbase/api/v1}
+      - APPAUTH__MCP_OAUTH__AUTHORIZATION_PAGE_URL=${MCP_OAUTH_AUTHORIZATION_PAGE_URL:-https://localhost/oauth/authorize}
+      - APPAUTH__MCP_OAUTH__RESOURCE=${MCP_OAUTH_RESOURCE_URL:-https://localhost/mindbase/api/v1/mcp}
+      - APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET=${MCP_OAUTH_RESOURCE_SERVER_SECRET:-}
       - APPSETTINGS__LOG__OUTPUT=both
       - REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
       - TLS__CERT_FILE=/certs/server.crt
@@ -180,7 +212,6 @@ services:
       - ../secrets/api_key_encryption_key:/run/secrets/api_key_encryption_key:ro
       - ../secrets/certs/app-user:/certs:ro
       - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
-    mem_limit: 512m
 
   app-sandbox:
     <<: *defaults
@@ -192,6 +223,8 @@ services:
     container_name: mind-base-app-sandbox
     profiles: ["", "sandbox", "full"]
     depends_on:
+      cert-gen:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
       minio:
@@ -200,6 +233,8 @@ services:
         condition: service_healthy
         required: false   # default.yaml 的 runtime.type=fake 时可单独调试控制层
     environment:
+      - GOMAXPROCS=2
+      - GOMEMLIMIT=96MiB
       - SANDBOX__DATABASE__DSN=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - SANDBOX__AUTH__API_KEY=${APISIX_SANDBOX_KEY:-${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}}
       - APISIX_CONSUMER_KEY=${APISIX_CONSUMER_KEY:?set_APISIX_CONSUMER_KEY_in_.env}
@@ -215,7 +250,7 @@ services:
       resources:
         limits:
           cpus: "0.5"
-          memory: "256M"
+          memory: "128M"
         reservations:
           cpus: "0.1"
           memory: 64M
@@ -230,6 +265,7 @@ services:
       - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
   app-cloud:
+    mem_limit: 256m
     <<: *defaults
     image: atoncooper/mind-base-app-cloud:latest
     pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
@@ -238,6 +274,8 @@ services:
       dockerfile: Dockerfile
     profiles: ["", "cloud", "full"]
     depends_on:
+      cert-gen:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
       minio:
@@ -245,6 +283,8 @@ services:
       redis:
         condition: service_healthy
     environment:
+      - GOMAXPROCS=2
+      - GOMEMLIMIT=192MiB
       - APPCLOUD__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - MYSQL_TLS_MODE=skip-verify
       - REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
@@ -275,6 +315,7 @@ services:
       - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
   app-content:
+    mem_limit: 160m
     <<: *defaults
     image: atoncooper/mind-base-app-content:latest
     pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
@@ -293,6 +334,8 @@ services:
       redis:
         condition: service_healthy
     environment:
+      - GOMAXPROCS=2
+      - GOMEMLIMIT=120MiB
       - CONTENT__DATABASE__MYSQL__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - CONTENT__DATABASE__MONGO__URI=${MONGO__URI:?set_MONGO__URI_in_.env}
       - CONTENT__DATABASE__REDIS__URL=${REDIS__URL:?set_REDIS__URL_in_.env}
@@ -310,6 +353,7 @@ services:
       - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
   app-pay:
+    mem_limit: 544m
     <<: *defaults
     image: atoncooper/mind-base-app-pay:latest
     pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
@@ -326,6 +370,7 @@ services:
       cert-truststore:
         condition: service_completed_successfully
     environment:
+      - JAVA_TOOL_OPTIONS=-Xms48m -Xmx256m -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -Xss512k
       - PAY_MYSQL_PASSWORD=${PAY_MYSQL_PASSWORD:?set_PAY_MYSQL_PASSWORD_in_.env}
       - ALIPAY_APP_ID=${ALIPAY_APP_ID:-}
       - ALIPAY_APP_PRIVATE_KEY=${ALIPAY_APP_PRIVATE_KEY:-}
@@ -345,6 +390,7 @@ services:
       - ../app-pay/certs:/app/certs:ro
 
   app-content-mcp:
+    mem_limit: 96m
     <<: *defaults
     image: atoncooper/mind-base-app-content-mcp:latest
     pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
@@ -354,15 +400,30 @@ services:
     container_name: mind-base-app-content-mcp
     profiles: ["", "content-mcp", "full"]
     depends_on:
+      app-admin-api:
+        condition: service_started
+        required: false  # 允许独立部署校验服务或仅启用静态凭据
       cert-gen:
         condition: service_completed_successfully
     environment:
+      - GOMAXPROCS=2
+      - GOMEMLIMIT=72MiB
       - CONTENTMCP__UPSTREAM__BASE_URL=https://apisix:9443
       - CONTENTMCP__UPSTREAM__API_KEY=${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}
       - CONTENTMCP__SERVER__AUTH_TOKEN=${CONTENT_MCP_AUTH_TOKEN:-}
-      - CONTENTMCP__SERVER__SERVICE_API_KEY=${CONTENT_MCP_SERVICE_KEY:-${APISIX_MCP_KEY:-${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}}}
+      # 仅用于旧静态凭据。切到动态服务 Key 后可清空，避免绕过工具白名单和撤销。
+      - CONTENTMCP__SERVER__SERVICE_API_KEY=${CONTENT_MCP_SERVICE_KEY:-}
+      - CONTENTMCP__KEYSERVICE__URL=https://app-admin-api:8016
       # 动态 MCP API Key 校验（app-admin 内部接口）；空 = 仅兼容旧静态 key
       - CONTENTMCP__KEYSERVICE__API_KEY=${MCP_KEY_VERIFY_KEY:-}
+      # MCP OAuth 2.1 Resource Server（RS；app-user 作 AS）。secret 为空 = OAuth 校验禁用，
+      # 既有 API Key / 静态 Bearer 仍可用；内省经 Compose 内网 HTTPS 直连 app-user。
+      - CONTENTMCP__OAUTH__ISSUER=${MCP_OAUTH_ISSUER:-https://localhost}
+      - CONTENTMCP__OAUTH__RESOURCE_URL=${MCP_OAUTH_RESOURCE_URL:-https://localhost/mindbase/api/v1/mcp}
+      - CONTENTMCP__OAUTH__RESOURCE_METADATA_URL=${MCP_OAUTH_RESOURCE_METADATA_URL:-https://localhost/.well-known/oauth-protected-resource}
+      - CONTENTMCP__OAUTH__INTROSPECTION_URL=https://app-user:8006/oauth/introspect
+      - CONTENTMCP__OAUTH__CLIENT_ID=mcp-resource-server
+      - CONTENTMCP__OAUTH__CLIENT_SECRET=${MCP_OAUTH_RESOURCE_SERVER_SECRET:-}
       - CONTENTMCP__SERVER__TLS__ENABLED=true
       - CONTENTMCP__SERVER__TLS__CERT_FILE=/app/certs/server.crt
       - CONTENTMCP__SERVER__TLS__KEY_FILE=/app/certs/server.key
@@ -374,6 +435,9 @@ services:
       - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
   app-pay-test:
+    mem_limit: 544m
+    environment:
+      - JAVA_TOOL_OPTIONS=-Xms48m -Xmx256m -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -Xss512k
     <<: *defaults
     image: atoncooper/mind-base-app-pay:latest
     pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
@@ -393,6 +457,7 @@ services:
       - ../app-pay/certs:/app/certs:ro
 
   app-admin-api:
+    mem_limit: 128m
     <<: *defaults
     image: atoncooper/mind-base-app-admin:latest
     pull_policy: never  # 本地构建产物；不从镜像仓库拉取；镜像缺失时先执行 docker compose build <服务>
@@ -404,6 +469,8 @@ services:
     container_name: mind-base-app-admin-api
     profiles: ["", "admin", "full"]
     depends_on:
+      cert-gen:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
       app-cloud:
@@ -419,6 +486,8 @@ services:
         condition: service_healthy
         required: false             # 支付运营是可选面板；未启用支付时 /api/pay/* 返回 503
     environment:
+      - GOMAXPROCS=2
+      - GOMEMLIMIT=96MiB
       - APPADMIN__RDBMS__URL=${RDBMS__URL:?set_RDBMS__URL_in_.env}
       - MYSQL_TLS_MODE=skip-verify
       # 空值 = app-admin-api 启动自检拒绝（Validate: seed password 为空即失败），不再回落到 app-admin
@@ -430,6 +499,11 @@ services:
       - APPADMIN__PAY__OPS__KEY=${PAY_OPS_KEY:-}
       # app-content-mcp 查询 MCP API Key 摘要/授权（内部接口 X-Internal-Key）；空 = 动态 Key 校验禁用
       - APPADMIN__MCP__VERIFY_KEY=${MCP_KEY_VERIFY_KEY:-}
+      # 内部编程签发 /internal/mcp-keys/issue 的独立凭据（不得与 VERIFY_KEY 相同）；空 = 签发禁用
+      - APPADMIN__MCP__ISSUE_KEY=${MCP_KEY_ISSUE_KEY:-}
+      # 用户个人 MCP API Key 自助管理内部接口（/internal/mcp-keys/user/:uid/*；X-Internal-Key），
+      # 与 app-user 的 APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY 共用 MCP_KEY_USER_MANAGE_KEY；空 = 功能禁用（503）
+      - APPADMIN__MCP__USER_MANAGE_KEY=${MCP_KEY_USER_MANAGE_KEY:-}
       - APPADMIN__SERVER__TLS__ENABLED=true
       - APPADMIN__SERVER__TLS__CERT=/app/certs/server.crt
       - APPADMIN__SERVER__TLS__KEY=/app/certs/server.key
@@ -442,6 +516,7 @@ services:
       - ../secrets/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
   app-admin:
+    mem_limit: 48m
     <<: *defaults
     image: atoncooper/mind-base-app-admin-ui:latest
     pull_policy: never

@@ -2,8 +2,8 @@
 // 组件禁止直接 fetch：统一经 client.ts 的 request / post / qs 发起请求。
 import { post, qs, request } from "./client";
 
-/** 调用方类型：service 内部服务 / external 外部客户端。 */
-export type McpCallerType = "service" | "external";
+/** 调用方类型：service 内部服务 / external 外部客户端（绑定固定 UID）/ third_party 第三方服务（按请求 X-Uid 代表用户）。 */
+export type McpCallerType = "service" | "external" | "third_party";
 
 /** 密钥状态：active 启用 / disabled 禁用 / revoked 已吊销（终态）。 */
 export type McpKeyStatus = "active" | "disabled" | "revoked";
@@ -39,8 +39,9 @@ export interface McpKey {
   /** 仅前缀，用于识别；完整明文只在创建 / 轮换成功时返回一次。 */
   keyPrefix: string;
   allowedTools: string[];
-  /** 外部调用方绑定的用户 UID（字符串，避免大整数精度丢失）；服务调用方为 null。 */
+  /** external 调用方绑定的用户 UID（字符串，避免大整数精度丢失）；service / third_party 为 null。 */
   boundUid: string | null;
+  ownerUid?: number | string;
   status: McpKeyStatus;
   expiresAt: string | null;
   /** 轮换来源的旧 keyId；非轮换生成则为 null。 */
@@ -63,12 +64,9 @@ export interface McpKeyListParams {
 /** POST /api/mcp-keys 请求体（admin）。 */
 export interface McpKeyCreateBody {
   name: string;
-  callerType: McpCallerType;
-  /** service 必填；external 可省略，由服务端取默认值。 */
-  callerName?: string;
+  callerType: "service";
+  callerName: string;
   allowedTools: string[];
-  /** external 必填：正整数 UID 字符串（避免大整数精度丢失）；service 不提交。 */
-  boundUid?: string;
   expiresAt?: string;
 }
 

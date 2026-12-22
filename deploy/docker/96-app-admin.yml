@@ -39,6 +39,12 @@ services:
       - APPADMIN__PAY__OPS__KEY=${PAY_OPS_KEY:-}
       # app-content-mcp 动态 MCP Key 校验（内部接口 X-Internal-Key）；空 = 动态校验禁用
       - APPADMIN__MCP__VERIFY_KEY=${MCP_KEY_VERIFY_KEY:-}
+      # 内部编程签发 /internal/mcp-keys/issue 的独立凭据（不得与 VERIFY_KEY 相同）；空 = 签发禁用
+      - APPADMIN__MCP__ISSUE_KEY=${MCP_KEY_ISSUE_KEY:-}
+      # 用户个人 MCP API Key 自助管理内部接口（/internal/mcp-keys/user/:uid/*；X-Internal-Key）。
+      # 与 app-user 的 APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY 同值（.env 的 MCP_KEY_USER_MANAGE_KEY）；
+      # 留空 = 用户个人 Key 功能禁用（接口 503），admin API Key / OAuth 仍可用。
+      - APPADMIN__MCP__USER_MANAGE_KEY=${MCP_KEY_USER_MANAGE_KEY:-}
       # 资金审计 JSONL（补偿开通与退款确认哈希链，保留 365 天），写入 app_admin_logs 卷。
       - APPADMIN__PAY__AUDIT_FILE=/app/logs/pay-audit.jsonl
     ports:

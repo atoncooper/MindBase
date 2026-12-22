@@ -492,6 +492,50 @@ upstreams:
           http_statuses: [500, 502, 503, 504]
           http_failures: 3
 
+  # app-content-mcp —— MCP server（Go；单端口 8019 HTTPS，TLS 叶子 SAN 含 app-content-mcp）。
+  # 公开 /mcp 与 /mcp/keys/verify 由 mcp_public 路由直达；/.well-known/oauth-protected-resource*
+  # 由 oauth_protected_resource_metadata 路由提供（无 forward-auth，服务自验 Bearer/API Key）。
+  # 读超时 3600s：/mcp Streamable HTTP 的 GET SSE 长连接。
+  - id: upstream-app-content-mcp
+    name: app-content-mcp
+    type: roundrobin
+    scheme: https
+    pass_host: pass
+    retries: 2
+    timeout:
+      connect: 5
+      send: 5
+      read: 3600
+    keepalive_pool:
+      size: 10
+      idle_timeout: 60
+      requests: 100
+    nodes:
+      "app-content-mcp:8019": 1
+    checks:
+      active:
+        type: https
+        http_path: /health
+        https_verify_certificate: false
+        timeout: 1
+        interval: 5
+        healthy:
+          interval: 5
+          successes: 2
+          http_statuses: [200]
+        unhealthy:
+          interval: 5
+          http_failures: 3
+          http_statuses: [404, 500, 502, 503, 504]
+      passive:
+        type: https
+        healthy:
+          http_statuses: [200]
+          successes: 2
+        unhealthy:
+          http_statuses: [500, 502, 503, 504]
+          http_failures: 3
+
 # ============================================================
 # Reusable plugin configs
 # ============================================================
@@ -1391,6 +1435,96 @@ routes:
         upstream_headers: [X-Uid, X-Roles]
         timeout: 5000
         status_code: 401
+
+  # ============================================================
+  # MCP 公共接入 & OAuth 2.1（docs/architecture/mcp-oauth.md）
+  # ============================================================
+  # /mcp 与 /mcp/keys/verify 精确匹配 —— 绝不能写成 /mcp/*：/mcp/servers/* 属 app-ts（chat_ts）。
+  # 覆盖入口标记，公开路径拒绝内部服务 Key。OAuth 仍按原协议处理 X-Uid。
+  - id: mcp_public
+    uris: [/mcp, /mcp/keys/verify]
+    priority: 60
+    labels:
+      domain: public
+    upstream_id: upstream-app-content-mcp
+    timeout:
+      connect: 5
+      send: 30
+      read: 3600
+    plugins:
+      proxy-rewrite:
+        headers:
+          set:
+            X-MCP-Public: "1"
+      request-id:
+        include_in_response: true
+        header_name: X-Request-Id
+      limit-req:
+        rate: 30
+        burst: 20
+        rejected_code: 429
+        key_type: var
+        key: remote_addr
+
+  # OAuth 2.1 AS 公开端点（/oauth、/oauth/*；app-user 自验会话 Bearer 或客户端凭据）。
+  # 剥离客户端伪造的 X-Uid/X-Roles；无 forward-auth；token 响应不缓存由 OpenResty 保证。
+  - id: oauth_as_public
+    uris: [/oauth, /oauth/*]
+    priority: 60
+    labels:
+      domain: public
+    upstream_id: upstream-app-user-auth
+    plugins:
+      request-id:
+        include_in_response: true
+        header_name: X-Request-Id
+      proxy-rewrite:
+        headers:
+          remove: [X-Uid, X-Roles]
+      limit-req:
+        rate: 20
+        burst: 20
+        rejected_code: 429
+        key_type: var
+        key: remote_addr
+
+  # RFC 8414 AS metadata（根 domain，非 API 前缀）→ app-user。
+  - id: oauth_as_metadata
+    uris: [/.well-known/oauth-authorization-server, /.well-known/openid-configuration]
+    methods: [GET]
+    priority: 60
+    labels:
+      domain: public
+    upstream_id: upstream-app-user-auth
+    plugins:
+      request-id:
+        include_in_response: true
+        header_name: X-Request-Id
+      limit-req:
+        rate: 20
+        burst: 20
+        rejected_code: 429
+        key_type: var
+        key: remote_addr
+
+  # RFC 9728 Protected Resource Metadata（根与 path 形式）→ app-content-mcp。
+  - id: oauth_protected_resource_metadata
+    uris: [/.well-known/oauth-protected-resource, /.well-known/oauth-protected-resource/*]
+    methods: [GET]
+    priority: 60
+    labels:
+      domain: public
+    upstream_id: upstream-app-content-mcp
+    plugins:
+      request-id:
+        include_in_response: true
+        header_name: X-Request-Id
+      limit-req:
+        rate: 20
+        burst: 20
+        rejected_code: 429
+        key_type: var
+        key: remote_addr
 
 # ============================================================
 # Internal TLS termination (9443 listener, rendered by render-config.sh)

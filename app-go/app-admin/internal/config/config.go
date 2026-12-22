@@ -165,12 +165,18 @@ type SandboxAdminConfig struct {
 	Token   string `yaml:"token"`
 }
 
-// MCPConfig wires the internal MCP API key verification endpoint
-// (/internal/mcp-keys/verify) used by app-content-mcp. VerifyKey is the shared
-// secret app-content-mcp sends in X-Internal-Key; empty disables verification
-// (the endpoint answers 503, fail closed) without blocking startup.
+// MCPConfig wires the internal MCP API key endpoints. VerifyKey is the shared
+// secret app-content-mcp sends in X-Internal-Key to /internal/mcp-keys/verify;
+// IssueKey is a SEPARATE secret for the programmable issuance endpoint
+// /internal/mcp-keys/issue (so a leaked verification credential cannot mint
+// keys); UserManageKey is a THIRD, separate secret for the personal-key
+// endpoints /internal/mcp-keys/user/:uid/* (used by app-user's session proxy
+// to manage one user's own keys). Empty disables the corresponding endpoint
+// (503, fail closed) without blocking startup.
 type MCPConfig struct {
-	VerifyKey string `yaml:"verify_key"` // APPADMIN__MCP__VERIFY_KEY
+	VerifyKey     string `yaml:"verify_key"`      // APPADMIN__MCP__VERIFY_KEY
+	IssueKey      string `yaml:"issue_key"`       // APPADMIN__MCP__ISSUE_KEY
+	UserManageKey string `yaml:"user_manage_key"` // APPADMIN__MCP__USER_MANAGE_KEY
 }
 
 // PayConfig configures the payment-operations console.
@@ -370,6 +376,12 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := get("APPADMIN__MCP__VERIFY_KEY"); v != "" {
 		cfg.MCP.VerifyKey = v
+	}
+	if v := get("APPADMIN__MCP__ISSUE_KEY"); v != "" {
+		cfg.MCP.IssueKey = v
+	}
+	if v := get("APPADMIN__MCP__USER_MANAGE_KEY"); v != "" {
+		cfg.MCP.UserManageKey = v
 	}
 	// Payment operations: second database + grant quota + refund-review upstream.
 	if v := get("APPADMIN__PAY_RDBMS__URL"); v != "" {

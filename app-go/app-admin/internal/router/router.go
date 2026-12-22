@@ -180,9 +180,17 @@ func (r *Router) registerRoutes(e *gin.Engine) {
 	e.GET("/api/activate", r.apiActivateInfo)
 	e.POST("/api/activate", r.apiActivate)
 
-	// Internal MCP key digest verification (app-content-mcp): authenticated by
-	// X-Internal-Key, deliberately outside the /api session gate.
+	// Internal MCP key surface (app-content-mcp and trusted automation):
+	// X-Internal-Key authenticated, deliberately outside the /api session gate.
 	e.POST("/internal/mcp-keys/verify", r.apiVerifyMcpKey)
+	e.POST("/internal/mcp-keys/issue", r.apiIssueMcpKey)
+	// Personal MCP key surface (called by app-user's session proxy): its own
+	// X-Internal-Key credential, outside the /api session gate.
+	e.GET("/internal/mcp-keys/user/:uid", r.apiListPersonalMcpKeys)
+	e.POST("/internal/mcp-keys/user/:uid", r.apiCreatePersonalMcpKey)
+	e.PATCH("/internal/mcp-keys/user/:uid/:keyId", r.apiUpdatePersonalMcpKey)
+	e.POST("/internal/mcp-keys/user/:uid/:keyId/rotate", r.apiRotatePersonalMcpKey)
+	e.POST("/internal/mcp-keys/user/:uid/:keyId/revoke", r.apiRevokePersonalMcpKey)
 
 	api := e.Group("/api", r.sessionGate())
 	api.POST("/logout", r.apiLogout)

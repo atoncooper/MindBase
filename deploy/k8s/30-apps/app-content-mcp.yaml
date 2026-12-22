@@ -82,6 +82,29 @@ spec:
             - name: CONTENTMCP__KEYSERVICE__API_KEY
               valueFrom:
                 secretKeyRef: { name: mindbase-env, key: MCP_KEY_VERIFY_KEY, optional: true }
+            # MCP OAuth 2.1 Resource Server（app-user 作 AS）：K8s 内网明文 HTTP 直连内省
+            # （本 manifest 的 app-content-mcp TLS 默认关闭；不要改成 https）。
+            # CLIENT_SECRET 与 app-user 的 APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET
+            # 同值；optional 缺失/为空 = OAuth 校验禁用，既有 API Key / 静态 Bearer 仍可用。
+            # 公开 origin 三件套（optional；缺失时用 default.yaml 的 https://localhost）。
+            # 与 app-user 同源：.env 同时设置 MCP_OAUTH_ISSUER / RESOURCE_URL /
+            # RESOURCE_METADATA_URL（及 API_BASE_URL / AUTHORIZATION_PAGE_URL）后重建 Secret/Pod。
+            - name: CONTENTMCP__OAUTH__ISSUER
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_ISSUER, optional: true }
+            - name: CONTENTMCP__OAUTH__RESOURCE_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_RESOURCE_URL, optional: true }
+            - name: CONTENTMCP__OAUTH__RESOURCE_METADATA_URL
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_RESOURCE_METADATA_URL, optional: true }
+            - name: CONTENTMCP__OAUTH__INTROSPECTION_URL
+              value: "http://app-user:8006/oauth/introspect"
+            - name: CONTENTMCP__OAUTH__CLIENT_ID
+              value: "mcp-resource-server"
+            - name: CONTENTMCP__OAUTH__CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: { name: mindbase-env, key: MCP_OAUTH_RESOURCE_SERVER_SECRET, optional: true }
             # 证书卷来自 app-content-mcp-certs Secret（optional；缺失时 Pod 正常启动，
             # TLS 默认关闭）。使用显式文件路径，避免 distroless 环境下 auto 模式重建开发 CA。
             - name: CONTENTMCP__SERVER__TLS__ENABLED

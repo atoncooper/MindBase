@@ -20,8 +20,9 @@ import (
 // The per-uid caps are always positive (defaulted and clamped to the global
 // cap), so one tenant's slow calls cannot occupy the entire global budget.
 // Excess requests are rejected non-blocking with 503 + Retry-After, matching
-// Inflight. Service-mode requests key on the authenticated uid; bearer-mode
-// requests (no uid in ctx) share the DefaultUID bucket.
+// Inflight. Service-mode requests and admin-issued external keys key on the
+// authenticated uid (the external key's boundUid); static bearer-mode requests
+// (no uid in ctx) share the DefaultUID bucket.
 type ConcurrencyOptions struct {
 	// MaxTool is the global cap for short /mcp requests.
 	MaxTool int
@@ -31,7 +32,7 @@ type ConcurrencyOptions struct {
 	MaxStream int
 	// MaxStreamPerUID is the per-identity cap for GET /mcp SSE streams.
 	MaxStreamPerUID int
-	// DefaultUID is the acting uid for bearer-mode requests (no uid in ctx).
+	// DefaultUID is the acting uid for static bearer-mode requests (no uid in ctx).
 	DefaultUID int64
 	// Metrics receives active gauges and rejection counters (nil disables).
 	Metrics *metrics.Registry

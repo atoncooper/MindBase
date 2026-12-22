@@ -30,9 +30,22 @@ services:
       - APPAUTH__INTERNAL__API_KEY=${APISIX_CONSUMER_KEY:?err_APISIX_CONSUMER_KEY_not_set_in_.env}
       - MONGO__URI=${MONGO__URI:?set_MONGO_URI_in_.env}
       - AI_GATEWAY__API_KEY=${AI_GATEWAY__API_KEY:-}
+      # MCP OAuth 2.1 授权服务器（AS；docs/architecture/mcp-oauth.md）。默认公开 origin https://localhost，
+      # 对外部署必须用 MCP_OAUTH_* 环境变量覆盖为实际公开地址（与 OpenResty/APISIX 入口一致）。
+      - APPAUTH__MCP_OAUTH__ISSUER=${MCP_OAUTH_ISSUER:-https://localhost}
+      - APPAUTH__MCP_OAUTH__API_BASE_URL=${MCP_OAUTH_API_BASE_URL:-https://localhost/mindbase/api/v1}
+      - APPAUTH__MCP_OAUTH__AUTHORIZATION_PAGE_URL=${MCP_OAUTH_AUTHORIZATION_PAGE_URL:-https://localhost/oauth/authorize}
+      - APPAUTH__MCP_OAUTH__RESOURCE=${MCP_OAUTH_RESOURCE_URL:-https://localhost/mindbase/api/v1/mcp}
+      # 与 app-content-mcp 的 CONTENTMCP__OAUTH__CLIENT_SECRET 同值；为空 = OAuth 禁用（API Key 仍可用）。
+      - APPAUTH__MCP_OAUTH__RESOURCE_SERVER_CLIENT_SECRET=${MCP_OAUTH_RESOURCE_SERVER_SECRET:-}
       # ASR 走 Higress 原生透传；.env 里配置了别的网关地址则以 .env 为准
       # ============ settings（与 auth 共用 8006） ============
       - APPSETTINGS__RDBMS__URL=${RDBMS__URL:?err_RDBMS__URL_not_set_in_.env}
+      # 用户个人 MCP API Key 自助管理：经 overlay 网络按服务名调 app-admin-api 内部接口（X-Internal-Key）。
+      # KEY 与 app-admin 的 APPADMIN__MCP__USER_MANAGE_KEY 同源（.env 的 MCP_KEY_USER_MANAGE_KEY）；
+      # 留空 = 用户个人 Key 功能禁用（接口 503），admin API Key / OAuth 仍可用。
+      - APPSETTINGS__USER_MCP_KEYS__ADMIN_BASE_URL=http://app-admin-api:8016
+      - APPSETTINGS__USER_MCP_KEYS__ADMIN_KEY=${MCP_KEY_USER_MANAGE_KEY:-}
       # 头像对象存储归 app-cloud；app-user 仅调用内部 M2M 接口，不持有 MinIO 凭据。
       - MINIO__ENDPOINT=
       - MINIO__ACCESS_KEY=

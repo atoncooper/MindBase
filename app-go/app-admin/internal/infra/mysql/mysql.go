@@ -149,7 +149,7 @@ func pingDB(d *gorm.DB) error {
 // Migrate creates ONLY the admin-owned tables (CREATE TABLE IF NOT EXISTS),
 // runs an ADDITIVE AutoMigrate on the admin-owned models so post-release
 // columns are added to pre-existing tables, and upgrades admin_session in
-// place. The mcp_api_keys table backs the console-issued outbound MCP API keys
+// place. The mcp_api_keys table backs the admin-issued inbound MCP API keys
 // and belongs to app-admin like the admin_* tables. NEVER add a
 // shared / pay_* model here: GORM would silently ALTER a live schema that this
 // service does not own.
@@ -276,8 +276,9 @@ func schemaDDL() []string {
 			constraint uq_admin_invite_token unique (token_hash),
 			index ix_admin_invite_user (admin_user_id)
 		)`,
-		// Outbound MCP API keys issued by the console: only the SHA-256 digest and
-		// the display prefix of the raw key are stored, never the raw key itself.
+		// Inbound MCP API keys issued by the console or the internal issue API:
+		// only the SHA-256 digest and the display prefix of the raw key are
+		// stored, never the raw key itself.
 		`create table if not exists mcp_api_keys (
 			id            bigint auto_increment primary key,
 			key_id        varchar(32)  not null,
@@ -288,6 +289,7 @@ func schemaDDL() []string {
 			key_hash      char(64)     not null,
 			allowed_tools text         not null,
 			bound_uid     bigint       null,
+			owner_uid     bigint       null,
 			status        varchar(16)  not null default 'active',
 			expires_at    datetime     null,
 			rotated_from  varchar(32)  null,
@@ -301,6 +303,7 @@ func schemaDDL() []string {
 			constraint uq_mcp_api_keys_key_hash unique (key_hash),
 			index ix_mcp_api_keys_status (status),
 			index ix_mcp_api_keys_caller (caller_type, caller_name),
+			index ix_mcp_api_keys_owner (owner_uid),
 			index ix_mcp_api_keys_created (created_at)
 		)`,
 	}
