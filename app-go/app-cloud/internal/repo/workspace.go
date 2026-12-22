@@ -154,18 +154,25 @@ func (WorkspaceRepo) ExpandAndRecalc(ctx context.Context, db *gorm.DB, workspace
 	if err != nil {
 		return nil, err
 	}
+	// Direct folder bindings always select files in that folder itself.
+	// Descendants are added ONLY for bindings that asked for include_subfolders;
+	// a "this folder only" binding must not pull files out of child folders.
 	folderIDs := make([]int64, 0)
+	recursiveRoots := make([]int64, 0)
 	uploadUUIDs := make([]string, 0)
 	for _, b := range bindings {
 		if b.BindType == "folder" && b.FolderID != nil {
 			folderIDs = append(folderIDs, *b.FolderID)
+			if b.IncludeSubfolders {
+				recursiveRoots = append(recursiveRoots, *b.FolderID)
+			}
 		}
 		if b.BindType == "file" && b.UploadUUID != nil {
 			uploadUUIDs = append(uploadUUIDs, *b.UploadUUID)
 		}
 	}
 	// recursive folder descendants when include_subfolders
-	if len(folderIDs) > 0 {
+	if len(recursiveRoots) > 0 {
 		var extra []struct {
 			ID int64 `gorm:"column:id"`
 		}
@@ -175,12 +182,19 @@ func (WorkspaceRepo) ExpandAndRecalc(ctx context.Context, db *gorm.DB, workspace
 				UNION ALL
 				SELECT cf.id FROM cloud_folders cf JOIN folder_tree ft ON cf.parent_id = ft.id
 				WHERE cf.deleted_at IS NULL
-			) SELECT id FROM folder_tree`, folderIDs, uid).Scan(&extra).Error
+			) SELECT id FROM folder_tree`, recursiveRoots, uid).Scan(&extra).Error
 		if err != nil {
 			return nil, err
 		}
+		seen := make(map[int64]bool, len(folderIDs)+len(extra))
+		for _, id := range folderIDs {
+			seen[id] = true
+		}
 		for _, e := range extra {
-			folderIDs = append(folderIDs, e.ID)
+			if !seen[e.ID] {
+				seen[e.ID] = true
+				folderIDs = append(folderIDs, e.ID)
+			}
 		}
 	}
 	var files []model.CloudFile
