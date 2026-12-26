@@ -1,6 +1,7 @@
 package service
 
 import (
+	"app-sandbox/internal/service/admission"
 	"errors"
 	"fmt"
 	"time"
@@ -19,9 +20,9 @@ var (
 	// ErrForbidden -> 404 (never leak another tenant's existence)
 	ErrForbidden = errors.New("forbidden")
 	// ErrQueueFull -> 503 (admission queue full)
-	ErrQueueFull = errors.New("admission queue full")
+	ErrQueueFull = admission.ErrQueueFull
 	// ErrQueueTimeout -> 429 (admission wait timed out)
-	ErrQueueTimeout = errors.New("admission queue timeout")
+	ErrQueueTimeout = admission.ErrQueueTimeout
 	// ErrStorageDisabled -> 503 (workspace/artifact lifecycle not configured)
 	ErrStorageDisabled = errors.New("storage disabled")
 	// ErrPackagesDisabled -> 503 (packages.enabled=false: admin write API off)

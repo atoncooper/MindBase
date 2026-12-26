@@ -1,6 +1,7 @@
 package router
 
 import (
+	"app-sandbox/internal/dto"
 	"net/http"
 	"strconv"
 	"strings"
@@ -44,15 +45,7 @@ func readFile(c *gin.Context, d Deps) {
 		respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, result)
-}
-
-type writeFileRequest struct {
-	Path      string `json:"path"`
-	Content   string `json:"content"`
-	Encoding  string `json:"encoding"`
-	ProjectID string `json:"projectId"`
-	Purpose   string `json:"purpose"`
+	c.JSON(http.StatusOK, dto.NewFileReadResponse(result))
 }
 
 // writeFile writes one text file into the caller's reusable sandbox workspace.
@@ -61,7 +54,7 @@ func writeFile(c *gin.Context, d Deps) {
 		apiErr(c, http.StatusServiceUnavailable, "文件工具未启用")
 		return
 	}
-	var req writeFileRequest
+	var req dto.WriteFileRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		apiErr(c, http.StatusBadRequest, "请求体格式错误")
 		return
@@ -79,7 +72,7 @@ func writeFile(c *gin.Context, d Deps) {
 		respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, result)
+	c.JSON(http.StatusOK, dto.NewFileWriteResponse(result))
 }
 
 func purposeOrDefault(raw string) string {

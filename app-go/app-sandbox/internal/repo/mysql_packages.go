@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"app-sandbox/internal/utils"
 	"context"
 	"errors"
 	"time"
@@ -86,7 +87,7 @@ func (m *MySQL) MarkStaleBuildsFailed(ctx context.Context, now time.Time, reason
 		Updates(map[string]any{
 			"status":      model.PackageStatusFailed,
 			"stage":       "failed",
-			"error":       truncatePackageError(reason),
+			"error":       utils.TruncatePackageError(reason),
 			"finished_at": now,
 		})
 	return res.RowsAffected, res.Error

@@ -2,6 +2,7 @@ package tests
 
 import (
 	. "app-sandbox/internal/service"
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 // has to persist a failed execution, publish a terminal event and keep serving
 // later executions.
 func TestWorkerPanicIsContained(t *testing.T) {
-	env := newTestEnv(t, runtime.FakeOptions{
+	env := newTestEnv(t, fakeruntime.FakeOptions{
 		ExecFn: func(context.Context, runtime.ExecRequest) (*runtime.ExecResult, error) {
 			panic("runtime adapter exploded")
 		},
@@ -26,7 +27,7 @@ func TestWorkerPanicIsContained(t *testing.T) {
 	}
 
 	// The service must still be usable afterwards.
-	env.rt.Configure(runtime.FakeOptions{Stdout: "ok\n"})
+	env.rt.Configure(fakeruntime.FakeOptions{Stdout: "ok\n"})
 	second := env.mustCreate(t, CreateRequest{UID: 7, Language: "python", Code: "print(2)", TimeoutMS: 1000})
 	next := env.waitTerminal(t, 7, second.ID)
 	if next.Status != model.ExecStatusSucceeded {

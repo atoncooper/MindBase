@@ -1,6 +1,7 @@
 package router
 
 import (
+	"app-sandbox/internal/dto"
 	"net/http"
 	"strconv"
 	"strings"
@@ -42,5 +43,5 @@ func artifactRead(c *gin.Context, d Deps) {
 		respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, result)
+	c.JSON(http.StatusOK, dto.NewArtifactReadResponse(result))
 }

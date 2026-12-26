@@ -2,6 +2,9 @@ package tests
 
 import (
 	. "app-sandbox/internal/router"
+	"app-sandbox/tests/testutil/fakeruntime"
+	"app-sandbox/tests/testutil/fakestorage"
+	"app-sandbox/tests/testutil/memoryrepo"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -15,10 +18,10 @@ import (
 	"time"
 
 	"app-sandbox/internal/config"
+	"app-sandbox/internal/infra/metrics"
 	"app-sandbox/internal/logger"
-	"app-sandbox/internal/metrics"
 	"app-sandbox/internal/repo"
-	"app-sandbox/internal/runtime"
+
 	"app-sandbox/internal/service"
 )
 
@@ -38,7 +41,7 @@ func routerTestConfig() *config.Config {
 		Database: config.DatabaseConfig{DSN: "memory"},
 		Auth:     config.AuthConfig{APIKey: testAPIKey},
 		Runtime: config.RuntimeConfig{
-			Type:      config.RuntimeFake,
+			Type:      "fake",
 			Image:     "python:3.12",
 			Resources: config.ResourceConfig{CPU: "500m", Memory: "512Mi"},
 		},
@@ -61,27 +64,27 @@ func routerTestConfig() *config.Config {
 
 type harness struct {
 	engine    http.Handler
-	store     *repo.Memory
-	rt        *runtime.Fake
+	store     *memoryrepo.Memory
+	rt        *fakeruntime.Fake
 	cfg       *config.Config
 	execSvc   *service.ExecutionService
 	leases    *service.LeaseManager
 	quota     *service.QuotaService
-	artifacts *service.FakeArtifactStore
+	artifacts *fakestorage.FakeArtifactStore
 	packages  *service.PackageService
 	pipGuard  *service.PipGuard
 	pingErr   error
 }
 
-func newHarness(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.Config)) *harness {
+func newHarness(t *testing.T, fakeOpts fakeruntime.FakeOptions, tweak func(*config.Config)) *harness {
 	t.Helper()
 	cfg := routerTestConfig()
 	if tweak != nil {
 		tweak(cfg)
 	}
-	store := repo.NewMemory()
+	store := memoryrepo.NewMemory()
 	m := metrics.New()
-	rt := runtime.NewFakeWith(fakeOpts)
+	rt := fakeruntime.NewFakeWith(fakeOpts)
 	quota := service.NewQuotaService(cfg, store, m)
 	workspace := service.NewWorkspaceManager(cfg, rt, store, store, store, store, quota, m)
 	packages := service.NewPackageService(service.PackageDeps{
@@ -92,7 +95,7 @@ func newHarness(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.C
 	leases.SetWorkspaceManager(workspace)
 	leases.SetPackageLayerProvider(packages)
 	admission := service.NewAdmission(cfg, m)
-	artifactStore := service.NewFakeArtifactStore()
+	artifactStore := fakestorage.NewFakeArtifactStore()
 	lifecycle := service.NewArtifactLifecycle(cfg, store, artifactStore, store, quota, m)
 	execSvc := service.NewExecutionService(service.ExecutionDeps{
 		Config:        cfg,
@@ -244,7 +247,7 @@ func executionBody(overrides map[string]any) map[string]any {
 // ── tests ────────────────────────────────────────────────────────────
 
 func TestHealthAndMetricsArePublic(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	rec := h.do(t, http.MethodGet, "/health", nil, nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "app-sandbox") {
 		t.Fatalf("health: %d %s", rec.Code, rec.Body.String())
@@ -256,7 +259,7 @@ func TestHealthAndMetricsArePublic(t *testing.T) {
 }
 
 func TestAuthIsRequired(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	cases := []struct {
 		name    string
 		method  string
@@ -284,7 +287,7 @@ func TestAuthIsRequired(t *testing.T) {
 }
 
 func TestEmptyConfiguredAPIKeyFailsClosed(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, func(cfg *config.Config) {
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, func(cfg *config.Config) {
 		cfg.Auth.APIKey = ""
 	})
 	rec := h.do(t, http.MethodGet, "/internal/leases", nil, map[string]string{"X-API-Key": ""})
@@ -294,7 +297,7 @@ func TestEmptyConfiguredAPIKeyFailsClosed(t *testing.T) {
 }
 
 func TestCreateExecutionAndPollToTerminal(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "hello from sandbox\n"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "hello from sandbox\n"}, nil)
 	id := h.createExecution(t, 71, executionBody(nil))
 
 	body := h.pollDone(t, 71, id)
@@ -313,7 +316,7 @@ func TestCreateExecutionAndPollToTerminal(t *testing.T) {
 }
 
 func TestCreateExecutionValidation(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	rec := h.do(t, http.MethodPost, "/v1/executions", executionBody(map[string]any{"language": "ruby"}), authHeaders(72))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "language") {
 		t.Fatalf("bad language: %d %s", rec.Code, rec.Body.String())
@@ -325,7 +328,7 @@ func TestCreateExecutionValidation(t *testing.T) {
 }
 
 func TestForeignExecutionIsHidden(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	id := h.createExecution(t, 73, executionBody(nil))
 	h.pollDone(t, 73, id)
 
@@ -344,7 +347,7 @@ func TestForeignExecutionIsHidden(t *testing.T) {
 }
 
 func TestCancelExecution(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{ExecDelay: 2 * time.Second}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{ExecDelay: 2 * time.Second}, nil)
 	id := h.createExecution(t, 75, executionBody(map[string]any{"timeoutMs": 10000}))
 	h.pollStatus(t, 75, id, "running")
 
@@ -364,7 +367,7 @@ func TestCancelExecution(t *testing.T) {
 }
 
 func TestInternalLeaseAdmin(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	id := h.createExecution(t, 76, executionBody(nil))
 	h.pollDone(t, 76, id)
 
@@ -403,7 +406,7 @@ func TestInternalLeaseAdmin(t *testing.T) {
 }
 
 func TestReadyReflectsDatabase(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	if rec := h.do(t, http.MethodGet, "/ready", nil, nil); rec.Code != http.StatusOK {
 		t.Fatalf("ready (db up) = %d", rec.Code)
 	}
@@ -414,7 +417,7 @@ func TestReadyReflectsDatabase(t *testing.T) {
 }
 
 func TestSSEStreamDeliversStatusAndDone(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "streamed\n"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "streamed\n"}, nil)
 	id := h.createExecution(t, 77, executionBody(nil))
 
 	rec := h.do(t, http.MethodGet, "/v1/executions/"+id+"/events", nil, authHeaders(77))
@@ -433,7 +436,7 @@ func TestSSEStreamDeliversStatusAndDone(t *testing.T) {
 }
 
 func TestQuotaRejectionMapsTo429(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, func(cfg *config.Config) {
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, func(cfg *config.Config) {
 		cfg.Quota.Enabled = true
 	})
 	ctx := context.Background()
@@ -458,7 +461,7 @@ func TestQuotaRejectionMapsTo429(t *testing.T) {
 }
 
 func TestAdmissionQueueFullMapsTo503(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{ExecDelay: 2 * time.Second}, func(cfg *config.Config) {
+	h := newHarness(t, fakeruntime.FakeOptions{ExecDelay: 2 * time.Second}, func(cfg *config.Config) {
 		cfg.Admission.MaxConcurrent = 1
 		cfg.Admission.MaxPerUID = 1
 		cfg.Admission.QueueSize = 0
@@ -479,7 +482,7 @@ func TestAdmissionQueueFullMapsTo503(t *testing.T) {
 }
 
 func TestAdmissionQueueTimeoutMapsTo429(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{ExecDelay: 2 * time.Second}, func(cfg *config.Config) {
+	h := newHarness(t, fakeruntime.FakeOptions{ExecDelay: 2 * time.Second}, func(cfg *config.Config) {
 		cfg.Admission.MaxConcurrent = 1
 		cfg.Admission.MaxPerUID = 1
 		cfg.Admission.QueueSize = 4

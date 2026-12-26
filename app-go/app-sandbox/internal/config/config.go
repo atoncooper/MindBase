@@ -21,7 +21,6 @@ import (
 
 // Runtime types.
 const (
-	RuntimeFake        = "fake"
 	RuntimeOpenSandbox = "opensandbox"
 )
 
@@ -286,7 +285,7 @@ type PipGuardConfig struct {
 }
 
 type ArtifactsConfig struct {
-	// Store selects the artifact backend: "fake" (tests/demos) or "minio".
+	// Store selects the artifact backend: "minio".
 	Store             string   `yaml:"store"`
 	PresignTTLSeconds int      `yaml:"presignTtlSeconds"`
 	MaxFileBytes      int64    `yaml:"maxFileBytes"`
@@ -613,8 +612,6 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("network.egressDefaultAction must be allow or deny")
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.Artifacts.Store)) {
-	case "", "fake":
-		cfg.Artifacts.Store = "fake"
 	case "minio":
 		cfg.Artifacts.Store = "minio"
 		if strings.TrimSpace(cfg.Minio.Endpoint) == "" {
@@ -624,16 +621,15 @@ func Validate(cfg *Config) error {
 			return fmt.Errorf("artifacts.store=minio requires MINIO__BUCKET")
 		}
 	default:
-		return fmt.Errorf("artifacts.store must be fake or minio, got %q", cfg.Artifacts.Store)
+		return fmt.Errorf("artifacts.store must be minio, got %q", cfg.Artifacts.Store)
 	}
 	switch cfg.Runtime.Type {
-	case RuntimeFake:
 	case RuntimeOpenSandbox:
 		if strings.TrimSpace(cfg.Runtime.OpenSandbox.LifecycleBaseURL) == "" {
 			return fmt.Errorf("runtime.opensandbox.lifecycleBaseUrl is required when runtime.type=opensandbox")
 		}
 	default:
-		return fmt.Errorf("runtime.type must be fake or opensandbox (got %q)", cfg.Runtime.Type)
+		return fmt.Errorf("runtime.type must be opensandbox (got %q)", cfg.Runtime.Type)
 	}
 	if cfg.Lease.TTLSeconds <= 0 {
 		return fmt.Errorf("lease.ttlSeconds must be > 0")

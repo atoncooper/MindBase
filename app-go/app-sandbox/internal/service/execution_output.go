@@ -17,16 +17,16 @@ const (
 
 // ExecutionOutput is one paged slice of a terminal execution's captured stream.
 type ExecutionOutput struct {
-	ExecutionID string `json:"executionId"`
-	Stream      string `json:"stream"`
-	Content     string `json:"content"`
-	Offset      int64  `json:"offset"`
-	Bytes       int64  `json:"bytes"`
-	TotalBytes  int64  `json:"totalBytes"`
-	SourceBytes int64  `json:"sourceBytes"`
-	Truncated   bool   `json:"truncated"`
-	HasMore     bool   `json:"hasMore"`
-	NextOffset  int64  `json:"nextOffset"`
+	ExecutionID string
+	Stream      string
+	Content     string
+	Offset      int64
+	Bytes       int64
+	TotalBytes  int64
+	SourceBytes int64
+	Truncated   bool
+	HasMore     bool
+	NextOffset  int64
 }
 
 // Output serves paged stdout/stderr for one terminal execution. The full stream

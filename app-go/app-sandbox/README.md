@@ -18,12 +18,30 @@
 ## 本地运行与测试
 
 ```bash
-# 本机 fake runtime 调试（不会真实隔离执行）
+# 配置 MySQL、OpenSandbox 和 MinIO 后，在服务目录启动或测试
 cd app-go/app-sandbox
-SANDBOX__DATABASE__DSN='mysql+aiomysql://mind_base:<pass>@127.0.0.1:3306/mind_base' \
-SANDBOX__AUTH__API_KEY='dev-key' SANDBOX__RUNTIME__TYPE=fake go run .
+go run .
 go test ./...
 ```
+
+正式进程只支持 OpenSandbox 和 MinIO；离线测试使用 `tests/testutil/` 中的替身，不会执行真实代码。
+
+## 本地缓存与权威数据
+
+- 本地 YAML 配置在进程启动时加载；会员档位与分档资源配额目录在进程内缓存，默认有效期由 `quota.appPay.cacheTtlMs` 配置（默认 60 秒）。不同实例的缓存相互独立，更新不保证立即同步。
+- 命中本地缓存直接返回；未命中或过期时通过 app-pay 内部 API 获取会员和配额目录，app-pay 再访问其权威存储。暂不接入 Redis；app-sandbox 不直接读取支付数据库。
+- app-pay 不可用时，会员查询降级为免费档并按缓存 TTL 保存；配额目录保留最近成功快照，尚无快照时回退本地 YAML。目录刷新失败后间隔 10 秒再试；已有快照过期时异步刷新；服务持续不可用时会继续使用旧快照，直到刷新成功。
+- 每日实际用量、租约、执行状态和审计不使用这层缓存：用量检查从仓库读取。用量读取失败时沿用现有可用性优先策略，跳过本次日额度检查。
+
+## 代码结构
+
+- `main.go` 嵌入默认配置并启动 `internal/app`；`internal/app` 完成依赖装配和服务生命周期管理。
+- `internal/router` 负责 HTTP 参数和鉴权，`internal/dto` 定义请求、响应及映射；`internal/service` 编排执行、租约、产物和配额等业务，准入队列在 `internal/service/admission`。
+- `internal/repo` 负责数据访问，`internal/model` 是持久化模型；`internal/runtime` 定义并适配沙箱运行时。
+- `internal/infra/db` 管理数据库连接与迁移，`internal/infra/metrics` 提供指标实现，`internal/infra/storage` 提供 MinIO 存储适配器；存储契约位于 `internal/contracts/artifact`，共享的路径和对象键处理位于 `internal/utils`。
+- `tests/` 保存黑盒测试，内存仓库、运行时和存储测试替身位于 `tests/testutil/`；生产进程使用 MySQL 仓库。service 中的业务命令、结果和依赖结构体按业务用途保留；本次整理的文件、产物与执行输出 HTTP 结构由 DTO 层维护。
+
+执行、租约、工作区、产物生命周期与包管理目前仍在同一个 service 包中相互协作。拆分这些业务包前需先抽取其依赖契约，避免循环依赖；调整不应改变执行状态机、租约、鉴权和持久化语义。
 
 ## 文档
 

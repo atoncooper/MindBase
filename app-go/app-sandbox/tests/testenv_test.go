@@ -2,15 +2,16 @@ package tests
 
 import (
 	. "app-sandbox/internal/service"
+	"app-sandbox/tests/testutil/fakeruntime"
+	"app-sandbox/tests/testutil/fakestorage"
+	"app-sandbox/tests/testutil/memoryrepo"
 	"context"
 	"testing"
 	"time"
 
 	"app-sandbox/internal/config"
-	"app-sandbox/internal/metrics"
+	"app-sandbox/internal/infra/metrics"
 	"app-sandbox/internal/model"
-	"app-sandbox/internal/repo"
-	"app-sandbox/internal/runtime"
 )
 
 // baseConfig is a fully-populated test configuration (no file/env loading).
@@ -23,7 +24,7 @@ func baseConfig() *config.Config {
 		Database: config.DatabaseConfig{DSN: "memory"},
 		Auth:     config.AuthConfig{APIKey: "test-key"},
 		Runtime: config.RuntimeConfig{
-			Type:      config.RuntimeFake,
+			Type:      "fake",
 			Image:     "python:3.12",
 			Resources: config.ResourceConfig{CPU: "500m", Memory: "512Mi"},
 		},
@@ -58,29 +59,29 @@ func baseConfig() *config.Config {
 // runtime: the exact composition main.go performs, minus MySQL/HTTP.
 type testEnv struct {
 	cfg        *config.Config
-	store      *repo.Memory
-	rt         *runtime.Fake
+	store      *memoryrepo.Memory
+	rt         *fakeruntime.Fake
 	metrics    *metrics.Metrics
 	quota      *QuotaService
 	admission  *Admission
 	leases     *LeaseManager
 	executions *ExecutionService
 	sweeper    *Sweeper
-	artifacts  *FakeArtifactStore
+	artifacts  *fakestorage.FakeArtifactStore
 	workspace  *WorkspaceManager
 	lifecycle  *ArtifactLifecycle
 	packages   *PackageService
 	pipGuard   *PipGuard
 }
 
-func newTestEnv(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.Config, *runtime.Fake)) *testEnv {
+func newTestEnv(t *testing.T, fakeOpts fakeruntime.FakeOptions, tweak func(*config.Config, *fakeruntime.Fake)) *testEnv {
 	t.Helper()
 	cfg := baseConfig()
-	rt := runtime.NewFakeWith(fakeOpts)
+	rt := fakeruntime.NewFakeWith(fakeOpts)
 	if tweak != nil {
 		tweak(cfg, rt)
 	}
-	store := repo.NewMemory()
+	store := memoryrepo.NewMemory()
 	m := metrics.New()
 	quota := NewQuotaService(cfg, store, m)
 	workspace := NewWorkspaceManager(cfg, rt, store, store, store, store, quota, m)
@@ -92,7 +93,7 @@ func newTestEnv(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.C
 	leases.SetWorkspaceManager(workspace)
 	leases.SetPackageLayerProvider(packages)
 	admission := NewAdmission(cfg, m)
-	artifactStore := NewFakeArtifactStore()
+	artifactStore := fakestorage.NewFakeArtifactStore()
 	lifecycle := NewArtifactLifecycle(cfg, store, artifactStore, store, quota, m)
 	executions := NewExecutionService(ExecutionDeps{
 		Config:        cfg,

@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"fmt"
 	"net/http"
@@ -9,7 +10,6 @@ import (
 	"time"
 
 	"app-sandbox/internal/model"
-	"app-sandbox/internal/runtime"
 )
 
 // listExecutions calls GET /v1/executions with the given query string and
@@ -70,7 +70,7 @@ func (h *harness) seedExecutions(t *testing.T, uid int64, n int, base time.Time)
 }
 
 func TestListExecutionsFiltersByUID(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 
 	mine1 := h.createExecution(t, 91, executionBody(nil))
 	h.pollDone(t, 91, mine1)
@@ -105,7 +105,7 @@ func TestListExecutionsFiltersByUID(t *testing.T) {
 }
 
 func TestListExecutionsIncludesArtifacts(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	id := h.createExecution(t, 93, executionBody(nil))
 	h.pollDone(t, 93, id)
 
@@ -148,7 +148,7 @@ func TestListExecutionsIncludesArtifacts(t *testing.T) {
 }
 
 func TestListExecutionsLimitDefaultAndClamp(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	// 60 rows, oldest first; createdAt is unique per row so the ordering is total.
 	ids := h.seedExecutions(t, 94, 60, time.Now().Add(-time.Hour))
 	newest := ids[len(ids)-1]
@@ -196,7 +196,7 @@ func TestListExecutionsLimitDefaultAndClamp(t *testing.T) {
 }
 
 func TestListExecutionsEmptyList(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	items := h.listExecutions(t, 95, "")
 	if len(items) != 0 {
 		t.Fatalf("empty list returned %d rows", len(items))
@@ -209,7 +209,7 @@ func TestListExecutionsEmptyList(t *testing.T) {
 }
 
 func TestListExecutionsRequiresAuth(t *testing.T) {
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	cases := []struct {
 		name    string
 		headers map[string]string

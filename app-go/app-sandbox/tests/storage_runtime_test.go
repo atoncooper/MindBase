@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"encoding/json"
 	"io"
@@ -81,7 +82,7 @@ func TestOpenSandboxCreateSendsVolumes(t *testing.T) {
 // TestFakeRuntimeAcceptsVolumes keeps the fake backend compatible: a volume
 // spec must be a no-op there (tests and the demo runtime never mount).
 func TestFakeRuntimeAcceptsVolumes(t *testing.T) {
-	fake := runtime.NewFake()
+	fake := fakeruntime.NewFake()
 	sb, err := fake.Create(context.Background(), runtime.CreateSpec{
 		UID: 7,
 		Volumes: []runtime.VolumeMount{
@@ -153,7 +154,7 @@ func TestLeaseReuseSurvivesWorkspaceMount(t *testing.T) {
 }
 
 // enableWorkspaceConfig turns on the persistent workspace with small test caps.
-func enableWorkspaceConfig(cfg *config.Config, _ *runtime.Fake) {
+func enableWorkspaceConfig(cfg *config.Config, _ *fakeruntime.Fake) {
 	cfg.Workspace.Enabled = true
 	cfg.Workspace.Backend = config.WorkspaceBackendPVC
 	cfg.Workspace.VolumePrefix = "sandbox-ws-"

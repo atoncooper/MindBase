@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,7 +21,7 @@ import (
 // resolve/install job lifecycle against a scripted fake runtime, layer
 // activation/rollback and the lease spec-hash coupling. No external network.
 
-func enablePackagesConfig(cfg *config.Config, _ *runtime.Fake) {
+func enablePackagesConfig(cfg *config.Config, _ *fakeruntime.Fake) {
 	cfg.Packages.Enabled = true
 	cfg.Packages.LayerVolume = "sandbox-packages"
 	cfg.Packages.MountPath = "/opt/sandbox-packages"
@@ -41,7 +42,7 @@ func enablePackagesConfig(cfg *config.Config, _ *runtime.Fake) {
 
 // packageFakeOptions scripts the builder exec steps: pip --dry-run, pip
 // --target, pip list, du -sb. The pip --report JSON is served via DownloadFile.
-func packageFakeOptions(du string, installExit int) runtime.FakeOptions {
+func packageFakeOptions(du string, installExit int) fakeruntime.FakeOptions {
 	report := map[string]any{
 		"version": "1",
 		"install": []map[string]any{
@@ -90,7 +91,7 @@ func packageFakeOptions(du string, installExit int) runtime.FakeOptions {
 			return &runtime.ExecResult{ExitCode: 0}, nil
 		}
 	}
-	return runtime.FakeOptions{ExecFn: execFn, Files: map[string][]byte{"/tmp/report.json": reportBytes}, WriteOK: true}
+	return fakeruntime.FakeOptions{ExecFn: execFn, Files: map[string][]byte{"/tmp/report.json": reportBytes}, WriteOK: true}
 }
 
 // waitBuild polls until the job reaches published/failed.
@@ -445,7 +446,7 @@ func TestPackageRestartMarksStaleJobsFailed(t *testing.T) {
 }
 
 func TestPackageEgressDenyToggle(t *testing.T) {
-	env := newTestEnv(t, packageFakeOptions("0", 0), func(cfg *config.Config, rt *runtime.Fake) {
+	env := newTestEnv(t, packageFakeOptions("0", 0), func(cfg *config.Config, rt *fakeruntime.Fake) {
 		enablePackagesConfig(cfg, rt)
 		cfg.PipGuard.BlockPackageIndexEgress = false
 	})
@@ -483,7 +484,7 @@ func TestPackageInstallEnforcesMaxLayerBytes(t *testing.T) {
 }
 
 func TestPackageLogsRedactIndexCredentials(t *testing.T) {
-	env := newTestEnv(t, packageFakeOptions("1024", 0), func(cfg *config.Config, rt *runtime.Fake) {
+	env := newTestEnv(t, packageFakeOptions("1024", 0), func(cfg *config.Config, rt *fakeruntime.Fake) {
 		enablePackagesConfig(cfg, rt)
 		cfg.Packages.PipIndexURL = "https://build:supersecret@mirror.example/simple"
 	})

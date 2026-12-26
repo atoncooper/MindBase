@@ -96,20 +96,21 @@ func TestStorageConfigEnvOverrides(t *testing.T) {
 	}
 }
 
-// TestValidateWorkspaceDefaults checks the "disabled/fake behavior is not
+// TestValidateWorkspaceDefaults checks the "disabled behavior is not
 // broken" constraint: Validate fills storage defaults without requiring any of
 // the new sections.
 func TestValidateWorkspaceDefaults(t *testing.T) {
 	cfg := &config.Config{
 		Database:  config.DatabaseConfig{DSN: "memory"},
 		Server:    config.ServerConfig{Port: 8017},
-		Runtime:   config.RuntimeConfig{Type: config.RuntimeFake, Image: "python:3.12"},
+		Runtime:   config.RuntimeConfig{Type: config.RuntimeOpenSandbox, Image: "python:3.12", OpenSandbox: config.OpenSandboxConfig{LifecycleBaseURL: "http://localhost:8080/v1"}},
 		Lease:     config.LeaseConfig{TTLSeconds: 1800, MaxPerUID: 3},
 		Admission: config.AdmissionConfig{MaxConcurrent: 1, MaxPerUID: 1},
 		Execution: config.ExecutionConfig{MaxTimeoutMS: 1000},
 		Sweeper:   config.SweeperConfig{IntervalMS: 1000},
 		Network:   config.NetworkConfig{EgressDefaultAction: "deny"},
-		Artifacts: config.ArtifactsConfig{Store: "fake"},
+		Artifacts: config.ArtifactsConfig{Store: "minio"},
+		Minio:     config.MinioConfig{Endpoint: "localhost:9000", Bucket: "sandbox-artifacts"},
 	}
 	if err := config.Validate(cfg); err != nil {
 		t.Fatalf("validate minimal config: %v", err)
@@ -128,5 +129,26 @@ func TestValidateWorkspaceDefaults(t *testing.T) {
 	}
 	if cfg.WorkspaceQuotaBytes("free") != 0 || cfg.ArtifactQuotaBytes("free") != 0 {
 		t.Fatalf("unconfigured quotas must stay unlimited, got %d/%d", cfg.WorkspaceQuotaBytes("free"), cfg.ArtifactQuotaBytes("free"))
+	}
+}
+
+func TestProductionConfigRejectsFakeBackends(t *testing.T) {
+	data, err := os.ReadFile("../default.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SANDBOX__DATABASE__DSN", "memory")
+	cfg, err := config.Load(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Runtime.Type = "fake"
+	if err := config.Validate(cfg); err == nil {
+		t.Fatal("fake runtime must be rejected")
+	}
+	cfg.Runtime.Type = config.RuntimeOpenSandbox
+	cfg.Artifacts.Store = "fake"
+	if err := config.Validate(cfg); err == nil {
+		t.Fatal("fake artifact store must be rejected")
 	}
 }

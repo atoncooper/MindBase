@@ -2,6 +2,7 @@ package tests
 
 import (
 	. "app-sandbox/internal/service"
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"errors"
 	"testing"
@@ -10,7 +11,6 @@ import (
 	"app-sandbox/internal/config"
 	"app-sandbox/internal/model"
 	"app-sandbox/internal/repo"
-	"app-sandbox/internal/runtime"
 )
 
 func TestLeaseManagerReusesSameIdentity(t *testing.T) {
@@ -77,7 +77,7 @@ func TestLeaseManagerExpiresAndRecreates(t *testing.T) {
 }
 
 func TestLeaseManagerRejectsOverConcurrencyCap(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Lease.MaxPerUID = 1
 		cfg.Quota.Enabled = false
 	})
@@ -121,7 +121,7 @@ func TestLeaseManagerReleaseTerminatesAndDeletesRuntime(t *testing.T) {
 }
 
 func TestLeaseManagerReleaseCancelsInFlightExecutions(t *testing.T) {
-	env := newTestEnv(t, runtime.FakeOptions{Stdout: "slow\n", ExecDelay: 2 * time.Second}, nil)
+	env := newTestEnv(t, fakeruntime.FakeOptions{Stdout: "slow\n", ExecDelay: 2 * time.Second}, nil)
 	exec := env.mustCreate(t, CreateRequest{UID: 9, ProjectID: "p1", Purpose: "academic", Language: "python", Code: "print(1)", TimeoutMS: 10000})
 	env.waitStatus(t, exec.ID, "running")
 	if _, err := env.leases.Release(context.Background(), exec.LeaseID, "manual", "r1"); err != nil {
@@ -134,7 +134,7 @@ func TestLeaseManagerReleaseCancelsInFlightExecutions(t *testing.T) {
 }
 
 func TestLeaseManagerEvictsOldestIdleWhenQuotaFull(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Lease.MaxPerUID = 1
 		cfg.Lease.KeepIdle = true
 		cfg.Quota.Enabled = false

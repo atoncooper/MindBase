@@ -1,18 +1,18 @@
 package tests
 
 import (
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"errors"
 	"strings"
 	"testing"
 
-	"app-sandbox/internal/runtime"
 	. "app-sandbox/internal/service"
 )
 
 func TestExecutionOutputPagingAndOwnership(t *testing.T) {
 	stdout := strings.Repeat("hello-", 20)
-	env := newTestEnv(t, runtime.FakeOptions{Stdout: stdout}, nil)
+	env := newTestEnv(t, fakeruntime.FakeOptions{Stdout: stdout}, nil)
 	exec, err := env.executions.Create(context.Background(), CreateRequest{
 		UID:       7,
 		ProjectID: "p1",
@@ -47,7 +47,7 @@ func TestExecutionOutputPagingAndOwnership(t *testing.T) {
 }
 
 func TestExecutionOutputRejectsActive(t *testing.T) {
-	env := newTestEnv(t, runtime.FakeOptions{ExecDelay: 200_000_000}, nil) // 200ms
+	env := newTestEnv(t, fakeruntime.FakeOptions{ExecDelay: 200_000_000}, nil) // 200ms
 	exec, err := env.executions.Create(context.Background(), CreateRequest{
 		UID: 7, Language: "python", Code: "print(1)", TimeoutMS: 5000,
 	})

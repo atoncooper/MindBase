@@ -1,7 +1,7 @@
 // Package model holds the six GORM tables owned by app-sandbox. The runtime
 // (container/execd) is the source of truth for a sandbox; the database only
 // stores leases, executions, artifact metadata, daily usage counters and the
-// audit trail. AutoMigrate touches these tables only (see internal/db).
+// audit trail. AutoMigrate touches these tables only (see internal/infra/db).
 package model
 
 import "time"

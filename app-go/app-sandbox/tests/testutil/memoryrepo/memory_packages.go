@@ -1,6 +1,8 @@
-package repo
+package memoryrepo
 
 import (
+	. "app-sandbox/internal/repo"
+	"app-sandbox/internal/utils"
 	"context"
 	"sort"
 	"strings"
@@ -9,7 +11,7 @@ import (
 	"app-sandbox/internal/model"
 )
 
-// In-memory package layer/build/installed/event stores (tests + fake demo).
+// In-memory package layer/build/installed/event stores for tests.
 // They share the Memory mutex so a test can drive the full package pipeline
 // without MySQL; rows are copied on read/write like every other table.
 
@@ -106,7 +108,7 @@ func (m *Memory) MarkStaleBuildsFailed(_ context.Context, now time.Time, reason 
 		}
 		b.Status = model.PackageStatusFailed
 		b.Stage = "failed"
-		b.Error = truncatePackageError(reason)
+		b.Error = utils.TruncatePackageError(reason)
 		b.FinishedAt = timePtrCopy(&finished)
 		m.packageBuilds[id] = b
 		n++
@@ -176,13 +178,4 @@ func (m *Memory) ListPackageEvents(_ context.Context, source string, limit int) 
 		out = out[:limit]
 	}
 	return out, nil
-}
-
-// truncatePackageError bounds a persisted job error to the column width.
-func truncatePackageError(s string) string {
-	const max = 512
-	if len(s) <= max {
-		return s
-	}
-	return s[:max]
 }

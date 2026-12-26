@@ -1,7 +1,6 @@
 // Package runtime abstracts the sandbox backend. The control plane only sees
-// Create/Get/Delete/Exec/Endpoint; the fake implementation runs locally (tests,
-// demos) and the opensandbox adapter talks HTTP to the OpenSandbox lifecycle
-// server + execd.
+// Create/Get/Delete/Exec/Endpoint; the OpenSandbox adapter talks HTTP to the
+// lifecycle server and execd.
 package runtime
 
 import (
@@ -68,7 +67,7 @@ type CreateSpec struct {
 	// NetworkPolicy enforces FQDN egress rules when the runtime supports it.
 	NetworkPolicy *NetworkPolicy
 	// Volumes are persistent mounts (per-uid workspace, shared package layer).
-	// The fake runtime ignores them; OpenSandbox sends them on create.
+	// OpenSandbox sends them on create.
 	Volumes []VolumeMount
 }
 

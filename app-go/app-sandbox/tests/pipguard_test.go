@@ -1,13 +1,14 @@
 package tests
 
 import (
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"strings"
 	"testing"
 
 	"app-sandbox/internal/config"
 	"app-sandbox/internal/model"
-	"app-sandbox/internal/runtime"
+
 	. "app-sandbox/internal/service"
 )
 
@@ -89,7 +90,7 @@ func TestNormalizeDistributionAliases(t *testing.T) {
 }
 
 func TestPipGuardTelemetryEndToEnd(t *testing.T) {
-	fakeOpts := runtime.FakeOptions{
+	fakeOpts := fakeruntime.FakeOptions{
 		Stderr:   "ModuleNotFoundError: No module named 'yaml'\n",
 		ExitCode: 0,
 		Files: map[string][]byte{
@@ -97,7 +98,7 @@ func TestPipGuardTelemetryEndToEnd(t *testing.T) {
 		},
 		WriteOK: true,
 	}
-	env := newTestEnv(t, fakeOpts, func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, fakeOpts, func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.PipGuard.Enabled = true
 	})
 	ctx := context.Background()
@@ -162,7 +163,7 @@ func TestPipGuardTelemetryEndToEnd(t *testing.T) {
 }
 
 func TestPipGuardDisabledRecordsNothing(t *testing.T) {
-	env := newTestEnv(t, runtime.FakeOptions{Stderr: "ModuleNotFoundError: No module named 'yaml'\n"}, func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, fakeruntime.FakeOptions{Stderr: "ModuleNotFoundError: No module named 'yaml'\n"}, func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.PipGuard.Enabled = false
 	})
 	exec := env.mustCreate(t, CreateRequest{UID: 42, Purpose: "academic", Language: "python", Code: "pip install pandas"})
