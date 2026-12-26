@@ -21,7 +21,6 @@
 | `deploy/` | 部署资产：`docker/`（两机分离）、`k8s/`（生产清单与沙箱）、`sandbox/`（硬化运行镜像）、`config/`（数据层配置）、`archive/`（历史方案，如 `archive/china`） |
 | `scripts/` | 开发与运维脚本（证书、清理、初始化等） |
 | `ops/` | Higress 自研 Wasm 插件与运维归档 |
-| `skills/` | 内置技能包样例 |
 | `docs/` | 文档（索引 [docs/README.md](../README.md)） |
 | `docker-compose.yml` | 生产编排入口（仅 `include` + 共享 volumes/network；**需要 Docker Compose ≥ 2.20**） |
 | `compose/gateway.yml` | 入口与 AI 网关：openresty、apisix、higress(+higress-tls) |
