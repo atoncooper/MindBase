@@ -169,6 +169,9 @@ func TestAiQuotaPlansGateWhenPaymentDisabled(t *testing.T) {
 	for _, tc := range []struct{ method, path, body string }{
 		{"GET", "/api/pay/ai-quota-plans", ""},
 		{"PUT", "/api/pay/ai-quota-plans", aiQuotaWriteBody(10, defaultAiQuotaPlans())},
+		{"POST", "/api/pay/ai-quota-plans/reset", ""},
+		{"POST", "/api/pay/ai-quota-policy/reset", ""},
+		{"POST", "/api/pay/tier-resource-quotas/reset", ""},
 	} {
 		w := env.adminDo(t, tc.method, tc.path, tc.body)
 		if w.Code != 503 || w.Body.String() != `{"detail":"支付管理未配置"}` {
@@ -332,6 +335,8 @@ func TestAiQuotaPolicyAndResourceGateWhenPaymentDisabled(t *testing.T) {
 	for _, tc := range []struct{ method, path string }{
 		{"GET", "/api/pay/ai-quota-policy"},
 		{"GET", "/api/pay/tier-resource-quotas"},
+		{"POST", "/api/pay/ai-quota-policy/reset"},
+		{"POST", "/api/pay/tier-resource-quotas/reset"},
 	} {
 		w := env.adminDo(t, tc.method, tc.path, "")
 		if w.Code != 503 || w.Body.String() != `{"detail":"支付管理未配置"}` {

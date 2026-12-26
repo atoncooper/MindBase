@@ -45,10 +45,10 @@ import (
 )
 
 // registerMcpKeyRoutes mounts the console key-management surface. Reads are
-// viewer+; every mutation is admin-only.
+// open to every signed-in role; mutations need super admin or mcp_operator.
 func (r *Router) registerMcpKeyRoutes(api *gin.RouterGroup) {
 	api.GET("/mcp-keys", r.apiListMcpKeys) // viewer+
-	admin := api.Group("/mcp-keys", requireAdmin())
+	admin := api.Group("/mcp-keys", requireMcpKeyWrite())
 	admin.POST("", r.apiCreateMcpKey)
 	admin.PATCH("/:keyId", r.apiUpdateMcpKey)
 	admin.POST("/:keyId/disable", r.apiDisableMcpKey)

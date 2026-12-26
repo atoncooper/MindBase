@@ -17,13 +17,49 @@ import (
 	"gorm.io/gorm"
 )
 
-// Console roles. admin = read everything + moderation writes; viewer = read
-// only (ban / unban / approve are admin-only; /api/me/password is open to any
-// logged-in account).
+// Console roles. Every role can read the console and change its own password;
+// write access is split by domain so accounts follow least privilege:
+//
+//	admin            - super admin: every write + console account management
+//	moderator        - content review: share moderation + controlled preview
+//	pay_operator     - payment ops: SKU, membership quota, grants, refund review
+//	sandbox_operator - sandbox ops: cancel/release/console/packages/storage
+//	mcp_operator     - MCP access-key lifecycle
+//	viewer           - read only
 const (
-	RoleAdmin  = "admin"
-	RoleViewer = "viewer"
+	RoleAdmin           = "admin"
+	RoleModerator       = "moderator"
+	RolePayOperator     = "pay_operator"
+	RoleSandboxOperator = "sandbox_operator"
+	RoleMcpOperator     = "mcp_operator"
+	RoleViewer          = "viewer"
 )
+
+// adminRoles is the complete, ordered role catalogue used for validation and
+// the console account UI. Keep it in sync with frontend-admin/src/roles.ts.
+var adminRoles = []string{
+	RoleAdmin,
+	RoleModerator,
+	RolePayOperator,
+	RoleSandboxOperator,
+	RoleMcpOperator,
+	RoleViewer,
+}
+
+// AdminRoles returns a copy of the supported console roles.
+func AdminRoles() []string {
+	return append([]string(nil), adminRoles...)
+}
+
+// IsValidAdminRole reports whether role is one of the supported console roles.
+func IsValidAdminRole(role string) bool {
+	for _, r := range adminRoles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
 
 var (
 	ErrUserNotFound   = errors.New("admin user not found")

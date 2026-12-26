@@ -187,18 +187,52 @@ func sessionIPMatches(stored *string, current, mode string, sessionCfg config.Se
 	return storedIP.To16().Mask(mask).Equal(currentIP.To16().Mask(mask))
 }
 
-// requireAdmin gates admin-only writes (ban / unban / approve). Password
-// change deliberately sits OUTSIDE this gate.
-func requireAdmin() gin.HandlerFunc {
+// requireAnyRole gates a write route behind one or more console roles. The
+// denial body keeps the historical "admin role required" wording so existing
+// API clients/tests that only knew admin/viewer continue to parse it.
+func requireAnyRole(roles ...string) gin.HandlerFunc {
+	allowed := make(map[string]struct{}, len(roles))
+	for _, role := range roles {
+		allowed[role] = struct{}{}
+	}
 	return func(c *gin.Context) {
 		id, ok := identityOf(c)
-		if !ok || id.Role != repo.RoleAdmin {
+		if !ok {
+			detail(c, http.StatusForbidden, "admin role required")
+			c.Abort()
+			return
+		}
+		if _, ok := allowed[id.Role]; !ok {
 			detail(c, http.StatusForbidden, "admin role required")
 			c.Abort()
 			return
 		}
 		c.Next()
 	}
+}
+
+// requireAdmin gates super-admin-only writes (console account management and
+// MCP key lifecycle). Password change deliberately sits OUTSIDE this gate.
+func requireAdmin() gin.HandlerFunc {
+	return requireAnyRole(repo.RoleAdmin)
+}
+
+// Domain write gates: each role owns one operational surface while the super
+// admin keeps access to every surface.
+func requireModeratorWrite() gin.HandlerFunc {
+	return requireAnyRole(repo.RoleAdmin, repo.RoleModerator)
+}
+
+func requirePayWrite() gin.HandlerFunc {
+	return requireAnyRole(repo.RoleAdmin, repo.RolePayOperator)
+}
+
+func requireSandboxWrite() gin.HandlerFunc {
+	return requireAnyRole(repo.RoleAdmin, repo.RoleSandboxOperator)
+}
+
+func requireMcpKeyWrite() gin.HandlerFunc {
+	return requireAnyRole(repo.RoleAdmin, repo.RoleMcpOperator)
 }
 
 type loginRequest struct {
