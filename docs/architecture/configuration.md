@@ -255,7 +255,7 @@ web:
 - `pay_ai_quota_policy`：AI 额度策略 JSON——`enabled`、窗口/桶粒度、`degradeAtPercent`、`l1MaxOutputTokens`、`costSoftMicroYuan`、`costGuardEnabled`/`costGuardMicroYuan`、`prices`、`modelWeights`、`kindTokenCost`、`externalModels`；
 - `pay_tier_resource_quota`：各档云盘容量 + 沙箱额度（科研运行/日、并发、CPU 秒/日、产物写入/日、工作区常驻、产物常驻、产物 TTL）；ProMax 的产物常驻/TTL 也在后台可见。
 
-管理台 `/pay/ai-quota-plans`（「会员额度」）分三个标签页维护上述数据（admin 写 + 审计；viewer 只读）。app-pay 对外/对内提供：`GET /internal/pay/ai-quota-plans`（别名 `/internal/pay/quota-catalog`，供 app-ts / app-cloud / app-sandbox）、`GET /pay/ai-quota-plans`（会员页）；管理 API 为 `/api/pay/ai-quota-plans`、`/api/pay/ai-quota-policy`、`/api/pay/tier-resource-quotas`。
+管理台 `/pay/ai-quota-plans`（「会员额度」）分三个标签页维护上述数据（`admin` / `pay_operator` 写 + 审计；其他角色只读）。app-pay 对外/对内提供：`GET /internal/pay/ai-quota-plans`（别名 `/internal/pay/quota-catalog`，供 app-ts / app-cloud / app-sandbox）、`GET /pay/ai-quota-plans`（会员页）；管理 API 为 `/api/pay/ai-quota-plans`、`/api/pay/ai-quota-policy`、`/api/pay/tier-resource-quotas`，并各自提供 `POST .../reset` 恢复 V13/V14 出厂基线（写 `pay_*_reset` 审计行与 JSONL 事件；不清理用户已消耗的 Redis 计数）。
 
 **app-ts 只保留基础设施项**（额度方案/策略/开关全部由后台下发；`quota.enabled` 默认 seed 为 `false`，即不限额只计量）：
 
