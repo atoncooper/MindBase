@@ -98,7 +98,6 @@ MySQL / MongoDB / Redis / PostgreSQL+pgvector / MinIO
 | `scripts/` | 证书、初始化 `.env`、向量重建、孤儿清理等脚本 |
 | `db/`、`deploy/config/` | MySQL 初始化/迁移 SQL 与数据层配置 |
 | `docs/` | 文档中心（部署、开发、架构、参考四类） |
-| `api/` | 历史 OpenAPI 规格存档（Python 时代产物；`api/README.md` 未同步清理，当前 API 以 `docs/reference/api.md` 与各服务路由为准） |
 
 ---
 
@@ -323,7 +322,7 @@ cd frontendv2 && npm run lint && npm run build    # 用户端
 | 本地开发 | [docs/development/getting-started.md](docs/development/getting-started.md) |
 | 架构、端口、路由、数据归属 | [docs/architecture/architecture.md](docs/architecture/architecture.md) |
 | 配置与密钥 | [docs/architecture/configuration.md](docs/architecture/configuration.md) |
-| API 概览（当前 API 参考；`api/` 为历史 OpenAPI 规格存档，`api/README.md` 未同步清理） | [docs/reference/api.md](docs/reference/api.md) |
+| API 概览 | [docs/reference/api.md](docs/reference/api.md) |
 | 各服务简介与部署 | [app-ts/README.md](app-ts/README.md)、[app-go/](app-go/)、[app-pay/README.md](app-pay/README.md) |
 | 常见问题 | [docs/reference/faq.md](docs/reference/faq.md) |
 | 变更记录 | [CHANGELOG.md](CHANGELOG.md) |

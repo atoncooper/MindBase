@@ -14,7 +14,7 @@
 ## 开发速记
 
 - 规范与红线以仓库根 `AGENTS.md`（本地维护，不入 git）为准；目录落位/测试矩阵见 [project-structure.md](project-structure.md)。
-- 提交前按目录跑测试：app-ts `npm run typecheck && npm test`、Go `go test ./...`、前端 `npm run lint`。
+- 提交前按受影响的模块执行检查：app-ts `npm run typecheck` 与 `npm test`；Go 服务在各自目录运行 `go test ./...`；用户端运行 `npx tsc --noEmit`、`npm run lint` 和 `npm run build`；管理端运行 `pnpm build`。完整矩阵及评测范围见 [项目结构与测试](project-structure.md)。
 - 不提交 `.env`、密钥或构建产物；镜像构建安全见 [deploy/standard.md](../deploy/standard.md) §3。
 
 ## 相关
