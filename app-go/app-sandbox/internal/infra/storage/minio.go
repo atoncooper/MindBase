@@ -1,4 +1,4 @@
-package service
+package storage
 
 import (
 	"bytes"
@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"app-sandbox/internal/config"
+	"app-sandbox/internal/contracts/artifact"
 	"app-sandbox/internal/runtime"
+	"app-sandbox/internal/utils"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -98,7 +100,7 @@ func NewMinioArtifactStore(cfg *config.Config, rt runtime.Runtime) (*MinioArtifa
 // Collect implements ArtifactStore. The object key is the contract layout
 // sandbox/{uid}/{yyyy}/{mm}/{executionId}/{sha16}-{name}; keyPrefix carries
 // sandbox/{uid}/{yyyy}/{mm}/{executionId}.
-func (m *MinioArtifactStore) Collect(ctx context.Context, sandboxID string, globs []string, keyPrefix string) ([]ArtifactCandidate, error) {
+func (m *MinioArtifactStore) Collect(ctx context.Context, sandboxID string, globs []string, keyPrefix string) ([]artifact.ArtifactCandidate, error) {
 	globs = normalizeGlobs(globs)
 	if len(globs) == 0 {
 		return nil, nil
@@ -107,7 +109,7 @@ func (m *MinioArtifactStore) Collect(ctx context.Context, sandboxID string, glob
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ArtifactCandidate, 0, len(files))
+	out := make([]artifact.ArtifactCandidate, 0, len(files))
 	for _, file := range files {
 		if len(out) >= maxArtifactFiles {
 			break
@@ -123,7 +125,7 @@ func (m *MinioArtifactStore) Collect(ctx context.Context, sandboxID string, glob
 		sum := sha256.Sum256(data)
 		sha := hex.EncodeToString(sum[:])
 		name := path.Base(file.Path)
-		key := artifactObjectKey(keyPrefix, sha, name)
+		key := utils.ArtifactObjectKey(keyPrefix, sha, name)
 		contentType := mime.TypeByExtension(path.Ext(name))
 		if contentType == "" {
 			contentType = "application/octet-stream"
@@ -132,7 +134,7 @@ func (m *MinioArtifactStore) Collect(ctx context.Context, sandboxID string, glob
 			slog.Warn("[ARTIFACTS] upload failed", "key", key, "err", perr)
 			continue
 		}
-		out = append(out, ArtifactCandidate{
+		out = append(out, artifact.ArtifactCandidate{
 			Name:        name,
 			SizeBytes:   int64(len(data)),
 			SHA256:      sha,
@@ -177,9 +179,9 @@ func (m *MinioArtifactStore) Delete(ctx context.Context, objectKey string) error
 }
 
 // List implements ArtifactStore: every object under prefix (recursive).
-func (m *MinioArtifactStore) List(ctx context.Context, prefix string) ([]StoredObject, error) {
+func (m *MinioArtifactStore) List(ctx context.Context, prefix string) ([]artifact.StoredObject, error) {
 	ch := m.sdk.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true})
-	out := make([]StoredObject, 0, 32)
+	out := make([]artifact.StoredObject, 0, 32)
 	for object := range ch {
 		if object.Err != nil {
 			return nil, object.Err
@@ -187,7 +189,7 @@ func (m *MinioArtifactStore) List(ctx context.Context, prefix string) ([]StoredO
 		if object.Key == "" || strings.HasSuffix(object.Key, "/") {
 			continue
 		}
-		out = append(out, StoredObject{Key: object.Key, SizeBytes: object.Size})
+		out = append(out, artifact.StoredObject{Key: object.Key, SizeBytes: object.Size})
 	}
 	return out, nil
 }
@@ -229,7 +231,7 @@ func (m *MinioArtifactStore) listFiles(ctx context.Context, sandboxID string, gl
 	}
 	var quoted []string
 	for _, root := range roots {
-		quoted = append(quoted, shellQuotePath(root))
+		quoted = append(quoted, utils.ShellQuote(root))
 	}
 	command := "find " + strings.Join(quoted, " ") + " -type f -exec stat -c '%s %n' {} + 2>/dev/null || true"
 	result, err := m.rt.Exec(ctx, runtime.ExecRequest{
@@ -338,38 +340,5 @@ func globToRegex(pattern string) string {
 		}
 	}
 	b.WriteString("$")
-	return b.String()
-}
-
-func shellQuotePath(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
-}
-
-// artifactObjectKey builds the documented object key:
-// {prefix}/{sha16}-{sanitized name}. A missing prefix falls back to the
-// legacy sandbox-artifacts root so old call sites keep working.
-func artifactObjectKey(prefix, sha, name string) string {
-	if prefix == "" {
-		prefix = "sandbox-artifacts"
-	}
-	short := sha
-	if len(short) > 16 {
-		short = short[:16]
-	}
-	return strings.TrimRight(prefix, "/") + "/" + short + "-" + sanitizeName(path.Base(name))
-}
-
-func sanitizeName(name string) string {
-	var b strings.Builder
-	for _, r := range name {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	if b.Len() == 0 {
-		return "artifact"
-	}
 	return b.String()
 }

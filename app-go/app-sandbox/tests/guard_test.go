@@ -1,7 +1,7 @@
 package tests
 
 import (
-	. "app-sandbox/internal/db"
+	. "app-sandbox/internal/infra/db"
 	"reflect"
 	"testing"
 )

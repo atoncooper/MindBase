@@ -32,38 +32,46 @@ func NewCreateExecutionResponse(exec *model.SandboxExecution) CreateExecutionRes
 	return CreateExecutionResponse{ExecutionID: exec.ID, LeaseID: exec.LeaseID, State: exec.Status}
 }
 
+type ArtifactPayload struct {
+	Name        string `json:"name"`
+	SizeBytes   int64  `json:"size"`
+	SHA256      string `json:"sha256"`
+	ContentType string `json:"contentType,omitempty"`
+	URL         string `json:"url,omitempty"`
+}
+
 // ExecutionPayload is one execution in GET /v1/executions/{id} and in the list.
 // Optional fields are omitted exactly when the entity column is NULL, and
 // durationMs exists only once both timestamps are set.
 type ExecutionPayload struct {
-	ExecutionID   string                 `json:"executionId"`
-	LeaseID       string                 `json:"leaseId"`
-	ProjectID     string                 `json:"projectId"`
-	Purpose       string                 `json:"purpose"`
-	Language      string                 `json:"language"`
-	Status        string                 `json:"status"`
-	TimeoutMS     int                    `json:"timeoutMs"`
-	StdoutPreview string                 `json:"stdoutPreview"`
-	StderrPreview string                 `json:"stderrPreview"`
-	StdoutBytes   int64                  `json:"stdoutBytes"`
-	StderrBytes   int64                  `json:"stderrBytes"`
-	ErrorCode     string                 `json:"errorCode"`
-	CreatedAt     time.Time              `json:"createdAt"`
-	Artifacts     []service.ArtifactView `json:"artifacts"`
-	ExitCode      *int                   `json:"exitCode,omitempty"`
-	StartedAt     *time.Time             `json:"startedAt,omitempty"`
-	FinishedAt    *time.Time             `json:"finishedAt,omitempty"`
-	DurationMS    *int64                 `json:"durationMs,omitempty"`
-	Done          bool                   `json:"done"`
+	ExecutionID   string            `json:"executionId"`
+	LeaseID       string            `json:"leaseId"`
+	ProjectID     string            `json:"projectId"`
+	Purpose       string            `json:"purpose"`
+	Language      string            `json:"language"`
+	Status        string            `json:"status"`
+	TimeoutMS     int               `json:"timeoutMs"`
+	StdoutPreview string            `json:"stdoutPreview"`
+	StderrPreview string            `json:"stderrPreview"`
+	StdoutBytes   int64             `json:"stdoutBytes"`
+	StderrBytes   int64             `json:"stderrBytes"`
+	ErrorCode     string            `json:"errorCode"`
+	CreatedAt     time.Time         `json:"createdAt"`
+	Artifacts     []ArtifactPayload `json:"artifacts"`
+	ExitCode      *int              `json:"exitCode,omitempty"`
+	StartedAt     *time.Time        `json:"startedAt,omitempty"`
+	FinishedAt    *time.Time        `json:"finishedAt,omitempty"`
+	DurationMS    *int64            `json:"durationMs,omitempty"`
+	Done          bool              `json:"done"`
 }
 
 // NewExecutionPayload flattens the entity plus artifact views into the public
 // response shape.
 func NewExecutionPayload(view *service.ExecutionView) ExecutionPayload {
 	exec := view.Execution
-	artifacts := view.Artifacts
-	if artifacts == nil {
-		artifacts = []service.ArtifactView{}
+	artifacts := make([]ArtifactPayload, 0, len(view.Artifacts))
+	for _, artifact := range view.Artifacts {
+		artifacts = append(artifacts, ArtifactPayload(artifact))
 	}
 	payload := ExecutionPayload{
 		ExecutionID:   exec.ID,

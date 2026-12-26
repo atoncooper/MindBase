@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -11,7 +12,6 @@ import (
 
 	"app-sandbox/internal/config"
 	"app-sandbox/internal/repo"
-	"app-sandbox/internal/runtime"
 )
 
 // Internal admin API tests: auth/503, pagination clamping,
@@ -20,7 +20,7 @@ import (
 
 const adminToken = "admin-test-token"
 
-func newAdminHarness(t *testing.T, fakeOpts runtime.FakeOptions, tweak func(*config.Config)) *harness {
+func newAdminHarness(t *testing.T, fakeOpts fakeruntime.FakeOptions, tweak func(*config.Config)) *harness {
 	t.Helper()
 	return newHarness(t, fakeOpts, func(cfg *config.Config) {
 		cfg.Admin.Token = adminToken
@@ -54,7 +54,7 @@ func (h *harness) adminList(t *testing.T, path string) (items []any, total float
 // ── auth ─────────────────────────────────────────────────────────────
 
 func TestAdminTokenAuth(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 
 	if rec := h.do(t, http.MethodGet, "/internal/admin/overview", nil, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("missing token = %d, want 401", rec.Code)
@@ -73,7 +73,7 @@ func TestAdminTokenAuth(t *testing.T) {
 
 func TestAdminDisabledWhenTokenUnset(t *testing.T) {
 	// newHarness without the admin tweak leaves cfg.Admin.Token empty.
-	h := newHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	rec := h.do(t, http.MethodGet, "/internal/admin/overview", nil, adminHeaders())
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("disabled admin = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
@@ -87,7 +87,7 @@ func TestAdminDisabledWhenTokenUnset(t *testing.T) {
 // ── read endpoints ───────────────────────────────────────────────────
 
 func TestAdminPaginationClamping(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	for i := 0; i < 3; i++ {
 		id := h.createExecution(t, 90, executionBody(nil))
 		h.pollDone(t, 90, id)
@@ -125,7 +125,7 @@ func TestAdminPaginationClamping(t *testing.T) {
 }
 
 func TestAdminExecutionFilters(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	for _, req := range []struct {
 		uid     int64
 		project string
@@ -159,7 +159,7 @@ func TestAdminExecutionFilters(t *testing.T) {
 }
 
 func TestAdminOverviewCounts(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, func(cfg *config.Config) {
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, func(cfg *config.Config) {
 		cfg.Quota.Enabled = true
 	})
 	// Two successes.
@@ -168,7 +168,7 @@ func TestAdminOverviewCounts(t *testing.T) {
 		h.pollDone(t, 93, id)
 	}
 	// One failure (nonzero exit).
-	h.rt.Configure(runtime.FakeOptions{Stdout: "boom", Stderr: "err", ExitCode: 2})
+	h.rt.Configure(fakeruntime.FakeOptions{Stdout: "boom", Stderr: "err", ExitCode: 2})
 	id := h.createExecution(t, 93, executionBody(nil))
 	h.pollDone(t, 93, id)
 
@@ -194,7 +194,7 @@ func TestAdminOverviewCounts(t *testing.T) {
 }
 
 func TestAdminExecutionDetailAndFieldConvergence(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "hello\n"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "hello\n"}, nil)
 	secret := "TOPSECRET_CODE_BODY_MARKER"
 	id := h.createExecution(t, 94, executionBody(map[string]any{"code": "print('" + secret + "')"}))
 	h.pollDone(t, 94, id)
@@ -247,7 +247,7 @@ func TestAdminExecutionDetailAndFieldConvergence(t *testing.T) {
 // ── write endpoints ──────────────────────────────────────────────────
 
 func TestAdminCancelExecution(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{ExecDelay: 2 * time.Second}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{ExecDelay: 2 * time.Second}, nil)
 	id := h.createExecution(t, 95, executionBody(map[string]any{"timeoutMs": 10000}))
 	h.pollStatus(t, 95, id, "running")
 
@@ -291,7 +291,7 @@ func TestAdminCancelExecution(t *testing.T) {
 }
 
 func TestAdminReleaseLease(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	id := h.createExecution(t, 96, executionBody(nil))
 	h.pollDone(t, 96, id)
 
@@ -341,7 +341,7 @@ func TestAdminReleaseLease(t *testing.T) {
 // ── quota / audit / config ───────────────────────────────────────────
 
 func TestAdminQuotaView(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	day := h.quota.Day(time.Now())
 	if err := h.store.IncrementUsage(context.Background(), 97, day, repo.UsageDelta{Executions: 7, CPUMillis: 1500, ArtifactBytes: 42}); err != nil {
 		t.Fatalf("seed usage: %v", err)
@@ -378,7 +378,7 @@ func TestAdminQuotaView(t *testing.T) {
 }
 
 func TestAdminAuditAndConfigViews(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	id := h.createExecution(t, 98, executionBody(nil))
 	h.pollDone(t, 98, id)
 

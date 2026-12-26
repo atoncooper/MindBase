@@ -231,7 +231,7 @@ services:
         condition: service_healthy   # artifacts.store=minio uploads executed outputs here
       opensandbox-server:
         condition: service_healthy
-        required: false   # default.yaml 的 runtime.type=fake 时可单独调试控制层
+        required: false   # 控制层可先启动；运行时不可用时 readiness 反映降级
     environment:
       - GOMAXPROCS=2
       - GOMEMLIMIT=96MiB

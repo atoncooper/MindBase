@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"errors"
 	"fmt"
@@ -45,8 +46,8 @@ func (c *workspaceCommands) find(substr string) bool {
 
 // workspaceFakeOptions answers the workspace lifecycle scripts: du (size),
 // purge helper (find/rm), and everything else (init or the user code).
-func workspaceFakeOptions(sizeBytes int64, commands *workspaceCommands) runtime.FakeOptions {
-	return runtime.FakeOptions{
+func workspaceFakeOptions(sizeBytes int64, commands *workspaceCommands) fakeruntime.FakeOptions {
+	return fakeruntime.FakeOptions{
 		Stdout: "code-output\n",
 		ExecFn: func(_ context.Context, req runtime.ExecRequest) (*runtime.ExecResult, error) {
 			if commands != nil {

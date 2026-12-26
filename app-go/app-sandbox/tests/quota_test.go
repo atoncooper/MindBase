@@ -2,6 +2,7 @@ package tests
 
 import (
 	. "app-sandbox/internal/service"
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,7 +15,6 @@ import (
 
 	"app-sandbox/internal/config"
 	"app-sandbox/internal/repo"
-	"app-sandbox/internal/runtime"
 )
 
 func TestQuotaDisabledAllowsEverything(t *testing.T) {
@@ -36,7 +36,7 @@ func TestQuotaDisabledAllowsEverything(t *testing.T) {
 }
 
 func TestQuotaAcademicRunExceeded(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Quota.Enabled = true
 	})
 	ctx := context.Background()
@@ -61,7 +61,7 @@ func TestQuotaAcademicRunExceeded(t *testing.T) {
 }
 
 func TestQuotaCPUSecondsExceeded(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Quota.Enabled = true
 	})
 	ctx := context.Background()
@@ -78,7 +78,7 @@ func TestQuotaCPUSecondsExceeded(t *testing.T) {
 }
 
 func TestQuotaArtifactBytesExceeded(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Quota.Enabled = true
 	})
 	ctx := context.Background()
@@ -111,7 +111,7 @@ func TestQuotaTierFromAppPayAndCache(t *testing.T) {
 	}))
 	defer server.Close()
 
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Quota.Enabled = true
 		cfg.Quota.AppPay.BaseURL = server.URL
 		cfg.Quota.AppPay.APIKey = "pay-key"
@@ -150,7 +150,7 @@ func TestQuotaFailsOpenToFreeWhenAppPayDown(t *testing.T) {
 	}))
 	defer server.Close()
 
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Quota.Enabled = true
 		cfg.Quota.AppPay.BaseURL = server.URL
 	})
@@ -182,7 +182,7 @@ func TestQuotaCatalogOverridesYAMLLimits(t *testing.T) {
 		_, _ = w.Write([]byte(`{"uid":42,"active":true,"tier":"SVIP"}`))
 	}))
 	defer server.Close()
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Quota.Enabled = true
 		cfg.Quota.AppPay.BaseURL = server.URL
 		cfg.Quota.AppPay.CacheTTLMS = 60000
@@ -206,7 +206,7 @@ func TestQuotaCatalogOverridesYAMLLimits(t *testing.T) {
 }
 
 func TestQuotaRejectsCreateWhenDailyLimitReached(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Quota.Enabled = true
 	})
 	ctx := context.Background()
@@ -250,5 +250,70 @@ func TestQuotaLimitTable(t *testing.T) {
 	}
 	if !strings.HasPrefix(env.quota.Day(time.Now()), time.Now().UTC().Format("2006-01")) {
 		t.Fatalf("day key = %q", env.quota.Day(time.Now()))
+	}
+}
+
+// Membership snapshots are process-local: a hit avoids app-pay and an expired
+// entry must observe the next authoritative membership value.
+func TestQuotaTierCacheExpiresAndReloads(t *testing.T) {
+	var calls atomic.Int64
+	var active atomic.Bool
+	active.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/quota-catalog" {
+			_, _ = w.Write([]byte(`{"resources":[]}`))
+			return
+		}
+		calls.Add(1)
+		if active.Load() {
+			_, _ = w.Write([]byte(`{"active":true,"tier":"VIP"}`))
+		} else {
+			_, _ = w.Write([]byte(`{"active":false}`))
+		}
+	}))
+	defer server.Close()
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
+		cfg.Quota.Enabled = true
+		cfg.Quota.AppPay.BaseURL = server.URL
+		cfg.Quota.AppPay.CacheTTLMS = 100
+	})
+	ctx := context.Background()
+	if got := env.quota.TierFor(ctx, 91); got != TierVIP {
+		t.Fatalf("initial tier: %s", got)
+	}
+	active.Store(false)
+	if got := env.quota.TierFor(ctx, 91); got != TierVIP {
+		t.Fatalf("cached tier: %s", got)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("cache miss: %d lookups", got)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if env.quota.TierFor(ctx, 91) == TierFree {
+			if got := calls.Load(); got != 2 {
+				t.Fatalf("reloads: %d", got)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("expired tier did not reload")
+}
+
+// Daily usage is always read from the repository, even when policy values are
+// already resident in local memory.
+func TestQuotaUsageReadsCurrentLedger(t *testing.T) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) { cfg.Quota.Enabled = true })
+	ctx := context.Background()
+	if err := env.quota.CheckExecution(ctx, 92); err != nil {
+		t.Fatalf("initial quota: %v", err)
+	}
+	if err := env.store.IncrementUsage(ctx, 92, env.quota.Day(time.Now()), repo.UsageDelta{Executions: 20}); err != nil {
+		t.Fatal(err)
+	}
+	var exceeded *QuotaExceededError
+	if err := env.quota.CheckExecution(ctx, 92); !errors.As(err, &exceeded) || exceeded.Kind != config.QuotaAcademicRun {
+		t.Fatalf("updated ledger not enforced: %v", err)
 	}
 }

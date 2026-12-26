@@ -167,7 +167,7 @@ go run ./cmd/app-content
 | app-cloud | 8007 | `APPCLOUD__RDBMS__URL` + `MINIO__ACCESS_KEY`/`MINIO__SECRET_KEY`（缺访问密钥直接拒启；另需 `MINIO__ENDPOINT=http://127.0.0.1:9000`） |
 | app-content | 8004（HTTPS，单端口承载 board/note/quiz） | `CONTENT__DATABASE__MYSQL__URL` + `CONTENT__DATABASE__MONGO__URI`（Redis 可选；旧 `APPBOARD__`/`APPNOTE__`/`APPQUIZ__` 数据源变量兼容但必须一致） |
 | app-admin | 8016 | `APPADMIN__RDBMS__URL` + **显式设置 `APPADMIN__SEED__PASSWORD`**（随机强密码；缺失/为空启动自检失败，无内置默认弱口令；首登强制改密） |
-| app-sandbox | 8017 | `SANDBOX__DATABASE__DSN`（或 `RDBMS__URL`）+ `SANDBOX__AUTH__API_KEY`；本机无 OpenSandbox 时用 `SANDBOX__RUNTIME__TYPE=fake` |
+| app-sandbox | 8017 | `SANDBOX__DATABASE__DSN`（或 `RDBMS__URL`）+ `SANDBOX__AUTH__API_KEY`；需要可用的 OpenSandbox 和 MinIO |
 
 不适合本地直跑、建议直接用容器的：
 
@@ -278,7 +278,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost/   # OpenResty → 前
 
 **MinIO 相关功能不可用。** `MINIO__ENDPOINT` 为空时 skills 关闭；云盘 / 壁纸 / 技能都需要 MinIO，且 app-cloud **缺 MinIO 凭证会直接拒启**。容器默认不映射 9000 到宿主，本地进程需要它时按 §3.2 加映射。
 
-**`run_code` 提示「代码没有实际运行」。** 沙箱容器已随默认 `docker compose up -d` 启动（app-sandbox + sandbox-tls + opensandbox-server），app-ts 侧 `SANDBOX__ENABLED=true` 也已由 compose 注入；若仍未生效，先 `docker compose ps` 确认三个沙箱容器的状态，再检查 app-ts 的 `sandbox.enabled`（`false` 时走 `NoopCodeExecution` 诚实降级）。本地无 OpenSandbox 时可给 app-sandbox 设 `SANDBOX__RUNTIME__TYPE=fake` 只做链路演示。细节见 [app-sandbox/README.md](../../app-go/app-sandbox/README.md)。
+**`run_code` 提示「代码没有实际运行」。** 沙箱容器已随默认 `docker compose up -d` 启动（app-sandbox + sandbox-tls + opensandbox-server），app-ts 侧 `SANDBOX__ENABLED=true` 也已由 compose 注入；若仍未生效，先 `docker compose ps` 确认三个沙箱容器的状态，再检查 app-ts 的 `sandbox.enabled`（`false` 时走 `NoopCodeExecution` 诚实降级）。本地缺少 OpenSandbox 或 MinIO 时，无法通过该服务执行代码；离线测试可运行 `go test ./...`。细节见 [app-sandbox/README.md](../../app-go/app-sandbox/README.md)。
 
 **只用 `--profile ai` 结果主栈没起来。** profile 语义见 §4.1：单 profile 不含默认业务服务（只会带出 Higress 与 mysql/mongo/redis/cert-gen）。先裸 `up -d`，再追加 profile；或一次 `--profile full up -d`。
 

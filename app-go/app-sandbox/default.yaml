@@ -3,7 +3,7 @@
 # ============================================================
 # Code-execution control plane: leases / executions / artifacts /
 # daily usage / audit on the shared mind_base MySQL, a pluggable
-# runtime (fake | opensandbox) and quota from app-pay.
+# OpenSandbox runtime and quota from app-pay.
 #
 # Merge order (later overrides earlier):
 #   1. default.yaml            <- this file (embedded in the binary)
@@ -57,12 +57,12 @@ admin:
   token: ""
 
 runtime:
-  type: opensandbox          # fake | opensandbox（本地 fake 调试可覆盖）
+  type: opensandbox          # 真实沙箱运行时
   image: mindbase-sandbox-python:3.12-hardened
   resources:
     cpu: 1
     memory: 1Gi
-  volumes:                   # persistent mounts (smart sandbox); fake runtime ignores them
+  volumes:                   # persistent mounts (smart sandbox)
     workspace: true          # per-uid named volume at workspace.mountPath
     packageLayer: true       # shared read-only package layer at packages.mountPath
   opensandbox:
@@ -203,8 +203,8 @@ pipGuard:                    # runtime install blocking (hardened image shim + e
   blockPackageIndexEgress: true # deny pypi/npm index FQDNs on user sandbox egress (builder exempt)
 
 artifacts:
-  store: minio               # fake | minio（真实产物走 execd file API + MinIO；本地 fake 调试可覆盖）
-  presignTtlSeconds: 900     # 15min presigned URLs (MinIO; the fake store returns fake://)
+  store: minio               # 产物走 execd file API + MinIO
+  presignTtlSeconds: 900     # 15min MinIO presigned URLs
   maxFileBytes: 20971520     # 20MB per file
   maxTotalBytes: 104857600   # 100MB per execution
   defaultGlobs:

@@ -23,19 +23,19 @@ const (
 
 // FileReadResult is one offset-addressed slice of a sandbox text file.
 type FileReadResult struct {
-	Path       string `json:"path"`
-	Content    string `json:"content"`
-	Offset     int64  `json:"offset"`
-	Bytes      int64  `json:"bytes"`
-	TotalBytes int64  `json:"totalBytes"`
-	HasMore    bool   `json:"hasMore"`
-	NextOffset int64  `json:"nextOffset"`
+	Path       string
+	Content    string
+	Offset     int64
+	Bytes      int64
+	TotalBytes int64
+	HasMore    bool
+	NextOffset int64
 }
 
 // FileWriteResult acknowledges one text file write.
 type FileWriteResult struct {
-	Path  string `json:"path"`
-	Bytes int64  `json:"bytes"`
+	Path  string
+	Bytes int64
 }
 
 // FileService reads/writes text files in the caller's reusable sandbox. The API

@@ -144,13 +144,14 @@ func TestValidatePackagesDefaults(t *testing.T) {
 	cfg := &config.Config{
 		Database:  config.DatabaseConfig{DSN: "memory"},
 		Server:    config.ServerConfig{Port: 8017},
-		Runtime:   config.RuntimeConfig{Type: config.RuntimeFake, Image: "python:3.12"},
+		Runtime:   config.RuntimeConfig{Type: config.RuntimeOpenSandbox, Image: "python:3.12", OpenSandbox: config.OpenSandboxConfig{LifecycleBaseURL: "http://localhost:8080/v1"}},
 		Lease:     config.LeaseConfig{TTLSeconds: 1800, MaxPerUID: 3},
 		Admission: config.AdmissionConfig{MaxConcurrent: 1, MaxPerUID: 1},
 		Execution: config.ExecutionConfig{MaxTimeoutMS: 1000},
 		Sweeper:   config.SweeperConfig{IntervalMS: 1000},
 		Network:   config.NetworkConfig{EgressDefaultAction: "deny"},
-		Artifacts: config.ArtifactsConfig{Store: "fake"},
+		Artifacts: config.ArtifactsConfig{Store: "minio"},
+		Minio:     config.MinioConfig{Endpoint: "localhost:9000", Bucket: "sandbox-artifacts"},
 	}
 	if err := config.Validate(cfg); err != nil {
 		t.Fatalf("validate minimal config: %v", err)

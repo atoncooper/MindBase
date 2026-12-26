@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"fmt"
 	"strings"
@@ -9,7 +10,7 @@ import (
 
 	"app-sandbox/internal/config"
 	"app-sandbox/internal/model"
-	"app-sandbox/internal/runtime"
+
 	. "app-sandbox/internal/service"
 )
 
@@ -59,7 +60,7 @@ func TestArtifactObjectKeyLayout(t *testing.T) {
 }
 
 func TestArtifactTTLAssignedFromTier(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Artifacts.TTLByTier = map[string]int64{"free": 3600}
 	})
 	sha := strings.Repeat("b", 64)
@@ -106,7 +107,7 @@ func TestArtifactExpirySweepDeletesObjectAndRow(t *testing.T) {
 }
 
 func TestArtifactOverQuotaSweepPrunesLRU(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Artifacts.QuotaByTier = map[string]int64{"free": 100}
 	})
 	ctx := context.Background()
@@ -141,7 +142,7 @@ func TestArtifactOverQuotaSweepPrunesLRU(t *testing.T) {
 }
 
 func TestArtifactUploadPrunesLRUToMakeRoom(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Artifacts.QuotaByTier = map[string]int64{"free": 100}
 	})
 	ctx := context.Background()
@@ -173,7 +174,7 @@ func TestArtifactUploadPrunesLRUToMakeRoom(t *testing.T) {
 }
 
 func TestArtifactStorageQuotaSkipsButExecutionSucceeds(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Artifacts.QuotaByTier = map[string]int64{"free": 100}
 	})
 	ctx := context.Background()
@@ -219,7 +220,7 @@ func TestArtifactStorageQuotaSkipsButExecutionSucceeds(t *testing.T) {
 }
 
 func TestArtifactReconcileDryRunThenApply(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Artifacts.OrphanDryRun = true
 	})
 	ctx := context.Background()
@@ -259,7 +260,7 @@ func TestArtifactReconcileDryRunThenApply(t *testing.T) {
 }
 
 func TestArtifactLegacyExpiryBackfill(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Artifacts.TTLByTier = map[string]int64{"free": 3600}
 	})
 	ctx := context.Background()

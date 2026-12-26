@@ -30,8 +30,8 @@ import (
 
 	"app-sandbox/internal/config"
 	"app-sandbox/internal/dto"
+	"app-sandbox/internal/infra/metrics"
 	"app-sandbox/internal/logger"
-	"app-sandbox/internal/metrics"
 	"app-sandbox/internal/service"
 
 	"github.com/gin-gonic/gin"

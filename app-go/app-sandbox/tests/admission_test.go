@@ -2,17 +2,17 @@ package tests
 
 import (
 	. "app-sandbox/internal/service"
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"errors"
 	"testing"
 	"time"
 
 	"app-sandbox/internal/config"
-	"app-sandbox/internal/runtime"
 )
 
 func TestAdmissionGrantsAndReleases(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Admission.MaxConcurrent = 2
 		cfg.Admission.MaxPerUID = 2
 		cfg.Admission.QueueSize = 2
@@ -36,7 +36,7 @@ func TestAdmissionGrantsAndReleases(t *testing.T) {
 }
 
 func TestAdmissionQueueFullReturnsQueueFull(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Admission.MaxConcurrent = 1
 		cfg.Admission.MaxPerUID = 1
 		cfg.Admission.QueueSize = 0 // no queue at all
@@ -52,7 +52,7 @@ func TestAdmissionQueueFullReturnsQueueFull(t *testing.T) {
 }
 
 func TestAdmissionQueueTimeoutReturnsQueueTimeout(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Admission.MaxConcurrent = 1
 		cfg.Admission.MaxPerUID = 1
 		cfg.Admission.QueueSize = 4
@@ -73,7 +73,7 @@ func TestAdmissionQueueTimeoutReturnsQueueTimeout(t *testing.T) {
 }
 
 func TestAdmissionQueuedRequestIsGrantedOnRelease(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Admission.MaxConcurrent = 1
 		cfg.Admission.MaxPerUID = 1
 		cfg.Admission.QueueSize = 4
@@ -113,7 +113,7 @@ func TestAdmissionQueuedRequestIsGrantedOnRelease(t *testing.T) {
 }
 
 func TestAdmissionRespectsPerUIDCap(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Admission.MaxConcurrent = 4
 		cfg.Admission.MaxPerUID = 1
 		cfg.Admission.QueueSize = 0

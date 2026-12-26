@@ -123,5 +123,4 @@ type AdminQueries interface {
 
 var (
 	_ AdminQueries = (*MySQL)(nil)
-	_ AdminQueries = (*Memory)(nil)
 )

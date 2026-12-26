@@ -232,3 +232,38 @@ func TestAdminWireShapes(t *testing.T) {
 	dtoAssertKeys(t, cfgView["resources"].(map[string]any), "cpu", "memory")
 	dtoAssertKeys(t, cfgView["admission"].(map[string]any), "maxConcurrent", "maxPerUid", "queueSize", "queueTimeoutMs")
 }
+
+// These responses used to serialize service values directly; keep their wire
+// names and mapped values stable when changing the application types.
+func TestPagedResponseWireShapes(t *testing.T) {
+	read := dtoAsJSON(t, dto.NewFileReadResponse(&service.FileReadResult{Path: "/workspace/a", Content: "abc", Bytes: 3, NextOffset: 3}))
+	dtoAssertKeys(t, read, "path", "content", "offset", "bytes", "totalBytes", "hasMore", "nextOffset")
+	if read["path"] != "/workspace/a" || read["nextOffset"] != float64(3) {
+		t.Fatalf("file read mapping: %v", read)
+	}
+	write := dtoAsJSON(t, dto.NewFileWriteResponse(&service.FileWriteResult{Path: "a", Bytes: 3}))
+	dtoAssertKeys(t, write, "path", "bytes")
+	artifact := dtoAsJSON(t, dto.NewArtifactReadResponse(&service.ArtifactReadResult{ExecutionID: "e", Name: "a", Encoding: "base64", Binary: true}))
+	dtoAssertKeys(t, artifact, "executionId", "name", "contentType", "encoding", "binary", "content", "offset", "bytes", "totalBytes", "hasMore", "nextOffset")
+	if artifact["encoding"] != "base64" || artifact["binary"] != true {
+		t.Fatalf("artifact mapping: %v", artifact)
+	}
+	output := dtoAsJSON(t, dto.NewExecutionOutputResponse(&service.ExecutionOutput{ExecutionID: "e", Stream: "stderr", SourceBytes: 12, Truncated: true}))
+	dtoAssertKeys(t, output, "executionId", "stream", "content", "offset", "bytes", "totalBytes", "sourceBytes", "truncated", "hasMore", "nextOffset")
+	if output["stream"] != "stderr" || output["sourceBytes"] != float64(12) || output["truncated"] != true {
+		t.Fatalf("output mapping: %v", output)
+	}
+}
+
+func TestExecutionArtifactWireMapping(t *testing.T) {
+	view := dto.NewExecutionPayload(&service.ExecutionView{
+		Execution: &model.SandboxExecution{ID: "e"},
+		Artifacts: []service.ArtifactView{{Name: "report.txt", SizeBytes: 12, SHA256: "abc", ContentType: "text/plain", URL: "/download"}},
+	})
+	obj := dtoAsJSON(t, view)
+	artifact := dtoAssertArray(t, obj, "artifacts")[0].(map[string]any)
+	dtoAssertKeys(t, artifact, "name", "size", "sha256", "contentType", "url")
+	if artifact["name"] != "report.txt" || artifact["size"] != float64(12) || artifact["url"] != "/download" {
+		t.Fatalf("artifact mapping: %v", artifact)
+	}
+}

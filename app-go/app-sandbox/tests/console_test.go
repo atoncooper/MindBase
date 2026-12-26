@@ -5,6 +5,8 @@ package tests
 // unknown/inactive leases, the console.exec audit row and admin-token auth.
 
 import (
+	"app-sandbox/tests/testutil/fakeruntime"
+	"app-sandbox/tests/testutil/memoryrepo"
 	"context"
 	"errors"
 	"net/http"
@@ -13,13 +15,13 @@ import (
 	"time"
 
 	"app-sandbox/internal/model"
-	"app-sandbox/internal/repo"
+
 	"app-sandbox/internal/runtime"
 )
 
 // seedConsoleLease inserts one lease with the given state and runtime sandbox
 // id (the admin queries read the memory repo directly).
-func seedConsoleLease(t *testing.T, store *repo.Memory, id, state, runtimeID string, createdAt time.Time) {
+func seedConsoleLease(t *testing.T, store *memoryrepo.Memory, id, state, runtimeID string, createdAt time.Time) {
 	t.Helper()
 	lease := model.SandboxLease{
 		ID:         id,
@@ -60,7 +62,7 @@ func consoleTargets(t *testing.T, h *harness, query string) ([]any, map[string]a
 // ── targets ───────────────────────────────────────────────────────────
 
 func TestAdminConsoleTargetsFilteringAndLimit(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	now := time.Now()
 	// Only ready/idle/busy rows with a runtime id are connectable.
 	seedConsoleLease(t, h.store, "lease-ready-new", model.LeaseStateReady, "sbx-ready", now)
@@ -108,12 +110,12 @@ func TestAdminConsoleTargetsFilteringAndLimit(t *testing.T) {
 // ── exec ──────────────────────────────────────────────────────────────
 
 func TestAdminConsoleExecRunsCommandAndCapsOutput(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	sandboxID := seedConsoleSandbox(t, h)
 	seedConsoleLease(t, h.store, "lease-exec", model.LeaseStateReady, sandboxID, time.Now())
 
 	var got []runtime.ExecRequest
-	h.rt.Configure(runtime.FakeOptions{ExecFn: func(_ context.Context, req runtime.ExecRequest) (*runtime.ExecResult, error) {
+	h.rt.Configure(fakeruntime.FakeOptions{ExecFn: func(_ context.Context, req runtime.ExecRequest) (*runtime.ExecResult, error) {
 		got = append(got, req)
 		return &runtime.ExecResult{
 			ExitCode:    0,
@@ -187,12 +189,12 @@ func TestAdminConsoleExecRunsCommandAndCapsOutput(t *testing.T) {
 }
 
 func TestAdminConsoleExecTimeoutAndDefaultTimeout(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	sandboxID := seedConsoleSandbox(t, h)
 	seedConsoleLease(t, h.store, "lease-timeout", model.LeaseStateIdle, sandboxID, time.Now())
 
 	var gotTimeout time.Duration
-	h.rt.Configure(runtime.FakeOptions{ExecFn: func(_ context.Context, req runtime.ExecRequest) (*runtime.ExecResult, error) {
+	h.rt.Configure(fakeruntime.FakeOptions{ExecFn: func(_ context.Context, req runtime.ExecRequest) (*runtime.ExecResult, error) {
 		gotTimeout = req.Timeout
 		return nil, runtime.ErrTimeout
 	}})
@@ -221,7 +223,7 @@ func TestAdminConsoleExecTimeoutAndDefaultTimeout(t *testing.T) {
 }
 
 func TestAdminConsoleExecValidation(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	sandboxID := seedConsoleSandbox(t, h)
 	seedConsoleLease(t, h.store, "lease-validation", model.LeaseStateReady, sandboxID, time.Now())
 
@@ -254,13 +256,13 @@ func TestAdminConsoleExecValidation(t *testing.T) {
 }
 
 func TestAdminConsoleExecUnknownOrInactiveLease(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	sandboxID := seedConsoleSandbox(t, h)
 	seedConsoleLease(t, h.store, "lease-terminated", model.LeaseStateTerminated, sandboxID, time.Now())
 	seedConsoleLease(t, h.store, "lease-no-runtime", model.LeaseStateReady, "", time.Now())
 
 	var calls []runtime.ExecRequest
-	h.rt.Configure(runtime.FakeOptions{ExecFn: func(_ context.Context, req runtime.ExecRequest) (*runtime.ExecResult, error) {
+	h.rt.Configure(fakeruntime.FakeOptions{ExecFn: func(_ context.Context, req runtime.ExecRequest) (*runtime.ExecResult, error) {
 		calls = append(calls, req)
 		return &runtime.ExecResult{}, nil
 	}})
@@ -294,7 +296,7 @@ func TestAdminConsoleExecUnknownOrInactiveLease(t *testing.T) {
 }
 
 func TestAdminConsoleRequiresAdminToken(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	for _, route := range []struct {
 		method, path string
 		body         any
@@ -318,12 +320,12 @@ func TestAdminConsoleRequiresAdminToken(t *testing.T) {
 // exit ends the stream early: output must still be rendered (200, incomplete,
 // exit unknown) and the trailing cwd marker must update the virtual cwd.
 func TestAdminConsoleExecIncompleteAndCwd(t *testing.T) {
-	h := newAdminHarness(t, runtime.FakeOptions{Stdout: "ok"}, nil)
+	h := newAdminHarness(t, fakeruntime.FakeOptions{Stdout: "ok"}, nil)
 	sandboxID := seedConsoleSandbox(t, h)
 	seedConsoleLease(t, h.store, "lease-incomplete", model.LeaseStateIdle, sandboxID, time.Now())
 
 	var got runtime.ExecRequest
-	h.rt.Configure(runtime.FakeOptions{ExecFn: func(_ context.Context, req runtime.ExecRequest) (*runtime.ExecResult, error) {
+	h.rt.Configure(fakeruntime.FakeOptions{ExecFn: func(_ context.Context, req runtime.ExecRequest) (*runtime.ExecResult, error) {
 		got = req
 		return &runtime.ExecResult{
 			ExitCode: 0,

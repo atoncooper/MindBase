@@ -14,17 +14,17 @@ import (
 
 // ArtifactReadResult is one paged read of a stored artifact.
 type ArtifactReadResult struct {
-	ExecutionID string `json:"executionId"`
-	Name        string `json:"name"`
-	ContentType string `json:"contentType"`
-	Encoding    string `json:"encoding"` // utf8 | base64
-	Binary      bool   `json:"binary"`
-	Content     string `json:"content"`
-	Offset      int64  `json:"offset"`
-	Bytes       int64  `json:"bytes"`
-	TotalBytes  int64  `json:"totalBytes"`
-	HasMore     bool   `json:"hasMore"`
-	NextOffset  int64  `json:"nextOffset"`
+	ExecutionID string
+	Name        string
+	ContentType string
+	Encoding    string // utf8 | base64
+	Binary      bool
+	Content     string
+	Offset      int64
+	Bytes       int64
+	TotalBytes  int64
+	HasMore     bool
+	NextOffset  int64
 }
 
 // ReadArtifact pages through one artifact's object bytes. Text artifacts are

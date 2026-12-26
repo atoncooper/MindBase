@@ -2,6 +2,7 @@ package tests
 
 import (
 	. "app-sandbox/internal/service"
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"errors"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"app-sandbox/internal/config"
 	"app-sandbox/internal/model"
 	"app-sandbox/internal/repo"
-	"app-sandbox/internal/runtime"
 )
 
 func TestExecutionSucceedsAndPersistsAuditAndUsage(t *testing.T) {
@@ -64,7 +64,7 @@ func TestExecutionSucceedsAndPersistsAuditAndUsage(t *testing.T) {
 }
 
 func TestExecutionFailsOnNonZeroExit(t *testing.T) {
-	env := newTestEnv(t, runtime.FakeOptions{Stdout: "oops", Stderr: "boom", ExitCode: 3}, nil)
+	env := newTestEnv(t, fakeruntime.FakeOptions{Stdout: "oops", Stderr: "boom", ExitCode: 3}, nil)
 	exec := env.mustCreate(t, CreateRequest{UID: 12, Language: "python", Code: "raise SystemExit(3)"})
 	terminal := env.waitTerminal(t, 12, exec.ID)
 	if terminal.Status != model.ExecStatusFailed {
@@ -82,7 +82,7 @@ func TestExecutionFailsOnNonZeroExit(t *testing.T) {
 }
 
 func TestExecutionTimesOut(t *testing.T) {
-	env := newTestEnv(t, runtime.FakeOptions{ExecDelay: 2 * time.Second, Stdout: "never"}, nil)
+	env := newTestEnv(t, fakeruntime.FakeOptions{ExecDelay: 2 * time.Second, Stdout: "never"}, nil)
 	exec := env.mustCreate(t, CreateRequest{UID: 13, Language: "python", Code: "while True: pass", TimeoutMS: 20})
 	terminal := env.waitTerminal(t, 13, exec.ID)
 	if terminal.Status != model.ExecStatusTimeout {
@@ -94,7 +94,7 @@ func TestExecutionTimesOut(t *testing.T) {
 }
 
 func TestExecutionCancelIsIdempotentAndUidScoped(t *testing.T) {
-	env := newTestEnv(t, runtime.FakeOptions{ExecDelay: 2 * time.Second}, nil)
+	env := newTestEnv(t, fakeruntime.FakeOptions{ExecDelay: 2 * time.Second}, nil)
 	exec := env.mustCreate(t, CreateRequest{UID: 14, Language: "python", Code: "print(1)", TimeoutMS: 10000})
 	env.waitStatus(t, exec.ID, model.ExecStatusRunning)
 
@@ -169,7 +169,7 @@ func TestExecutionIdempotencyKeyReturnsSameExecution(t *testing.T) {
 }
 
 func TestExecutionTruncatesPreview(t *testing.T) {
-	env := newTestEnv(t, runtime.FakeOptions{Stdout: strings.Repeat("x", 500)}, func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, fakeruntime.FakeOptions{Stdout: strings.Repeat("x", 500)}, func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Execution.PreviewBytes = 32
 	})
 	exec := env.mustCreate(t, CreateRequest{UID: 19, Language: "python", Code: "print('x')"})
@@ -254,7 +254,7 @@ func TestExecutionCollectsArtifacts(t *testing.T) {
 }
 
 func TestExecutionDropsArtifactsOverQuota(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Quota.Enabled = true
 	})
 	ctx := context.Background()

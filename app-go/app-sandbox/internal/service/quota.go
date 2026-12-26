@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"app-sandbox/internal/config"
-	"app-sandbox/internal/metrics"
+	"app-sandbox/internal/infra/metrics"
 	"app-sandbox/internal/model"
 	"app-sandbox/internal/repo"
 )

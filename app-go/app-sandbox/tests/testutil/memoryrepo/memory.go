@@ -1,6 +1,7 @@
-package repo
+package memoryrepo
 
 import (
+	. "app-sandbox/internal/repo"
 	"context"
 	"errors"
 	"sort"
@@ -15,8 +16,7 @@ import (
 var ErrDuplicate = errors.New("repo: duplicate key")
 
 // Memory is a mutex-protected in-memory implementation of every repository
-// interface. It exists for unit tests (no MySQL needed) and for the local
-// fake-runtime demo; rows are deep-copied on write and read so callers can never
+// interface. It exists for unit tests (no MySQL needed); rows are deep-copied on write and read so callers can never
 // alias stored state.
 type Memory struct {
 	mu         sync.RWMutex
@@ -50,6 +50,7 @@ func NewMemory() *Memory {
 }
 
 var (
+	_ AdminQueries     = (*Memory)(nil)
 	_ LeaseRepo        = (*Memory)(nil)
 	_ ExecutionRepo    = (*Memory)(nil)
 	_ ArtifactRepo     = (*Memory)(nil)
@@ -1248,4 +1249,15 @@ func (m *Memory) Extend(_ context.Context, id string, now, expiresAt time.Time) 
 	l.ExpiresAt = expiresAt
 	m.leases[id] = l
 	return true, nil
+}
+
+// clampLimit matches the production repository pagination bounds.
+func clampLimit(limit int) int {
+	if limit <= 0 {
+		return 100
+	}
+	if limit > 500 {
+		return 500
+	}
+	return limit
 }

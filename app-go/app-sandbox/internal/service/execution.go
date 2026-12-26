@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"app-sandbox/internal/config"
-	"app-sandbox/internal/metrics"
+	"app-sandbox/internal/infra/metrics"
 	"app-sandbox/internal/model"
 	"app-sandbox/internal/repo"
 	"app-sandbox/internal/runtime"
@@ -36,11 +36,11 @@ type CreateRequest struct {
 
 // ArtifactView is one artifact in an execution response.
 type ArtifactView struct {
-	Name        string `json:"name"`
-	SizeBytes   int64  `json:"size"`
-	SHA256      string `json:"sha256"`
-	ContentType string `json:"contentType,omitempty"`
-	URL         string `json:"url,omitempty"`
+	Name        string
+	SizeBytes   int64
+	SHA256      string
+	ContentType string
+	URL         string
 }
 
 // ExecutionView is the GET /v1/executions/{id} payload.

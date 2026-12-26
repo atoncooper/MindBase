@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"app-sandbox/tests/testutil/fakeruntime"
 	"context"
 	"testing"
 	"time"
@@ -75,7 +76,7 @@ func TestSweeperCancelsTimedOutExecution(t *testing.T) {
 }
 
 func TestSweeperFailsStuckCreatingLease(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Sweeper.CreateTimeoutMS = 60000
 	})
 	ctx := context.Background()
@@ -131,7 +132,7 @@ func TestSweeperRetriesReleasingLease(t *testing.T) {
 }
 
 func TestSweeperOrphanDryRunKeepsLease(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Sweeper.OrphanDryRun = true
 	})
 	ctx := context.Background()
@@ -158,7 +159,7 @@ func TestSweeperOrphanDryRunKeepsLease(t *testing.T) {
 }
 
 func TestSweeperFailsOrphanWhenNotDryRun(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Sweeper.OrphanDryRun = false
 	})
 	ctx := context.Background()
@@ -185,7 +186,7 @@ func TestSweeperFailsOrphanWhenNotDryRun(t *testing.T) {
 }
 
 func TestSweeperKeepsIdleSandboxAlive(t *testing.T) {
-	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *runtime.Fake) {
+	env := newTestEnv(t, RuntimeDefaults(), func(cfg *config.Config, _ *fakeruntime.Fake) {
 		cfg.Lease.KeepIdle = true
 	})
 	ctx := context.Background()
