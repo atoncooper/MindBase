@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Dropdown, Layout, Menu, Tag } from "antd";
+import { Dropdown, Layout, Menu, Tag, Tooltip } from "antd";
 import type { MenuProps } from "antd";
 import {
   ApiOutlined,
@@ -8,6 +8,7 @@ import {
   DownOutlined,
   GiftOutlined,
   HistoryOutlined,
+  InfoCircleOutlined,
   KeyOutlined,
   LogoutOutlined,
   PayCircleOutlined,
@@ -24,9 +25,8 @@ import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { App as AntApp } from "antd";
 import { api } from "../api/client";
 import { setMe, useAuth } from "../auth";
+import { canManageAccounts, canManagePay, normalizeRole, ROLE_META } from "../roles";
 import ChangePasswordModal from "./ChangePasswordModal";
-
-const ROLE_LABEL: Record<string, string> = { admin: "管理员", viewer: "只读" };
 
 /** 支付运营子菜单 key（SubMenu 不可导航，仅作为展开分组） */
 const PAY_MENU_KEY = "pay";
@@ -61,7 +61,9 @@ export default function AdminLayout() {
   const { modal } = AntApp.useApp();
   const [pwdOpen, setPwdOpen] = useState(false);
 
-  const isAdmin = me?.role === "admin";
+  const canPay = canManagePay(me?.role);
+  const canAccounts = canManageAccounts(me?.role);
+  const roleMeta = me ? ROLE_META[normalizeRole(me.role)] : null;
 
   const logout = () => {
     modal.confirm({
@@ -78,28 +80,42 @@ export default function AdminLayout() {
     });
   };
 
+  /** 清除页面级提示的关闭记忆，刷新后重新显示蓝色信息提示。 */
+  const restoreNotices = () => {
+    try {
+      Object.keys(window.localStorage)
+        .filter((key) => key.startsWith("mb-admin-info-dismissed:"))
+        .forEach((key) => window.localStorage.removeItem(key));
+    } catch {
+      // localStorage 不可用时不影响其它菜单操作
+    }
+    window.location.reload();
+  };
+
   const menu = (
     <Menu
       onClick={({ key }) => {
         if (key === "logout") logout();
         if (key === "password") setPwdOpen(true);
+        if (key === "notices") restoreNotices();
       }}
       items={[
         { key: "password", icon: <KeyOutlined />, label: "修改密码" },
+        { key: "notices", icon: <InfoCircleOutlined />, label: "恢复已关闭的页面提示" },
         { type: "divider" },
         { key: "logout", icon: <LogoutOutlined />, label: "退出登录", danger: true },
       ]}
     />
   );
 
-  // viewer 隐藏补偿开通 / 退款复核 / 账户（写操作或账户管理）
+  // 非支付角色隐藏补偿开通 / 退款复核；非超级管理员隐藏账户管理
   const payChildren: MenuProps["items"] = [
     { key: "/pay/orders", icon: <ProfileOutlined />, label: "订单" },
     { key: "/pay/memberships", icon: <TeamOutlined />, label: "会员" },
     { key: "/pay/events", icon: <HistoryOutlined />, label: "权益事件" },
     { key: "/pay/products", icon: <TagsOutlined />, label: "SKU" },
-        { key: "/pay/ai-quota-plans", icon: <SlidersOutlined />, label: "会员额度" },
-    ...(isAdmin
+    { key: "/pay/ai-quota-plans", icon: <SlidersOutlined />, label: "会员额度" },
+    ...(canPay
       ? [
           { key: "/pay/grants", icon: <GiftOutlined />, label: "补偿开通" },
           { key: "/pay/refunds", icon: <RollbackOutlined />, label: "退款复核" },
@@ -117,7 +133,7 @@ export default function AdminLayout() {
       label: "支付运营",
       children: payChildren,
     },
-    ...(isAdmin ? [{ key: "/accounts", icon: <UserSwitchOutlined />, label: "账户" }] : []),
+    ...(canAccounts ? [{ key: "/accounts", icon: <UserSwitchOutlined />, label: "账户" }] : []),
     { key: "/mcp-keys", icon: <ApiOutlined />, label: "MCP Key" },
     { key: "/audit", icon: <AuditOutlined />, label: "审计日志" },
   ];
@@ -154,10 +170,19 @@ export default function AdminLayout() {
             <span style={{ cursor: "pointer", userSelect: "none" }}>
               <UserOutlined style={{ marginRight: 8 }} />
               {me?.username ?? "-"}
-              {me?.role ? (
-                <Tag style={{ marginLeft: 8 }} color={me.role === "admin" ? "blue" : "default"}>
-                  {ROLE_LABEL[me.role] ?? me.role}
-                </Tag>
+              {roleMeta ? (
+                <Tooltip
+                  title={
+                    <div style={{ maxWidth: 300 }}>
+                      <div style={{ fontWeight: 600 }}>{roleMeta.label}（{me?.role}）</div>
+                      <div style={{ marginTop: 4 }}>{roleMeta.description}</div>
+                    </div>
+                  }
+                >
+                  <Tag style={{ marginLeft: 8 }} color={roleMeta.color}>
+                    {roleMeta.label}
+                  </Tag>
+                </Tooltip>
               ) : null}
               <DownOutlined style={{ marginLeft: 8, fontSize: 12 }} />
             </span>

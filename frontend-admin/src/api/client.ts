@@ -28,6 +28,19 @@ export function setUnauthorizedHandler(fn: UnauthorizedHandler | null): void {
   unauthorizedHandler = fn;
 }
 
+// 已知的 MinIO 媒体路径由管理后台同源代理转发，避免绕行主站或访问浏览器所在机器的回环地址。
+function adminPreviewUrl(url: string): string {
+  try {
+    const parsed = new URL(url, window.location.origin);
+    if (["/mindbase/api/v1/media/", "/minio-proxy/"].some((prefix) => parsed.pathname.startsWith(prefix))) {
+      return `${parsed.pathname}${parsed.search}`;
+    }
+  } catch {
+    // 未知或非法地址保留原值，交由浏览器报告加载错误。
+  }
+  return url;
+}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let resp: Response;
   try {
@@ -128,8 +141,10 @@ export const api = {
   },
   shareDetail: (id: number) => request<ShareDetail>(`/api/shares/${id}`),
   /** admin 专用：受控预览分享内文件（短时效内联 URL；每次查看后端留审计） */
-  previewShareFile: (shareId: number, fileId: number) =>
-    request<PreviewGrant>(`/api/shares/${shareId}/files/${fileId}/preview`),
+  previewShareFile: async (shareId: number, fileId: number) => {
+    const grant = await request<PreviewGrant>(`/api/shares/${shareId}/files/${fileId}/preview`);
+    return grant.url ? { ...grant, url: adminPreviewUrl(grant.url) } : grant;
+  },
   banShare: (id: number, reason: string) =>
     post<void>(`/api/shares/${id}/ban`, { reason }),
   unbanShare: (id: number, reason?: string) =>

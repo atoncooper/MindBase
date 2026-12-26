@@ -25,6 +25,8 @@ import type {
 } from "../../api/pay";
 import { useAuth } from "../../auth";
 import { formatCents, formatTime } from "../../components/format";
+import InfoNotice from "../../components/InfoNotice";
+import { canManagePay } from "../../roles";
 
 /** 状态映射必须对齐 app-pay 的真实枚举（历史误写为 ON_SALE/OFF_SALE）。 */
 const STATUS_META: Record<ProductStatus, { label: string; color: string }> = {
@@ -105,7 +107,7 @@ function toFormValues(item: PayProductItem): ProductFormValues {
 /** SKU 商品目录：权威表 + 管理员 CRUD（viewer 只读）。 */
 export default function PayProducts() {
   const { me } = useAuth();
-  const isAdmin = me?.role === "admin";
+  const isAdmin = canManagePay(me?.role);
   const { message } = AntApp.useApp();
   const [form] = Form.useForm<ProductFormValues>();
 
@@ -352,15 +354,14 @@ export default function PayProducts() {
 
   return (
     <div>
-      <Alert
-        type="info"
-        showIcon
+      <InfoNotice
+        persistKey="pay-products-intro"
         style={{ marginBottom: 16 }}
         message="商品目录为权威表：此处的增删改直接写入 app_pay.pay_product，app-pay 下单与会员页在 5 秒缓存 TTL 内生效。"
         description={
           isAdmin
             ? "商品介绍 / 亮点 / 角标是用户端会员页套餐卡的展示内容（DB 权威，与首页等其它页面文案无关）。删除时若有历史订单引用该编码，则保留记录并自动下架；目录中必须至少保留一个在售商品。"
-            : "当前为只读角色（viewer），可查看目录；增删改需管理员（admin）。"
+            : "当前角色为只读：可查看目录；增删改需超级管理员或支付运营（pay_operator）。"
         }
       />
       {payDisabled && (

@@ -1,23 +1,12 @@
 import { useState } from "react";
 import { App as AntApp, Button, Form, Input } from "antd";
-import {
-  AuditOutlined,
-  CloudServerOutlined,
-  LockOutlined,
-  PayCircleOutlined,
-  SafetyCertificateOutlined,
-  UserOutlined,
-} from "@ant-design/icons";
+import { LockOutlined, UserOutlined } from "@ant-design/icons";
 import { Navigate, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { setMe, useAuth } from "../auth";
 import type { LoginResult } from "../api/types";
 import ChangePasswordModal from "../components/ChangePasswordModal";
 
-/**
- * Admin login: split brand/form card. The form is intentionally quiet — the
- * console is loopback-only, so the page prioritises clarity over marketing.
- */
 export default function Login() {
   const navigate = useNavigate();
   const { message } = AntApp.useApp();
@@ -48,35 +37,35 @@ export default function Login() {
   };
 
   return (
-    <div className="login-page">
+    <main className="login-page">
       <div className="login-shell">
         <aside className="login-brand">
-          <div>
-            <div className="login-mark">MB</div>
-            <h1>MindBase 管理后台</h1>
-            <p>分享审核 · 支付运营 · 审计追溯</p>
-            <ul className="login-features">
-              <li>
-                <SafetyCertificateOutlined /> 分享内容审核与放行
-              </li>
-              <li>
-                <CloudServerOutlined /> 沙箱执行、租约与配额
-              </li>
-              <li>
-                <PayCircleOutlined /> 支付订单 / 补偿开通 / 退款复核
-              </li>
-              <li>
-                <AuditOutlined /> 管理操作全量审计
-              </li>
-            </ul>
+          <div className="login-brand-name"><span className="login-mark">M</span><span>MindBase <small>管理后台</small></span></div>
+          <div className="login-brand-content">
+            <div className="login-art" aria-hidden="true">
+              <svg viewBox="0 0 420 230" fill="none">
+                <path d="M41 160H143L197 105H291L369 39M143 160L201 198H324M197 105L141 47H82" stroke="currentColor" strokeWidth="1.5" />
+                <circle cx="41" cy="160" r="5" fill="currentColor" />
+                <circle cx="82" cy="47" r="5" fill="currentColor" />
+                <circle cx="369" cy="39" r="5" fill="currentColor" />
+                <circle cx="324" cy="198" r="5" fill="currentColor" />
+                <circle cx="143" cy="160" r="10" fill="#C8D9EB" />
+                <circle cx="197" cy="105" r="16" fill="#FFFFFF" />
+                <circle cx="291" cy="105" r="10" fill="#C8D9EB" />
+                <circle cx="201" cy="198" r="7" fill="#C8D9EB" />
+              </svg>
+            </div>
+            <h1>让管理更从容。</h1>
+            <p>在一个地方，管理 MindBase 的日常事务。</p>
           </div>
-          <div className="login-brand-foot">仅回环访问 · 所有管理操作留痕</div>
+          <div className="login-brand-foot">MindBase 管理工作台</div>
         </aside>
 
-        <section className="login-panel">
+        <section className="login-panel" aria-labelledby="login-title">
           <div className="login-panel-head">
-            <h2>登录</h2>
-            <p>使用管理员账户继续</p>
+            <div className="login-mobile-brand"><span className="login-mark">M</span><span>MindBase 管理后台</span></div>
+            <h2 id="login-title">欢迎回来</h2>
+            <p>登录管理后台，继续你的工作。</p>
           </div>
           <Form layout="vertical" requiredMark={false} onFinish={submit} autoComplete="off" size="large">
             <Form.Item
@@ -84,7 +73,7 @@ export default function Login() {
               name="username"
               rules={[{ required: true, message: "请输入用户名" }]}
             >
-              <Input prefix={<UserOutlined />} placeholder="admin" autoFocus autoComplete="username" />
+              <Input prefix={<UserOutlined />} placeholder="请输入用户名" autoFocus autoComplete="username" />
             </Form.Item>
             <Form.Item
               label="密码"
@@ -98,13 +87,11 @@ export default function Login() {
               />
             </Form.Item>
             <Button type="primary" htmlType="submit" block loading={loading}>
-              登录
+              登录管理后台
             </Button>
           </Form>
           <div className="login-hint">
-            首次登录需修改初始密码；账户与角色由管理员在控制台维护。
-            登录会绑定当前设备与网络，清理浏览器存储、更换设备或跨网段后需重新登录。
-            若持续返回 502，请确认 app-admin-api 容器状态。
+            首次登录后，请按提示修改初始密码。
           </div>
         </section>
       </div>
@@ -118,6 +105,6 @@ export default function Login() {
           }}
         />
       ) : null}
-    </div>
+    </main>
   );
 }

@@ -1,6 +1,13 @@
 // app-admin API 类型定义（frontend-admin 内唯一数据形状来源）
 
-export type AdminRole = "admin" | "viewer";
+// 控制台角色：admin 拥有全部权限；其余角色各自负责一个业务域写权限，读权限共享。
+export type AdminRole =
+  | "admin"
+  | "moderator"
+  | "pay_operator"
+  | "sandbox_operator"
+  | "mcp_operator"
+  | "viewer";
 
 // 注意：uid 为 bigint（如 233830818118639616 > 2^53）。client.ts 会在 JSON.parse
 // 前把 ≥16 位的 uid/ownerUid 数字字面量保留为字符串，故该字段运行时可能为
