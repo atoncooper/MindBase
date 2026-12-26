@@ -20,9 +20,30 @@ docker compose up -d --build app-admin
 
 ## 页面
 
-`/login` 登录与强制改密；`/shares` 分享审核与受控预览；`/users` 用户只读；`/sandbox` 沙箱面板；`/pay/orders`、`/pay/memberships`、`/pay/events`、`/pay/products`、`/pay/grants`、`/pay/refunds` 支付运营；`/accounts` 控制台账户；`/mcp-keys` MCP API Key 管理（viewer 只读，admin 签发/改策略/启停/轮换/吊销，明文仅展示一次）；`/audit` 审计日志。
+`/login` 登录与强制改密；`/shares` 分享审核与受控预览；`/users` 用户只读；`/sandbox` 沙箱面板；`/pay/orders`、`/pay/memberships`、`/pay/events`、`/pay/products`、`/pay/ai-quota-plans`、`/pay/grants`、`/pay/refunds` 支付运营；`/accounts` 控制台账户与角色权限矩阵；`/mcp-keys` MCP API Key 管理（仅 `admin` / `mcp_operator` 可写，明文仅展示一次）；`/audit` 审计日志。
 
-简要约束：组件禁止直接 `fetch`（统一走 `src/api/client.ts`）；不提供文件下载/导出；受控预览仅 admin 且每次落审计；登录态使用 HttpOnly cookie。
+### 角色与权限
+
+角色元数据与权限判定集中在 `src/roles.ts`（需与后端 `app-go/app-admin/internal/repo/admin_user.go` 的角色集合一致）：
+
+- `admin` 超级管理员：全部写权限 + 控制台账户 / 角色管理；
+- `moderator` 内容审核员：分享审核 + 受控预览；
+- `pay_operator` 支付运营：SKU、会员额度（含恢复默认）、补偿开通、退款复核；
+- `sandbox_operator` 沙箱运维：取消执行 / 回收租约 / 运维终端 / 依赖与存储清理；
+- `mcp_operator` MCP Key 管理：MCP Key 生命周期；
+- `viewer` 只读观察员：全部只读。
+
+前端按权限显隐菜单与按钮，真正的拦截在 `app-admin` 路由中间件。`/accounts` 页提供角色权限矩阵弹窗与逐角色权限摘要。
+
+### 蓝色信息提示
+
+后台的蓝色 `info` 提示统一使用 `src/components/InfoNotice.tsx`，右上角可点 × 关闭；页面级提示传入 `persistKey` 后会在当前浏览器记住关闭状态（`localStorage`），弹窗 / 一次性提示仅关闭当前视图。
+
+### 会员额度页
+
+`/pay/ai-quota-plans` 三标签（AI 额度方案 / AI 策略 / 云盘与沙箱额度）支持行内编辑、保存前校验、月度等值折算、逐标签「恢复默认」，每个写操作与恢复默认都会写审计。
+
+简要约束：组件禁止直接 `fetch`（统一走 `src/api/client.ts`）；不提供文件下载/导出；受控预览仅 `admin` / `moderator` 且每次落审计；登录态使用 HttpOnly cookie。
 
 ## 文档
 

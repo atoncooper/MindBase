@@ -29,6 +29,8 @@ import { api } from "../api/client";
 import type { ModerationStatus, PreviewGrant, ShareDetail, ShareItem, ShareFileMeta } from "../api/types";
 import { useAuth } from "../auth";
 import { formatSize, formatTime } from "../components/format";
+import InfoNotice from "../components/InfoNotice";
+import { canModerateShares } from "../roles";
 
 const MODERATION: Record<ModerationStatus, { label: string; color: string }> = {
   active: { label: "待审核", color: "orange" },
@@ -121,6 +123,22 @@ function FileMetaTable({
  *   任何对象 URL，也不渲染 HTML（防存储型 XSS）；
  * - 绝不提供下载按钮；关闭弹层即丢弃，不缓存不转发。
  */
+function VideoPreview({ grant }: { grant: PreviewGrant }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <>
+      <video
+        src={grant.url}
+        controls
+        preload="metadata"
+        onError={() => setFailed(true)}
+        style={{ width: "100%", maxHeight: 480 }}
+      />
+      {failed && <Alert type="warning" showIcon message="视频加载失败" description="请检查网络连接；如果网络正常，浏览器可能不支持此视频的编码格式。" />}
+    </>
+  );
+}
+
 function PreviewModal({ grant, onClose }: { grant: PreviewGrant | null; onClose: () => void }) {
   const isText = grant?.viewMode === "text";
   const inline = grant && (isText || ["pdf", "video", "audio", "image"].includes(grant.viewMode));
@@ -167,7 +185,7 @@ function PreviewModal({ grant, onClose }: { grant: PreviewGrant | null; onClose:
       ) : grant.viewMode === "image" ? (
         <img src={grant.url} alt={grant.fileName} style={{ maxWidth: "100%" }} />
       ) : grant.viewMode === "video" ? (
-        <video src={grant.url} controls style={{ width: "100%", maxHeight: 480 }} />
+        <VideoPreview key={grant.url} grant={grant} />
       ) : grant.viewMode === "audio" ? (
         <audio src={grant.url} controls style={{ width: "100%" }} />
       ) : (
@@ -271,10 +289,8 @@ function ShareDetailDrawer({
             />
           ) : (
             <>
-              <Alert
+              <InfoNotice
                 style={{ marginTop: 16 }}
-                type="info"
-                showIcon
                 message={
                   ack
                     ? "用户已确认《管理员内容审核告知》"
@@ -309,7 +325,7 @@ function ShareDetailDrawer({
 export default function Shares() {
   const { message } = AntApp.useApp();
   const { me } = useAuth();
-  const isAdmin = me?.role === "admin";
+  const isAdmin = canModerateShares(me?.role);
 
   const [fStatus, setFStatus] = useState<ModerationStatus | "">("");
   const [fUid, setFUid] = useState("");
@@ -474,7 +490,7 @@ export default function Shares() {
   const actionButtons = (row: ShareItem) => {
     const gate = (node: React.ReactNode) =>
       isAdmin ? node : (
-        <Tooltip title="需要 admin 角色">
+        <Tooltip title="当前角色无分享审核权限（需要超级管理员或内容审核员）">
           <span>{node}</span>
         </Tooltip>
       );

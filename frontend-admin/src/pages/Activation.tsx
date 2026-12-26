@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Card, Form, Input, Result, Spin, Typography } from "antd";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { activationApi, type ActivationInfo } from "../api/accounts";
+import InfoNotice from "../components/InfoNotice";
 import { PASSWORD_HINT, passwordPolicyValidator } from "../components/password-policy";
 import { formatTime } from "../components/format";
+import { normalizeRole, ROLE_META } from "../roles";
 
 type PageState =
   | { kind: "loading" }
@@ -15,8 +17,6 @@ interface FormValues {
   password: string;
   confirm: string;
 }
-
-const ROLE_LABEL: Record<string, string> = { admin: "管理员", viewer: "只读" };
 
 /**
  * 公开激活页（/activate?token=...，位于 AuthGuard 之外）：
@@ -129,9 +129,7 @@ export default function Activation() {
           <Typography.Text type="secondary">设置登录密码后即可进入 MindBase 管理后台</Typography.Text>
         </div>
 
-        <Alert
-          type="info"
-          showIcon
+        <InfoNotice
           style={{ marginBottom: 20 }}
           message={
             <span>
@@ -143,7 +141,10 @@ export default function Activation() {
           }
           description={
             <div style={{ fontSize: 13, lineHeight: 1.8 }}>
-              <div>角色：{ROLE_LABEL[info.role] ?? info.role}</div>
+              <div>
+                角色：{ROLE_META[normalizeRole(info.role)].label}（{info.role}）—
+                {ROLE_META[normalizeRole(info.role)].description}
+              </div>
               {info.email ? <div>邮箱：{info.email}</div> : null}
               <div>链接有效期至：{formatTime(info.expiresAt)}</div>
             </div>

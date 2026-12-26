@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { Alert, App as AntApp, Button, Input, Select, Space, Table, Tag, Tooltip } from "antd";
+import { App as AntApp, Button, Input, Select, Space, Table, Tag, Tooltip } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import type { AuditItem } from "../api/types";
 import { formatCents, formatTime } from "../components/format";
+import InfoNotice from "../components/InfoNotice";
 
 /** 操作 → 中文标签 / 颜色（未知 action 原样展示，不隐藏历史记录）。 */
 const ACTION_META: Record<string, { label: string; color: string }> = {
@@ -34,7 +35,17 @@ const ACTION_META: Record<string, { label: string; color: string }> = {
   pay_ai_quota_update: { label: "修改会员 AI 额度", color: "blue" },
   pay_ai_quota_policy_update: { label: "修改会员 AI 策略", color: "blue" },
   pay_tier_resource_quota_update: { label: "修改云盘/沙箱额度", color: "blue" },
+  pay_ai_quota_reset: { label: "恢复默认 AI 额度", color: "volcano" },
+  pay_ai_quota_policy_reset: { label: "恢复默认 AI 策略", color: "volcano" },
+  pay_tier_resource_quota_reset: { label: "恢复默认云盘/沙箱额度", color: "volcano" },
   account_create: { label: "新建账户", color: "cyan" },
+  account_update: { label: "修改账户", color: "blue" },
+  account_enable: { label: "启用账户", color: "green" },
+  account_disable: { label: "禁用账户", color: "orange" },
+  account_unlock: { label: "解锁账户", color: "green" },
+  account_invite: { label: "重发邀请", color: "cyan" },
+  account_activate: { label: "激活账户", color: "green" },
+  account_logout_all: { label: "撤销全部会话", color: "orange" },
   account_password_reset: { label: "重置账户密码", color: "gold" },
   account_delete: { label: "删除账户", color: "red" },
   // MCP API Key 生命周期（app-admin 直管 mcp_api_keys）
@@ -79,7 +90,17 @@ const ACTION_OPTIONS = [
   { value: "pay_ai_quota_update", label: "修改会员 AI 额度" },
   { value: "pay_ai_quota_policy_update", label: "修改会员 AI 策略" },
   { value: "pay_tier_resource_quota_update", label: "修改云盘/沙箱额度" },
+  { value: "pay_ai_quota_reset", label: "恢复默认 AI 额度" },
+  { value: "pay_ai_quota_policy_reset", label: "恢复默认 AI 策略" },
+  { value: "pay_tier_resource_quota_reset", label: "恢复默认云盘/沙箱额度" },
   { value: "account_create", label: "新建账户" },
+  { value: "account_update", label: "修改账户" },
+  { value: "account_enable", label: "启用账户" },
+  { value: "account_disable", label: "禁用账户" },
+  { value: "account_unlock", label: "解锁账户" },
+  { value: "account_invite", label: "重发邀请" },
+  { value: "account_activate", label: "激活账户" },
+  { value: "account_logout_all", label: "撤销全部会话" },
   { value: "account_password_reset", label: "重置账户密码" },
   { value: "account_delete", label: "删除账户" },
   { value: "mcp_key_create", label: "创建 MCP 密钥" },
@@ -428,6 +449,12 @@ function prettyDetail(item: AuditItem): string {
       const after = raw.match(/after=(\{.*\})$/)?.[1];
       return after ? "更新云盘/沙箱额度 · " + after : raw || "更新云盘/沙箱额度";
     }
+    case "pay_ai_quota_reset":
+      return "恢复默认会员 AI 额度（V13 基线）";
+    case "pay_ai_quota_policy_reset":
+      return "恢复默认会员 AI 策略（V14 基线）";
+    case "pay_tier_resource_quota_reset":
+      return "恢复默认云盘/沙箱分档额度（V14 基线）";
     case "mcp_key_create":
     case "mcp_key_update":
     case "mcp_key_disable":
@@ -592,9 +619,8 @@ export default function Audit() {
 
   return (
     <div>
-      <Alert
-        type="info"
-        showIcon
+      <InfoNotice
+        persistKey="audit-intro"
         style={{ marginBottom: 16 }}
         message="审核操作、内容预览、支付运营（补偿开通/退款复核）、账户管理、MCP 密钥管理、登录与改密都会记入本日志；点击「分享 #ID」「会员 #UID」可直接打开对应详情。"
       />

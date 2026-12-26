@@ -7,6 +7,8 @@ import type { RefundApprovalStatus, RefundItem } from "../../api/pay";
 import { approveRefund, listRefunds, rejectRefund } from "../../api/pay";
 import { useAuth } from "../../auth";
 import { formatTime } from "../../components/format";
+import InfoNotice from "../../components/InfoNotice";
+import { canManagePay } from "../../roles";
 
 const STATUS_META: Record<string, { label: string; color: string }> = {
   PENDING: { label: "待复核", color: "orange" },
@@ -26,7 +28,7 @@ const DEFAULT_APPROVE_REASON = "复核通过";
 
 export default function Refunds() {
   const { me } = useAuth();
-  const isAdmin = me?.role === "admin";
+  const isAdmin = canManagePay(me?.role);
   const { message, modal } = AntApp.useApp();
 
   // 默认待复核；「全部状态」显式发送 ALL（后端缺省值是 PENDING，空串会被当成缺省）
@@ -173,14 +175,14 @@ export default function Refunds() {
     },
   ];
 
-  // viewer：直接 403，且不触发任何请求（effect 内已有 isAdmin 守卫）
+  // 无支付写权限：直接 403，且不触发任何请求（effect 内已有 isAdmin 守卫）
   if (!isAdmin) {
     return (
       <Alert
         type="error"
         showIcon
         message="403 无权限访问"
-        description="退款复核属于资金操作，仅管理员（admin）可访问；当前账户为只读角色（viewer）。"
+        description="退款复核属于资金操作，仅超级管理员或支付运营（pay_operator）可访问；当前角色无此权限。"
       />
     );
   }
@@ -198,9 +200,8 @@ export default function Refunds() {
 
   return (
     <div>
-      <Alert
-        type="info"
-        showIcon
+      <InfoNotice
+        persistKey="pay-refunds-intro"
         style={{ marginBottom: 16 }}
         message="退款复核"
         description="展示待复核的退款申请；「通过」经 app-pay 内部端点执行渠道退款并回收会员，「驳回」仅终止本次复核。两者都会记入审计日志。"

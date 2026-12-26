@@ -51,27 +51,30 @@ func (r *Router) registerPayRoutes(api *gin.RouterGroup) {
 	// SKU catalog writes: pay_product is the AUTHORITATIVE catalog (app-pay
 	// only reads it behind a 5s cache), so the console edits it directly.
 	// Admin-only because a price change is fund-adjacent.
-	pay.POST("/products", requireAdmin(), r.apiPayProductCreate)
-	pay.PUT("/products/:id", requireAdmin(), r.apiPayProductUpdate)
-	pay.DELETE("/products/:id", requireAdmin(), r.apiPayProductDelete)
+	pay.POST("/products", requirePayWrite(), r.apiPayProductCreate)
+	pay.PUT("/products/:id", requirePayWrite(), r.apiPayProductUpdate)
+	pay.DELETE("/products/:id", requirePayWrite(), r.apiPayProductDelete)
 
 	// Membership AI Credits allowance (membership policy, backend-owned).
 	// Reads are viewer+; writes change what every member of a tier receives, so
 	// they are admin-only and audited.
 	pay.GET("/ai-quota-plans", r.apiPayAiQuotaPlans)
-	pay.PUT("/ai-quota-plans", requireAdmin(), r.apiPayAiQuotaUpdate)
+	pay.PUT("/ai-quota-plans", requirePayWrite(), r.apiPayAiQuotaUpdate)
+	pay.POST("/ai-quota-plans/reset", requirePayWrite(), r.apiPayAiQuotaReset)
 	pay.GET("/ai-quota-policy", r.apiPayAiQuotaPolicy)
-	pay.PUT("/ai-quota-policy", requireAdmin(), r.apiPayAiQuotaPolicyUpdate)
+	pay.PUT("/ai-quota-policy", requirePayWrite(), r.apiPayAiQuotaPolicyUpdate)
+	pay.POST("/ai-quota-policy/reset", requirePayWrite(), r.apiPayAiQuotaPolicyReset)
 	pay.GET("/tier-resource-quotas", r.apiPayTierResourceQuotas)
-	pay.PUT("/tier-resource-quotas", requireAdmin(), r.apiPayTierResourceQuotasUpdate)
+	pay.PUT("/tier-resource-quotas", requirePayWrite(), r.apiPayTierResourceQuotasUpdate)
+	pay.POST("/tier-resource-quotas/reset", requirePayWrite(), r.apiPayTierResourceQuotasReset)
 
 	// Fund write: compensation grant (admin only).
-	pay.POST("/grants", requireAdmin(), r.apiPayGrant)
+	pay.POST("/grants", requirePayWrite(), r.apiPayGrant)
 
 	// Refund review: stealth 404 when not wired (gate runs BEFORE the role
 	// gate, so an unconfigured workbench is indistinguishable from a missing
 	// route even for a logged-in admin).
-	refunds := pay.Group("/refunds", r.refundGate(), requireAdmin())
+	refunds := pay.Group("/refunds", r.refundGate(), requirePayWrite())
 	refunds.GET("", r.apiListRefunds)
 	refunds.POST("/:orderNo/approve", r.apiApproveRefund)
 	refunds.POST("/:orderNo/reject", r.apiRejectRefund)
@@ -446,6 +449,27 @@ func (r *Router) apiPayAiQuotaUpdate(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+// apiPayAiQuotaReset POST /api/pay/ai-quota-plans/reset — restore the four
+// tier allowances + reference price to the V13 seed defaults. Admin/pay
+// operator only; audited.
+func (r *Router) apiPayAiQuotaReset(c *gin.Context) {
+	if r.quotaPlans == nil {
+		detail(c, http.StatusServiceUnavailable, "支付管理未配置")
+		return
+	}
+	operator := operatorOf(c)
+	if operator == "" {
+		detail(c, http.StatusUnauthorized, "operator identity missing")
+		return
+	}
+	result, err := r.quotaPlans.Reset(operator)
+	if err != nil {
+		payQuotaError(c, err, "pay ai quota reset")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
 // apiPayAiQuotaPolicy GET /api/pay/ai-quota-policy — AI quota policy JSON.
 func (r *Router) apiPayAiQuotaPolicy(c *gin.Context) {
 	if r.quotaPlans == nil {
@@ -484,6 +508,26 @@ func (r *Router) apiPayAiQuotaPolicyUpdate(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+// apiPayAiQuotaPolicyReset POST /api/pay/ai-quota-policy/reset — restore the
+// AI quota policy JSON to the V14 seed defaults. Audited.
+func (r *Router) apiPayAiQuotaPolicyReset(c *gin.Context) {
+	if r.quotaPlans == nil {
+		detail(c, http.StatusServiceUnavailable, "支付管理未配置")
+		return
+	}
+	operator := operatorOf(c)
+	if operator == "" {
+		detail(c, http.StatusUnauthorized, "operator identity missing")
+		return
+	}
+	result, err := r.quotaPlans.ResetPolicy(operator)
+	if err != nil {
+		payQuotaError(c, err, "pay ai quota policy reset")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
 // apiPayTierResourceQuotas GET /api/pay/tier-resource-quotas — cloud + sandbox quotas.
 func (r *Router) apiPayTierResourceQuotas(c *gin.Context) {
 	if r.quotaPlans == nil {
@@ -517,6 +561,26 @@ func (r *Router) apiPayTierResourceQuotasUpdate(c *gin.Context) {
 	result, err := r.quotaPlans.UpdateTierResources(operator, req)
 	if err != nil {
 		payQuotaError(c, err, "pay tier resource quotas update")
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// apiPayTierResourceQuotasReset POST /api/pay/tier-resource-quotas/reset —
+// restore the four cloud + sandbox resource quota rows to the V14 defaults.
+func (r *Router) apiPayTierResourceQuotasReset(c *gin.Context) {
+	if r.quotaPlans == nil {
+		detail(c, http.StatusServiceUnavailable, "支付管理未配置")
+		return
+	}
+	operator := operatorOf(c)
+	if operator == "" {
+		detail(c, http.StatusUnauthorized, "operator identity missing")
+		return
+	}
+	result, err := r.quotaPlans.ResetTierResources(operator)
+	if err != nil {
+		payQuotaError(c, err, "pay tier resource quotas reset")
 		return
 	}
 	c.JSON(http.StatusOK, result)

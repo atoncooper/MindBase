@@ -33,6 +33,8 @@ import {
 import type { ColumnsType } from "antd/es/table";
 import dayjs, { type Dayjs } from "dayjs";
 import { ApiError } from "../api/client";
+import InfoNotice from "../components/InfoNotice";
+import { canManageSandbox, normalizeRole, ROLE_META } from "../roles";
 import {
   sandboxApi,
   type SandboxAuditItem,
@@ -208,11 +210,11 @@ function renderOutcome(outcome: string | undefined): ReactNode {
   return <Tag color={meta?.color ?? "default"}>{meta?.label ?? outcome}</Tag>;
 }
 
-/** viewer 下把写操作包成禁用态 + 提示；admin 原样渲染。 */
+/** 无沙箱写权限时把写操作包成禁用态 + 提示；有权限原样渲染。 */
 function AdminGate({ isAdmin, children }: { isAdmin: boolean; children: ReactNode }) {
   if (isAdmin) return <>{children}</>;
   return (
-    <Tooltip title="需要 admin 角色">
+    <Tooltip title="当前角色无沙箱写权限（需要超级管理员或沙箱运维）">
       <span style={{ display: "inline-block" }}>{children}</span>
     </Tooltip>
   );
@@ -1231,24 +1233,24 @@ function AuditTab() {
 
 export default function Sandbox() {
   const { me } = useAuth();
-  const isAdmin = me?.role === "admin";
+  const isAdmin = canManageSandbox(me?.role);
+  const roleLabel = me ? ROLE_META[normalizeRole(me.role)].label : "只读";
   const [tab, setTab] = useState("overview");
 
   return (
     <div>
-      <Alert
-        type="info"
-        showIcon
+      <InfoNotice
+        persistKey="sandbox-intro"
         style={{ marginBottom: 16 }}
         message="沙箱控制层运维视图"
-        description="执行记录、租约、配额、依赖与存储用量为只读查询；取消执行 / 强制回收 / 依赖安装回滚 / 工作区与产物清理仅 admin 可操作，且写操作同时记入本后台与沙箱控制层双审计。不展示完整代码正文，stdout/stderr 为截断预览，产物仅展示元数据（无下载）。"
+        description="执行记录、租约、配额、依赖与存储用量为只读查询；取消执行 / 强制回收 / 依赖安装回滚 / 工作区与产物清理仅超级管理员或沙箱运维可操作，且写操作同时记入本后台与沙箱控制层双审计。不展示完整代码正文，stdout/stderr 为截断预览，产物仅展示元数据（无下载）。"
       />
       {!isAdmin && (
         <Alert
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
-          message="当前为只读账号（viewer）：写操作按钮已禁用，如需操作请使用 admin 账号。"
+          message={`当前角色为${roleLabel}：写操作按钮已禁用，如需沙箱操作请切换为超级管理员或沙箱运维账号。`}
         />
       )}
       <Tabs

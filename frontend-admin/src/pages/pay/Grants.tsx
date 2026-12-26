@@ -20,6 +20,8 @@ import type { GrantResult, PayMembershipEventItem } from "../../api/pay";
 import { grantMembership, listEvents } from "../../api/pay";
 import { useAuth } from "../../auth";
 import { formatTime } from "../../components/format";
+import InfoNotice from "../../components/InfoNotice";
+import { canManagePay } from "../../roles";
 
 /** reason 列宽 VARCHAR(200)，"[操作人] reason" 总长按 rune 计 */
 const REASON_MAX_RUNES = 200;
@@ -35,7 +37,7 @@ interface GrantFormValues {
 
 export default function Grants() {
   const { me } = useAuth();
-  const isAdmin = me?.role === "admin";
+  const isAdmin = canManagePay(me?.role);
   const { message } = AntApp.useApp();
   const [form] = Form.useForm<GrantFormValues>();
 
@@ -143,23 +145,22 @@ export default function Grants() {
     },
   ];
 
-  // viewer：直接 403，且不触发任何请求（effect 内已有 isAdmin 守卫）
+  // 无支付写权限：直接 403，且不触发任何请求（effect 内已有 isAdmin 守卫）
   if (!isAdmin) {
     return (
       <Alert
         type="error"
         showIcon
         message="403 无权限访问"
-        description="补偿开通属于资金写操作，仅管理员（admin）可访问；当前账户为只读角色（viewer）。"
+        description="补偿开通属于资金写操作，仅超级管理员或支付运营（pay_operator）可访问；当前角色无此权限。"
       />
     );
   }
 
   return (
     <div>
-      <Alert
-        type="info"
-        showIcon
+      <InfoNotice
+        persistKey="pay-grants-intro"
         style={{ marginBottom: 16 }}
         message="运营补偿开通"
         description="直写 app_pay 会员表并同事务写入 ADMIN_GRANT 权益事件，同时记入审计日志。未到期从原到期日顺延，已过期从当前时间起算；同一天的数量/天数受日额度熔断保护。"

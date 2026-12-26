@@ -42,7 +42,7 @@ var (
 	// the personal MCP key audit actor namespace "user:<uid>".
 	ErrConsoleReservedUsername = errors.New("用户名不能使用 user:<数字> 形式（保留给个人 MCP API Key 的审计归属）")
 	ErrConsoleInvalidEmail     = errors.New("邮箱格式不正确")
-	ErrConsoleInvalidRole      = errors.New("角色必须为 admin 或 viewer")
+	ErrConsoleInvalidRole      = errors.New("角色必须为 admin、moderator、pay_operator、sandbox_operator、mcp_operator 或 viewer")
 	ErrConsoleInvalidStatus    = errors.New("状态必须为 active 或 disabled")
 	ErrConsoleInvalidMode      = errors.New("创建模式必须为 invite 或 password")
 	ErrConsolePasswordRequired = errors.New("password 模式必须提供密码")
@@ -119,7 +119,7 @@ func (s *ConsoleUserService) Create(actor string, req dto.ConsoleUserCreateReque
 	if role == "" {
 		role = repo.RoleViewer
 	}
-	if role != repo.RoleAdmin && role != repo.RoleViewer {
+	if !repo.IsValidAdminRole(role) {
 		return nil, ErrConsoleInvalidRole
 	}
 	mode := strings.TrimSpace(req.Mode)
@@ -306,7 +306,7 @@ func (s *ConsoleUserService) Update(actor string, actorID, id int64, req dto.Con
 	}
 	if req.Role != nil {
 		role := strings.TrimSpace(*req.Role)
-		if role != repo.RoleAdmin && role != repo.RoleViewer {
+		if !repo.IsValidAdminRole(role) {
 			return ErrConsoleInvalidRole
 		}
 		if id == actorID {

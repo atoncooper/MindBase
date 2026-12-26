@@ -18,7 +18,13 @@ import {
   Typography,
 } from "antd";
 import type { MenuProps } from "antd";
-import { DownOutlined, PlusOutlined, ReloadOutlined } from "@ant-design/icons";
+import {
+  CheckCircleFilled,
+  DownOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  UserSwitchOutlined,
+} from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import {
   accountsApi,
@@ -32,17 +38,15 @@ import {
 import type { AdminRole } from "../api/types";
 import { useAuth } from "../auth";
 import { formatTime } from "../components/format";
+import InfoNotice from "../components/InfoNotice";
 import { PASSWORD_HINT, passwordPolicyValidator } from "../components/password-policy";
-
-const ROLE_META: Record<AdminRole, { label: string; color: string }> = {
-  admin: { label: "管理员", color: "blue" },
-  viewer: { label: "只读", color: "default" },
-};
-
-const ROLE_OPTIONS: { value: AdminRole; label: string }[] = [
-  { value: "viewer", label: "只读（viewer）" },
-  { value: "admin", label: "管理员（admin）" },
-];
+import {
+  canManageAccounts,
+  ROLE_CAPABILITIES,
+  ROLE_META,
+  ROLE_OPTIONS,
+  ROLE_ORDER,
+} from "../roles";
 
 const STATUS_META: Record<ConsoleUserStatus, { label: string; color: string }> = {
   active: { label: "正常", color: "green" },
@@ -81,6 +85,37 @@ function effectiveStatus(row: ConsoleUserItem): ConsoleUserStatus {
   return row.status;
 }
 
+/** 角色选中后的权限摘要，帮助管理员在开户 / 改角色时看清可操作范围。 */
+function RoleScopeHint({ role }: { role?: AdminRole }) {
+  if (!role) return null;
+  const meta = ROLE_META[role];
+  if (!meta) return null;
+  return (
+    <div
+      style={{
+        marginBottom: 16,
+        padding: "10px 12px",
+        borderRadius: 8,
+        background: "#fafafa",
+        border: "1px solid #f0f0f0",
+      }}
+    >
+      <Space size={6} wrap style={{ marginBottom: 6 }}>
+        <Tag color={meta.color}>{meta.label}</Tag>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          {meta.code}
+        </Typography.Text>
+      </Space>
+      <div style={{ fontSize: 13, color: "#4b5563", marginBottom: 4 }}>{meta.description}</div>
+      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "#6b7280", lineHeight: 1.9 }}>
+        {meta.scope.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 interface CreateFormValues {
   username: string;
   displayName: string;
@@ -115,7 +150,7 @@ interface StatusTarget {
 
 export default function Accounts() {
   const { me } = useAuth();
-  const isAdmin = me?.role === "admin";
+  const isAdmin = canManageAccounts(me?.role);
   const { message, modal } = AntApp.useApp();
 
   const [items, setItems] = useState<ConsoleUserItem[]>([]);
@@ -132,6 +167,7 @@ export default function Accounts() {
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState<"invite" | "password">("invite");
   const [activationResult, setActivationResult] = useState<ConsoleUserInviteResult | null>(null);
+  const [roleMatrixOpen, setRoleMatrixOpen] = useState(false);
 
   // 编辑
   const [editTarget, setEditTarget] = useState<ConsoleUserItem | null>(null);
@@ -146,6 +182,8 @@ export default function Accounts() {
   const [createForm] = Form.useForm<CreateFormValues>();
   const [editForm] = Form.useForm<EditFormValues>();
   const [passwordForm] = Form.useForm<PasswordFormValues>();
+  const createRole = Form.useWatch("role", createForm) as AdminRole | undefined;
+  const editRole = Form.useWatch("role", editForm) as AdminRole | undefined;
 
   const load = useCallback(async () => {
     // viewer 不请求任何接口（页面主体直接给 403）
@@ -442,10 +480,31 @@ export default function Accounts() {
     {
       title: "角色",
       dataIndex: "role",
-      width: 100,
-      render: (v: AdminRole) => (
-        <Tag color={ROLE_META[v]?.color ?? "default"}>{ROLE_META[v]?.label ?? v}</Tag>
-      ),
+      width: 130,
+      render: (v: AdminRole) => {
+        const meta = ROLE_META[v];
+        return (
+          <Tooltip
+            title={
+              meta ? (
+                <div style={{ maxWidth: 320 }}>
+                  <div style={{ fontWeight: 600 }}>{meta.label}（{v}）</div>
+                  <div style={{ marginTop: 4 }}>{meta.description}</div>
+                  <ul style={{ margin: "6px 0 0", paddingLeft: 16, fontSize: 12, lineHeight: 1.7 }}>
+                    {meta.scope.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                v
+              )
+            }
+          >
+            <Tag color={meta?.color ?? "default"}>{meta?.label ?? v}</Tag>
+          </Tooltip>
+        );
+      },
     },
     {
       title: "状态",
@@ -559,26 +618,26 @@ export default function Accounts() {
     },
   ];
 
-  // viewer：直接 403，且不触发任何请求（effect 内已有 isAdmin 守卫）
+  // 非超级管理员：直接 403，且不触发任何请求（effect 内已有 isAdmin 守卫）
   if (!isAdmin) {
+    const roleLabel = me ? ROLE_META[me.role]?.label ?? me.role : "未登录";
     return (
       <Alert
         type="error"
         showIcon
         message="403 无权限访问"
-        description="控制台账户管理仅管理员（admin）可访问；当前账户为只读角色（viewer）。"
+        description={`控制台账户与角色管理仅超级管理员（admin）可访问；当前角色为${roleLabel}。`}
       />
     );
   }
 
   return (
     <div>
-      <Alert
-        type="info"
-        showIcon
+      <InfoNotice
+        persistKey="accounts-intro"
         style={{ marginBottom: 16 }}
         message="控制台账户（企业版）"
-        description="邀请激活 / 直接设密码两种开户方式；支持档案与角色维护、启用停用（原因入审计）、失败登录解锁、会话吊销、邀请重发与密码重置。不能删除当前登录账户或最后一个管理员。"
+        description="支持邀请激活 / 直接设密码两种开户方式，按角色细分权限（超级管理员 / 内容审核员 / 支付运营 / 沙箱运维 / MCP Key 管理 / 只读观察员）。支持档案与角色维护、启用停用（原因入审计）、失败登录解锁、会话吊销、邀请重发与密码重置；不能删除当前登录账户或最后一个超级管理员。"
       />
 
       <Space wrap style={{ marginBottom: 16 }}>
@@ -595,7 +654,7 @@ export default function Accounts() {
           value={roleFilter}
           onChange={(v: AdminRole | undefined) => setRoleFilter(v)}
           options={ROLE_OPTIONS}
-          style={{ width: 150 }}
+          style={{ width: 210 }}
         />
         <Select
           allowClear
@@ -606,6 +665,9 @@ export default function Accounts() {
           style={{ width: 150 }}
         />
         <Button onClick={resetFilters}>重置筛选</Button>
+        <Button icon={<UserSwitchOutlined />} onClick={() => setRoleMatrixOpen(true)}>
+          角色权限说明
+        </Button>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
           新建账户
         </Button>
@@ -696,6 +758,7 @@ export default function Accounts() {
               <Select options={ROLE_OPTIONS} />
             </Form.Item>
           </div>
+          <RoleScopeHint role={createRole} />
           {createMode === "password" ? (
             <Form.Item
               name="password"
@@ -710,9 +773,7 @@ export default function Accounts() {
               <Input.Password placeholder="至少 10 位，含 3 类以上字符" autoComplete="new-password" />
             </Form.Item>
           ) : (
-            <Alert
-              type="info"
-              showIcon
+            <InfoNotice
               style={{ marginBottom: 16 }}
               message="邀请激活"
               description="创建后生成一次性激活链接，由该账户自行设置密码；链接有有效期，过期可用「重新邀请」重发。"
@@ -812,6 +873,7 @@ export default function Accounts() {
             >
               <Select options={ROLE_OPTIONS} disabled={editTarget?.username === me?.username} />
             </Form.Item>
+            <RoleScopeHint role={editRole} />
             <Form.Item name="remark" label="备注" rules={[{ max: 255, message: "备注不能超过 255 个字符" }]}>
               <Input.TextArea rows={3} showCount maxLength={255} />
             </Form.Item>
@@ -853,7 +915,7 @@ export default function Accounts() {
             />
           </>
         ) : (
-          <Alert type="info" showIcon message="启用后该账户可重新登录管理后台。" />
+          <InfoNotice message="启用后该账户可重新登录管理后台。" />
         )}
       </Modal>
 
@@ -889,6 +951,61 @@ export default function Accounts() {
             <Input.Password placeholder="至少 10 位，含 3 类以上字符" autoComplete="new-password" />
           </Form.Item>
         </Form>
+      </Modal>
+
+      {/* 角色权限说明 */}
+      <Modal
+        title="角色权限说明"
+        open={roleMatrixOpen}
+        onCancel={() => setRoleMatrixOpen(false)}
+        footer={
+          <Button type="primary" onClick={() => setRoleMatrixOpen(false)}>
+            知道了
+          </Button>
+        }
+        width={960}
+      >
+        <InfoNotice
+          style={{ marginBottom: 16 }}
+          message="所有角色都可以只读浏览后台并修改自己的密码；写权限按业务域最小化授予。"
+          description="超级管理员拥有全部权限并负责控制台账户与角色管理；其余角色只能操作各自业务域，且都不能管理账户。"
+        />
+        <Table<{ key: string; label: string; roles: AdminRole[] }>
+          rowKey="key"
+          pagination={false}
+          size="small"
+          dataSource={ROLE_CAPABILITIES}
+          columns={[
+            { title: "能力 / 模块", dataIndex: "label", width: 250 },
+            ...ROLE_ORDER.map((role) => ({
+              title: (
+                <div style={{ textAlign: "center" }}>
+                  <Tag color={ROLE_META[role].color} style={{ marginInlineEnd: 0 }}>
+                    {ROLE_META[role].label}
+                  </Tag>
+                  <div style={{ fontSize: 11, color: "#8c8c8c", fontWeight: 400 }}>{role}</div>
+                </div>
+              ),
+              key: role,
+              align: "center" as const,
+              width: 112,
+              render: (_: unknown, record: { roles: AdminRole[] }) =>
+                record.roles.includes(role) ? (
+                  <CheckCircleFilled style={{ color: "#52c41a", fontSize: 16 }} />
+                ) : (
+                  <span style={{ color: "#bfbfbf" }}>—</span>
+                ),
+            })),
+          ]}
+        />
+        <div style={{ marginTop: 16, display: "grid", gap: 10 }}>
+          {ROLE_ORDER.map((role) => (
+            <div key={role} style={{ fontSize: 13 }}>
+              <Tag color={ROLE_META[role].color}>{ROLE_META[role].label}</Tag>
+              <Typography.Text type="secondary">{ROLE_META[role].description}</Typography.Text>
+            </div>
+          ))}
+        </div>
       </Modal>
     </div>
   );

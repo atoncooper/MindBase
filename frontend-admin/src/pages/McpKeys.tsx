@@ -39,6 +39,8 @@ import {
 import { ApiError } from "../api/client";
 import { useAuth } from "../auth";
 import { formatTime } from "../components/format";
+import InfoNotice from "../components/InfoNotice";
+import { canManageMcpKeys } from "../roles";
 
 const MONO_FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 
@@ -322,7 +324,7 @@ function oldKeyStatusText(oldKey: McpKey): string {
 
 export default function McpKeys() {
   const { me } = useAuth();
-  const isAdmin = me?.role === "admin";
+  const isAdmin = canManageMcpKeys(me?.role);
   const { message, modal } = AntApp.useApp();
 
   const [items, setItems] = useState<McpKey[]>([]);
@@ -761,7 +763,7 @@ export default function McpKeys() {
     },
   ];
 
-  // viewer 不渲染操作列；后端仍会拒绝非 admin 的写请求。
+  // 无 MCP Key 写权限时不渲染操作列；后端仍会拒绝相应写请求。
   if (isAdmin) {
     columns.push({
       title: "操作",
@@ -900,9 +902,7 @@ export default function McpKeys() {
             maskClosable={false}
             forceRender
           >
-            <Alert
-              type="info"
-              showIcon
+            <InfoNotice
               style={{ marginBottom: 16 }}
               message="仅供内网服务使用，调用时需携带 apikey 和 X-Uid"
               description="第三方客户端请由用户在「我的访问密钥」中创建个人密钥。服务密钥明文仅展示一次。"
@@ -970,9 +970,7 @@ export default function McpKeys() {
             maskClosable={false}
             forceRender
           >
-            <Alert
-              type="info"
-              showIcon
+            <InfoNotice
               style={{ marginBottom: 16 }}
               message="仅可调整名称、允许工具与过期时间"
               description="调用方类型、调用方名称、绑定用户与密钥明文不可通过编辑修改；如需更换调用方或密钥，请新建或轮换。已吊销的密钥不可编辑。"

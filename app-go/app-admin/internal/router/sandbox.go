@@ -58,7 +58,7 @@ func (r *Router) registerSandboxRoutes(api *gin.RouterGroup) {
 	read.GET("/storage/workspaces", r.apiSandboxStorageWorkspaces)
 	read.GET("/storage/artifacts", r.apiSandboxStorageArtifacts)
 
-	write := api.Group("/sandbox", requireAdmin())
+	write := api.Group("/sandbox", requireSandboxWrite())
 	// Ops terminal (运维终端): both the target list and command execution are
 	// admin-only — a viewer must get 403 before any upstream call, because
 	// running shell commands is the most sensitive sandbox operation.

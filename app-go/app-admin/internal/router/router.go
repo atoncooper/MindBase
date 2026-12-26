@@ -202,8 +202,8 @@ func (r *Router) registerRoutes(e *gin.Engine) {
 	api.GET("/shares/:id", r.apiShareDetail)      // viewer+
 	api.GET("/audit", r.apiListAudit)             // viewer+
 
-	// Moderation writes: admin role only.
-	moderation := api.Group("/shares/:id", requireAdmin())
+	// Moderation writes: super admin + content moderators.
+	moderation := api.Group("/shares/:id", requireModeratorWrite())
 	moderation.POST("/ban", r.apiBan)
 	moderation.POST("/unban", r.apiUnban)
 	moderation.POST("/approve", r.apiApprove)

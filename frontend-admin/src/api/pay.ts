@@ -322,6 +322,9 @@ export const payApi = {
       body: JSON.stringify(body),
     }),
 
+  /** 恢复 AI 额度方案为出厂默认（V13 基线；admin/pay_operator；写审计） */
+  resetAiQuotaPlans: () => post<PayAiQuotaCatalog>("/api/pay/ai-quota-plans/reset"),
+
   /** AI 额度策略（开关/窗口/降级/成本/单价/权重/按次扣费；viewer 只读） */
   aiQuotaPolicy: () => request<PayAiQuotaPolicy>("/api/pay/ai-quota-policy"),
 
@@ -332,6 +335,9 @@ export const payApi = {
       body: JSON.stringify(body),
     }),
 
+  /** 恢复 AI 策略为出厂默认（V14 基线；写审计） */
+  resetAiQuotaPolicy: () => post<PayAiQuotaPolicy>("/api/pay/ai-quota-policy/reset"),
+
   /** 云盘 + 沙箱分档额度（viewer 只读） */
   tierResourceQuotas: () => request<PayTierResourceQuotaList>("/api/pay/tier-resource-quotas"),
 
@@ -341,6 +347,9 @@ export const payApi = {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+
+  /** 恢复云盘 / 沙箱分档额度为出厂默认（V14 基线；写审计） */
+  resetTierResourceQuotas: () => post<PayTierResourceQuotaList>("/api/pay/tier-resource-quotas/reset"),
 
   /** 运营补偿开通（admin；日额度超限 429） */
   grant: (body: PayGrantRequest) => post<PayGrantResult>("/api/pay/grants", body),
