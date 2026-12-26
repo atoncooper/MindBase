@@ -22,7 +22,6 @@
 | `scripts/` | 开发与运维脚本（证书、清理、初始化等） |
 | `ops/` | Higress 自研 Wasm 插件与运维归档 |
 | `skills/` | 内置技能包样例 |
-| `api/` | 历史 OpenAPI 规格存档（Python 时代产物，已不代表当前服务；`api/README.md` 未同步清理；当前 API 以 [api.md](../reference/api.md) 与各服务路由为准） |
 | `docs/` | 文档（索引 [docs/README.md](../README.md)） |
 | `docker-compose.yml` | 生产编排入口（仅 `include` + 共享 volumes/network；**需要 Docker Compose ≥ 2.20**） |
 | `compose/gateway.yml` | 入口与 AI 网关：openresty、apisix、higress(+higress-tls) |
@@ -146,8 +145,10 @@ frontend-admin/             # 独立 SPA，不复用 frontendv2 代码
 | Go 服务 | `go test ./...` | 各 `app-go/app-*`（含 `app-content-mcp`） |
 | app-sandbox | `go test ./...`（`tests/` 目录） | black-box；MySQL 用例需 `SANDBOX__TEST_DSN` |
 | app-pay | `mvn test` | 纯 JUnit，无外部 DB |
-| frontendv2 | `npm run lint`、`npx tsc --noEmit`、`next build` | CI `ci-frontend` |
+| frontendv2 | `npm run lint`、`npx tsc --noEmit`、`next build` | CI `ci-frontend`（lint 当前不阻断） |
 | frontend-admin | `pnpm build` | tsc --noEmit + vite build |
+
+RAG 与 Agent 的评测包不属于常规 CI 单元测试门禁；离线回放、录制及依赖要求见 [app-ts 测试说明](../../app-ts/test/README.md)。
 
 CI 工作流在 `.github/workflows/`：按目录分服务触发，`docker-build` 在 push main / tag 时构建镜像。桌面端（独立仓库）的 CI 与 Release 在该仓库内维护。
 
