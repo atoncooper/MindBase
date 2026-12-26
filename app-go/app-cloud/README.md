@@ -673,7 +673,7 @@ worker（hls.workers）: BLMOVE queue→processing → SETNX lease → 已是 re
 - happy 覆盖的边界（务必看 [tests/README.md](tests/README.md) §5）：summary/similar/semantic/document-text/KG 用 in-memory 端口，process/reprocess 只验证出队，preview 验证 MinIO 按需抽取而非 Mongo 主路径，HLS 真实 ffmpeg 但不经过 OpenResty/Lua 播放，admin-review 不包含 admin 侧审计。
 - **已修复缺陷回归**：① `PATCH /cloud/video/:uuid` tags 以 JSON 数组持久化（空 `[]` 清空）且存储故障 500 而非 404；② workspace `includeSubfolders=false` 只展开直接文件（混合绑定独立、去重）；③ `cloud_shares.extraction_code` 由 `varchar(64)` 加宽为 `varchar(255)` + 启动幂等迁移（旧列容纳不下 69 字符的 PBKDF2 `p1:` 回退串 / 66 字符的 16 位码 `enc:v1:` → MySQL 1406 / 带码创建分享 500；bench journey 于 2026-12-21 发现）。最终 green journey 在**无加密 key**（PBKDF2 69 字符 `p1:` 码）配置下 163/163 通过。旧 `*KnownDefect` 测试已移除。
 - 详细运行方式、harness 组成（SQLite 兼容驱动、miniredis、fakeS3、fake app-pay、真实 router/service）、如何加路由、已知测试缺口见 **[tests/README.md](tests/README.md)**。
-- **逐接口审计**（全部 74 条路由 × HTTP 测试精确函数与深度 × JMeter 场景/label/实测值 × 未压测原因 × 残留缺口）：[ROUTE_COVERAGE.md](ROUTE_COVERAGE.md)。其中 74/74 有 HTTP 测试（64 全链路 + 8 假端口功能 + 2 契约）；50/74 有 JMeter 实测，但只有 **9 条**有统计性负载（load/stress/concurrency），41 条仅单次功能延迟（不可当 p95/SLA），24 条未压测（internal 19、owner AI 3、hls/retry 1、metrics 1）。
+- **压测覆盖边界**：50/74 条路由有 JMeter 实测，其中 9 条有统计性负载；41 条仅单次功能延迟，24 条未压测。场景和逐路由矩阵见 [bench/README.md](bench/README.md)，测试覆盖边界见 [tests/README.md](tests/README.md)。
 
 ---
 
@@ -816,7 +816,6 @@ python analyze.py --jtl results/load.jtl --scenario load
 |---|---|
 | [tests/README.md](tests/README.md) | 测试运行、harness（SQLite 兼容驱动/miniredis/fakeS3/fake pay）、74 路由 manifest 与契约、如何加路由、覆盖哲学、测试局限 |
 | [bench/README.md](bench/README.md) | JMeter 场景（load/stress/concurrency/media/journey）、参数、断言、SLO、seed、清理、结果 |
-| [ROUTE_COVERAGE.md](ROUTE_COVERAGE.md) | 逐接口覆盖审计：74 条路由每行的 HTTP 测试函数/深度、JMeter 场景/label/实测值、未压测原因与残留缺口 |
 | [docs/architecture/architecture.md](../../docs/architecture/architecture.md) | 全局服务/端口/数据归属 |
 | [docs/architecture/configuration.md](../../docs/architecture/configuration.md) | 配置与环境变量总则（`default.yaml` + `APPCLOUD__`） |
 | [docs/architecture/openresty-edge.md](../../docs/architecture/openresty-edge.md) | 边缘路由、上传/公开分享/HLS 例外、限流 |

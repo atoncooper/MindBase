@@ -2,7 +2,6 @@
 
 > 面向贡献者的测试套件说明：如何运行、HTTP 测试 harness 由什么组成、74 条路由的清单/契约如何维护、覆盖边界与已知缺口。
 > 服务本身见 [../README.md](../README.md)；压测资产见 [../bench/README.md](../bench/README.md)。
-> 逐接口审计（74 条路由逐行对应测试函数/深度、JMeter 实测与缺口）见 [../ROUTE_COVERAGE.md](../ROUTE_COVERAGE.md)。
 
 ## 1. 快速开始
 

@@ -424,9 +424,8 @@ A cell with a check mark means exercised with real status + body assertions.
 "Route tests" means covered by `app-go/app-cloud/tests` (`go test ./...`), not
 by these JMeter plans.
 
-For a route-by-route audit that maps all 74 registered routes to exact test
-functions, coverage depth and measured JTL values (including the 24 routes not
-benchmarked here and residual gaps), see [../ROUTE_COVERAGE.md](../ROUTE_COVERAGE.md).
+The matrix below lists the benchmarked routes and their coverage boundaries.
+For the HTTP test suite and its limitations, see [../tests/README.md](../tests/README.md).
 
 ### Ops / internal (not user-facing; route tests / ops)
 
