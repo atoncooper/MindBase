@@ -19,19 +19,21 @@ export interface ReflectInput {
 export interface ReflectResult {
   pass: boolean;
   critique: string;
+  /** An unavailable or malformed review is not an acceptance decision. */
+  unverified?: boolean;
 }
 
 /**
  * Cheap acceptance review for one DAG node. One LLM call, no tools, strict
- * JSON output; a malformed answer fails open (pass=true) so a reflection bug
- * never blocks the whole plan.
+ * JSON output; a missing criterion or malformed answer is reported separately
+ * from an acceptance decision.
  */
 export class ReflectService {
   constructor(private readonly prompts: PromptRegistry) {}
 
   async review(input: ReflectInput): Promise<ReflectResult> {
     const acceptance = input.acceptance.trim();
-    if (!acceptance) return { pass: true, critique: "" };
+    if (!acceptance) return { pass: false, critique: "缺少验收标准", unverified: true };
     try {
       const result = await generateText({
         model: createGatewayModel("plan_reflect"),
@@ -60,8 +62,8 @@ export class ReflectService {
         critique: typeof parsed.critique === "string" ? parsed.critique.slice(0, 800) : "",
       };
     } catch (err) {
-      log.warn("[PLAN_REFLECT] review failed, fail-open: " + (err instanceof Error ? err.message : String(err)));
-      return { pass: true, critique: "" };
+      log.warn("[PLAN_REFLECT] review unavailable: " + (err instanceof Error ? err.message : String(err)));
+      return { pass: false, critique: "验收服务不可用或返回无效结果", unverified: true };
     }
   }
 }

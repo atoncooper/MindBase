@@ -539,7 +539,7 @@ export interface AppConfig {
     gatewayUsageToken: string;
   };
   prompts: { dir: string };
-  context: { compressThreshold: number; recentKeep: number };
+  context: { compressThreshold: number; recentKeep: number; compressionBatchChars: number; fallbackWindowTokens: number; summaryWindowFraction: number; reservedTokens: number };
   timezone: { name: string };
   langsmith: {
     /** tracing via OTLP → LangSmith; missing apiKey = disabled (zero overhead) */

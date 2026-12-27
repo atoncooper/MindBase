@@ -11,7 +11,7 @@ export function createQuizAgent(runtime: AgentRuntime, prompts: PromptRegistry, 
     description: agentEntry("quiz").description,
     runtime,
     // 大脑化：可自主收集素材（知识库检索 + 联网搜索/抓页）后再结构化出题/批改
-    toolNames: ["emit_quiz", "emit_grading", "vector_search", "web_search", "fetch_webpage"],
+    toolNames: ["emit_quiz", "emit_grading", "vector_search", "web_search", "fetch_webpage", "summary_checkpoints"],
     purpose: "quiz",
     context,
     buildSystemPrompt: () => Promise.resolve(prompts.render("agents/quiz", {})),

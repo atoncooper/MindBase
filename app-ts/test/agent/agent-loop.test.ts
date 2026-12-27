@@ -53,7 +53,7 @@ function makeAgent(model: MockLanguageModelV2, extraTools: Record<string, unknow
 const base = { id: "r1", modelId: "mock", timestamp: new Date() };
 
 describe("agent loop: context-length fallback", () => {
-  it("trims the older half of history and retries once instead of failing", async () => {
+  it("retains the first user instruction and latest turn after a context overflow", async () => {
     const model = new MockLanguageModelV2({
       doStream: (() => {
         let call = 0;
@@ -99,12 +99,15 @@ describe("agent loop: context-length fallback", () => {
     expect(frames.some((f) => f.type === "chunk" && f.content === "裁剪后回答成功")).toBe(true);
     expect(frames.some((f) => f.type === "error")).toBe(false);
 
-    // the retry ran with a trimmed history (4 → 2 entries); prompt = system + history + user query
+    // the retry preserves the first user message plus the latest complete turn.
     expect(model.doStreamCalls.length).toBe(2);
     const firstMessages = model.doStreamCalls[0].prompt as unknown[];
     const secondMessages = model.doStreamCalls[1].prompt as unknown[];
     expect(firstMessages.length).toBe(6);
-    expect(secondMessages.length).toBe(4);
+    expect(secondMessages.length).toBe(5);
+    expect(JSON.stringify(secondMessages)).toContain("旧问题1");
+    expect(JSON.stringify(secondMessages)).toContain("旧问题2");
+    expect(JSON.stringify(secondMessages)).not.toContain("旧回答1");
   });
 
   it("isContextLengthError matches provider wordings", () => {

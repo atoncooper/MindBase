@@ -8,6 +8,37 @@ import type { ChatSessionRepository, MessageRepository } from "../repository/per
 
 const log = createLogger("COMPRESS");
 
+/** Split full messages into bounded UTF-8 batches without discarding tails. */
+function transcriptBatches(entries: ReadonlyArray<{ label: string; content: string }>, maxBytes: number): string[] {
+  const limit = Number.isFinite(maxBytes) ? Math.max(128, Math.floor(maxBytes)) : 12000;
+  const batches: string[] = [];
+  let batch = "";
+  for (const entry of entries) {
+    const prefix = `${entry.label}：`;
+    const bodyLimit = Math.max(1, limit - Buffer.byteLength(prefix, "utf8"));
+    let piece = "", pieceBytes = 0;
+    const push = () => {
+      const text = prefix + piece;
+      if (batch && Buffer.byteLength(batch, "utf8") + 2 + Buffer.byteLength(text, "utf8") > limit) {
+        batches.push(batch);
+        batch = "";
+      }
+      batch += (batch ? "\n\n" : "") + text;
+      piece = "";
+      pieceBytes = 0;
+    };
+    for (const point of entry.content) {
+      const size = Buffer.byteLength(point, "utf8");
+      if (piece && pieceBytes + size > bodyLimit) push();
+      piece += point;
+      pieceBytes += size;
+    }
+    if (piece || !entry.content) push();
+  }
+  if (batch) batches.push(batch);
+  return batches;
+}
+
 /**
  * Context compression service (mirrors Python get_conversation_context + background summarizer):
  * after a turn finishes, if done messages beyond the recent window exceed the threshold,
@@ -21,18 +52,50 @@ export class ContextCompressionService {
     private readonly sessions: ChatSessionRepository,
     private readonly messages: MessageRepository,
     private readonly prompts: PromptRegistry,
-    private readonly summarize: (system: string, prompt: string) => Promise<string> = async (system, prompt) => {
+    private readonly summarize: (system: string, prompt: string, maxOutputTokens?: number) => Promise<string> = async (system, prompt, maxOutputTokens) => {
       const result = await generateText({
         model: createGatewayModel("context_compress"),
         system,
         prompt,
         temperature: 0.3,
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...aiTelemetry("context.compress"),
         abortSignal: AbortSignal.timeout(30_000),
       });
+      if (result.finishReason === "length") throw new Error("context compression output exceeded its model budget");
       return result.text.trim();
     },
+    private readonly compressionModelWindow?: () => number | undefined,
   ) {}
+
+  private async summarizeBatches(previous: string, entries: ReadonlyArray<{ label: string; content: string }>): Promise<string> {
+    let summary = previous;
+    const system = this.prompts.render("chat/compress", {});
+    const reported = this.compressionModelWindow?.();
+    const fallback = config.context.fallbackWindowTokens || 8192;
+    const window = reported && Number.isFinite(reported) && reported >= 1024 ? Math.floor(reported) : fallback;
+    const fraction = Number.isFinite(config.context.summaryWindowFraction) ? Math.max(0.05, Math.min(0.4, config.context.summaryWindowFraction)) : 0.2;
+    const outputBudget = Math.max(128, Math.floor(window * fraction));
+    const overhead = Math.min(1024, Math.floor(window * 0.125));
+    const available = window - outputBudget - overhead - Buffer.byteLength(system + previous, "utf8") - 128;
+    if (available < 256) throw new Error("context compression input exceeds model window budget");
+    const batchBudget = Math.min(config.context.compressionBatchChars || 12000, Math.floor(available * 0.7));
+    const batches = transcriptBatches(entries, batchBudget);
+    while (batches.length > 0) {
+      const transcript = batches.shift()!;
+      const prompt = `# 已有摘要\n${summary}\n\n# 新增对话\n${transcript}`;
+      if (Buffer.byteLength(system + prompt, "utf8") + outputBudget + overhead > window) {
+        const remaining = window - outputBudget - overhead - Buffer.byteLength(system + `# 已有摘要\n${summary}\n\n# 新增对话\n`, "utf8");
+        if (remaining < 128) throw new Error("context compression input exceeds model window budget");
+        batches.unshift(...transcriptBatches([{ label: "对话片段", content: transcript }], remaining));
+        continue;
+      }
+      const next = (await this.summarize(system, prompt, outputBudget)).trim();
+      if (!next) throw new Error("context compression returned an empty summary");
+      summary = next;
+    }
+    return summary;
+  }
 
   /** Fire-and-forget entry point; concurrent runs for the same session are deduplicated. */
   schedule(sessionId: string): void {
@@ -57,22 +120,20 @@ export class ContextCompressionService {
     const prev = await this.sessions.getSummary(sessionId);
     const already = prev?.summarizedCount ?? 0;
 
-    // compress the slice [already, total - recentKeep); require enough new material
+    // Compress the slice [already, total - recentKeep). Long messages can
+    // trigger compression even when the message-count threshold is not met.
     const target = total - recentKeep;
-    if (target - already < compressThreshold) return null;
+    if (target <= already) return null;
 
     const msgs = await this.messages.listDone(sessionId, already, target - already);
     if (msgs.length === 0) return null;
+    const charBudget = Number.isFinite(config.context.compressionBatchChars) ? Math.max(512, config.context.compressionBatchChars) : 12000;
+    if (msgs.length < compressThreshold && msgs.reduce((sum, m) => sum + m.content.length, 0) < charBudget) return null;
 
-    const transcript = msgs
-      .map((m) => `${m.role === "user" ? "用户" : "助手"}：${m.content.slice(0, 2000)}`)
-      .join("\n\n");
     const previous = prev?.summary ?? "（无）";
-    const prompt = `# 已有摘要\n${previous}\n\n# 新增对话\n${transcript}`;
-
-    const summary = await this.summarize(this.prompts.render("chat/compress", {}), prompt);
+    const summary = await this.summarizeBatches(previous, msgs.map((m) => ({ label: m.role === "user" ? "用户" : "助手", content: m.content })));
     const saved = { summary, summarizedCount: target, updatedAt: Date.now() };
-    const persisted = await this.sessions.saveSummaryIfVersion(sessionId, saved, expectedVersion);
+    const persisted = await this.sessions.saveSummaryIfVersion(sessionId, saved, expectedVersion, already);
     if (!persisted) {
       log.info(`[COMPRESS] session=${sessionId} discarded stale summary (history version changed)`);
       return null;
@@ -106,15 +167,11 @@ export class ContextCompressionService {
 
     const prefix = await port.listEntries(sessionId, agentName, 0, target);
     const entries = prefix.filter((entry) => (entry.seq ?? 0) > cursor);
-    if (entries.length < compressThreshold) return null;
+    const charBudget = Number.isFinite(config.context.compressionBatchChars) ? Math.max(512, config.context.compressionBatchChars) : 12000;
+    if (entries.length === 0 || (entries.length < compressThreshold && entries.reduce((sum, entry) => sum + entry.content.length, 0) < charBudget)) return null;
 
-    const transcript = entries
-      .map((e) => `${e.role === "user" ? "任务" : "结果"}：${e.content.slice(0, 2000)}`)
-      .join("\n\n");
     const previous = prev && !legacySummary ? prev.summary : "（无）";
-    const prompt = `# 已有摘要\n${previous}\n\n# 新增对话\n${transcript}`;
-
-    const summary = await this.summarize(this.prompts.render("chat/compress", {}), prompt);
+    const summary = await this.summarizeBatches(previous, entries.map((e) => ({ label: e.role === "user" ? "任务" : "结果", content: e.content })));
     const lastSeq = entries[entries.length - 1].seq ?? cursor + entries.length;
     const saved = {
       summary,

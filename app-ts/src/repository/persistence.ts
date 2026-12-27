@@ -69,6 +69,12 @@ export interface ConversationSummary {
   historyVersion?: number;
 }
 
+/** Immutable committed snapshot of a rolling summary, newest linked to oldest. */
+export interface ConversationSummaryCheckpoint extends ConversationSummary {
+  id: string;
+  parentId?: string;
+}
+
 /**
  * Thrown when a caller tries to use an existing session owned by a different
  * user (or an owned session without matching identity). HTTP layers map this
@@ -105,19 +111,23 @@ export interface ChatSessionRepository {
   /** hard-delete the session row (messages are deleted separately) */
   delete(sessionId: string, uid?: string): Promise<boolean>;
   getSummary(sessionId: string): Promise<ConversationSummary | undefined>;
+  /** List only checkpoints reachable from the current session history. */
+  listSummaryCheckpoints(sessionId: string, limit: number, beforeId?: string): Promise<ConversationSummaryCheckpoint[]>;
   saveSummary(sessionId: string, summary: ConversationSummary): Promise<void>;
   /** Current message-history version (0 when the session does not exist yet). */
   getHistoryVersion(sessionId: string): Promise<number>;
   /** Increment and return the message-history version; no-op when the session is absent. */
   bumpHistoryVersion(sessionId: string): Promise<number>;
-  /** Remove the rolling conversation summary (used when history is cleared/truncated). */
+  /** Clear summary and checkpoint branch; also invalidate in-flight summary writers. */
   clearSummary(sessionId: string): Promise<void>;
   /**
    * Conditional summary write: saves only when the current history version still
    * equals expectedVersion. Returns false when the history changed while the
    * summary was being generated (stale compression result must be discarded).
+   * A successful write also commits an immutable checkpoint. When provided,
+   * expectedSummarizedCount prevents concurrent writers from replacing newer work.
    */
-  saveSummaryIfVersion(sessionId: string, summary: ConversationSummary, expectedVersion: number): Promise<boolean>;
+  saveSummaryIfVersion(sessionId: string, summary: ConversationSummary, expectedVersion: number, expectedSummarizedCount?: number): Promise<boolean>;
 }
 
 export interface MessageRepository {

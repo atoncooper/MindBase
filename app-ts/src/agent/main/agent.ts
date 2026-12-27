@@ -4,12 +4,13 @@ import type { AgentRuntime } from "../runtime.js";
 import type { PromptRegistry } from "../prompts/loader.js";
 import { buildMemorySection } from "../../context/memory.js";
 import { buildSessionDocSection } from "../../context/session-docs.js";
-import { buildConversationSection } from "../../context/conversation.js";
+import { buildConversationSection, summaryBudgetFor } from "../../context/conversation.js";
 import type { MemoryRepository } from "../../repository/memory-store.js";
 import type { SessionDocumentRepository } from "../../repository/session-docs.js";
 import type { ConversationSummary } from "../../repository/persistence.js";
 import type { SearchScope } from "../../context/types.js";
 import type { AgentInvokeInput } from "../types.js";
+import type { LanguageModel } from "ai";
 import { config } from "../../config/index.js";
 import { today } from "../../utils/datetime.js";
 import { isMathIntent, isThreeDIntent } from "./math-intent.js";
@@ -52,6 +53,7 @@ export function createMainAgent(
   extraToolNames: readonly string[] = [],
   /** Per-user MCP catalog rendered into the prompt (never global tool names). */
   mcpCatalog?: (uid: string) => Promise<string>,
+  modelWindow?: (modelId: string) => number | undefined,
 ) {
   return createReactAgent({
     name: "main",
@@ -62,6 +64,7 @@ export function createMainAgent(
       "cloud_grep",
       "save_memory",
       "list_memories",
+      "summary_checkpoints",
       "update_memory",
       "delete_memory",
       "delegate_to_agent",
@@ -101,16 +104,14 @@ export function createMainAgent(
       ...extraToolNames,
     ],
     purpose: "chat",
-    async buildSystemPrompt(input: AgentInvokeInput) {
+    contextWindowTokens: modelWindow,
+    async buildSystemPrompt(input: AgentInvokeInput, model: LanguageModel) {
       const hasData = await hasKnowledgeData().catch(() => false);
       const memorySection = memoryStore
         ? await buildMemorySection(memoryStore, input.uid, input.query)
         : "";
       const sessionDocsSection = sessionDocs
         ? await buildSessionDocSection(sessionDocs, input.chatSessionId, input.query)
-        : "";
-      const conversationSection = getSummary && !input.suppressDerivedContext
-        ? await buildConversationSection(getSummary, input.chatSessionId)
         : "";
       let skillsSection = "";
       if (skills && input.uid !== undefined) {
@@ -122,7 +123,7 @@ export function createMainAgent(
         TODAY: today(), // local date in the configured timezone (UTC would be wrong 00:00–08:00 CST)
         KNOWLEDGE_STATUS: hasData ? "可用" : "暂无数据（如用户问云盘内容，请如实说明）",
         SCOPE_LINE: buildScopeLine(input.scope),
-        CONVERSATION_SECTION: conversationSection,
+        CONVERSATION_SECTION: "",
         SESSION_DOCS_SECTION: sessionDocsSection,
         MEMORY_SECTION: memorySection,
         SKILLS_SECTION: skillsSection,
@@ -140,7 +141,19 @@ export function createMainAgent(
           : "";
       const withMcp = mcpSection ? `${withRenderGuides}\n\n${mcpSection}` : withRenderGuides;
       // client-supplied system directives (OpenAI-compat endpoint) ride below our own prompt
-      return input.extraSystem ? `${withMcp}\n\n# 用户附加指令\n${input.extraSystem}` : withMcp;
+      const withoutSummary = input.extraSystem ? `${withMcp}\n\n# 用户附加指令\n${input.extraSystem}` : withMcp;
+      if (!getSummary || input.suppressDerivedContext) return withoutSummary;
+      const modelId = typeof model === "string" ? model : model.modelId;
+      const reportedWindow = modelWindow?.(modelId);
+      const fallback = config.context.fallbackWindowTokens || 8192;
+      const window = reportedWindow && Number.isFinite(reportedWindow) && reportedWindow > 0 ? reportedWindow : fallback;
+      const fraction = config.context.summaryWindowFraction ?? 0.2;
+      const reserve = config.context.reservedTokens ?? 4096;
+      const historyText = input.history.map((message) => message.content).join("\n");
+      const imageReserve = ((input.images?.length ?? 0) + input.history.reduce((sum, message) => sum + (message.images?.length ?? 0), 0)) * 1500;
+      const used = Buffer.byteLength(withoutSummary + input.query + historyText, "utf8") + imageReserve;
+      const budget = summaryBudgetFor(window, fraction, reserve, used);
+      return withoutSummary + await buildConversationSection(getSummary, input.chatSessionId, budget);
     },
   });
 }

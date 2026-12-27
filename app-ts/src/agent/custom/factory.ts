@@ -4,6 +4,7 @@ import type { AgentRuntime } from "../runtime.js";
 import type { PromptRegistry } from "../prompts/loader.js";
 import type { CustomAgentSpec, PlanNode } from "../dag/types.js";
 import { config } from "../../config/index.js";
+import { excerptWithTail } from "../../context/bounded-text.js";
 
 export interface CustomAgentDeps {
   runtime: AgentRuntime;
@@ -20,7 +21,7 @@ export interface UpstreamResult {
 export function renderUpstream(upstream: UpstreamResult[]): string {
   if (upstream.length === 0) return "（无上游依赖）";
   return upstream
-    .map((item) => "### 上游节点：" + item.title + " (" + item.id + ")\n" + item.output.slice(0, 4000))
+    .map((item) => "### 上游节点：" + item.title + " (" + item.id + ")\n" + excerptWithTail(item.output, 4000))
     .join("\n\n");
 }
 

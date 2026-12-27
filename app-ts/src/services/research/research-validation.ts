@@ -41,6 +41,15 @@ export interface ResearchValidationReport {
     sections: string[];
     withoutEvidence: string[];
   };
+  /** 引用所在的原文片段；只建立待核对关联，不判断论断是否受支持。 */
+  citationContexts: Array<{
+    documentId: string;
+    sectionKey: string;
+    sectionTitle: string;
+    excerpt: string;
+    citations: Array<{ key: string; title?: string; informationLevel: "full_text" | "abstract" | "metadata" | "missing" }>;
+    relation: "unassessed";
+  }>;
 }
 
 /** Matches one [[run:<id>]] evidence reference (run ids are uuid-ish: [A-Za-z0-9_-]). */
@@ -105,12 +114,18 @@ export class ResearchValidationService {
   async validate(uid: string, projectId: string, documentId?: string): Promise<ResearchValidationReport> {
     const project = await this.projects.get(uid, projectId);
     if (!project) throw new Error("项目不存在或无权访问");
-    const docs: AcademicDocument[] = documentId
-      ? ([await this.documents.getDocument(uid, documentId)].filter(Boolean) as AcademicDocument[])
-      : await this.documents.listDocuments(uid, projectId);
+    let docs: AcademicDocument[];
+    if (documentId) {
+      const doc = await this.documents.getDocument(uid, documentId);
+      if (!doc || doc.projectId !== projectId) throw new Error("文档不存在或不属于当前项目");
+      docs = [doc];
+    } else {
+      docs = await this.documents.listDocuments(uid, projectId);
+    }
     const library = await this.literature.list(uid, projectId);
     const byKey = new Map(library.map((entry) => [entry.citeKey.toLowerCase(), entry]));
     const runs = await this.evidence.listRuns(uid, projectId, { limit: 100 });
+    const runById = new Map(runs.map((run) => [run.id, run] as const));
 
     const allKeys = new Set<string>();
     const resultSections: string[] = [];
@@ -125,10 +140,37 @@ export class ResearchValidationService {
     const unmatchedNumbers: Array<{ section: string; value: string }> = [];
     let matchedNumbers = 0;
     let totalNumbers = 0;
+    const citationContexts: ResearchValidationReport["citationContexts"] = [];
     for (const doc of docs) {
       for (const section of doc.sections) {
         for (const key of parseCitationKeys(section.content)) allKeys.add(key);
+        for (const segment of section.content.split(/(?<=[。！？!?；;])|\n+/)) {
+          if (citationContexts.length >= 200) break;
+          const keys = parseCitationKeys(segment);
+          if (keys.length === 0) continue;
+          citationContexts.push({
+            documentId: doc.id,
+            sectionKey: section.key,
+            sectionTitle: section.title,
+            excerpt: segment.trim().slice(0, 1000),
+            citations: keys.map((key) => {
+              const entry = byKey.get(key.toLowerCase());
+              return {
+                key,
+                ...(entry ? { title: entry.title } : {}),
+                informationLevel: !entry ? "missing" : entry.hasFullText ? "full_text" : entry.abstract?.trim() ? "abstract" : "metadata",
+              };
+            }),
+            relation: "unassessed",
+          });
+        }
         const refs = [...section.content.matchAll(RUN_REF)].map((match) => match[1]);
+        for (const runId of refs) {
+          if (!runById.has(runId)) {
+            const referenced = await this.evidence.getRun(uid, projectId, runId);
+            if (referenced) runById.set(runId, referenced);
+          }
+        }
         for (const runId of refs) {
           if (seenRefs.has(runId)) continue;
           seenRefs.add(runId);
@@ -156,7 +198,11 @@ export class ResearchValidationService {
             const tokens = [...bodyText.matchAll(NUMBER_TOKEN)].map((match) => match[0]);
             for (const token of tokens) {
               totalNumbers += 1;
-              if (this.numberInRuns(token, runs)) matchedNumbers += 1;
+              const citedRuns = refs.flatMap((id) => {
+                const cited = runById.get(id);
+                return cited ? [cited] : [];
+              });
+              if (this.numberInRuns(token, citedRuns)) matchedNumbers += 1;
               else unmatchedNumbers.push({ section: section.title, value: token });
             }
           }
@@ -171,12 +217,14 @@ export class ResearchValidationService {
       else if (!entry.verified) unverified.push(key);
     }
 
-    const runById = new Map(runs.map((run) => [run.id, run] as const));
-    const invalidRefs = referencedRuns.filter((runId) => {
+    // A manuscript may cite an older run outside the bounded recent-run page.
+    // Resolve those references by their tenant/project-scoped identity.
+    const invalidRefs: string[] = [];
+    for (const runId of referencedRuns) {
       const run = runById.get(runId);
-      return run === undefined || run.status !== "succeeded";
-    });
-    const unreproducible = runs
+      if (!run || run.status !== "succeeded") invalidRefs.push(runId);
+    }
+    const unreproducible = [...runById.values()]
       .filter((run) => run.status === "succeeded" && !run.scriptSha256)
       .map((run) => run.id);
 
@@ -198,6 +246,7 @@ export class ResearchValidationService {
         unmatched: unmatchedNumbers.slice(0, 100),
       },
       tables: { sections: tableSections, withoutEvidence: tablesWithoutEvidence },
+      citationContexts,
     };
   }
 
@@ -209,14 +258,15 @@ export class ResearchValidationService {
     if (!Number.isFinite(value)) return false;
     for (const run of runs) {
       if (run.status !== "succeeded") continue;
-      if (percent) {
-        if (run.metrics?.some((metric) => Math.abs(metric.value - value) < 1e-9)) return true;
-      }
+      if (run.metrics?.some((metric) => Math.abs(metric.value - value) < 1e-9 &&
+        (!percent || metric.unit === "%"))) return true;
       const text = run.stdoutPreview ?? "";
-      if (text.includes(token)) return true;
-      if (!Number.isFinite(value)) continue;
-      const nums = [...text.matchAll(/[-+]?\d+(?:\.\d+)?/g)].map((match) => Number(match[0]));
-      if (nums.some((candidate) => Math.abs(candidate - value) < 1e-9)) return true;
+      const nums = [...text.matchAll(/[-+]?\d+(?:\.\d+)?%?/g)];
+      if (nums.some((match) => {
+        const candidate = match[0];
+        if (candidate.endsWith("%") !== percent) return false;
+        return Math.abs(Number(percent ? candidate.slice(0, -1) : candidate) - value) < 1e-9;
+      })) return true;
     }
     return false;
   }

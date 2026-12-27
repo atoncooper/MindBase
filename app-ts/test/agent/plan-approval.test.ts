@@ -59,8 +59,8 @@ const gatedGraph: PlanGraph = {
   goal: "gated",
   agents: [],
   nodes: [
-    { id: "a", title: "实验", agent: "note", deps: [], task: "run experiment", acceptance: "", requiresApproval: true },
-    { id: "b", title: "写作", agent: "note", deps: ["a"], task: "write", acceptance: "" },
+    { id: "a", title: "实验", agent: "note", deps: [], task: "run experiment", acceptance: "实验完成", requiresApproval: true },
+    { id: "b", title: "写作", agent: "note", deps: ["a"], task: "write", acceptance: "写作完成" },
   ],
 };
 
@@ -77,6 +77,7 @@ function makeRunner(approved: boolean, calls: string[], engine?: PlanRunEngine) 
     lifecycle: lifecycle as never,
     runtime: { listToolDefs: () => [] } as never,
     prompts: { render: () => "" } as never,
+    reflect: { review: async () => ({ pass: true, critique: "" }) } as never,
     ...(engine ? { engine } : {}),
     approvalGate: async () => (approved ? { approved: true } : { approved: false, reason: "needs user" }),
     requestApproval: async () => "approval-1",

@@ -13,10 +13,22 @@ import type { Agent } from "../../src/agent/types.js";
 import type { SseFrame } from "../../src/transport/sse.js";
 import type { ToolOutput } from "../../src/tools/base.js";
 import { ResultCollector } from "../../src/context/types.js";
+import { excerptWithTail } from "../../src/context/bounded-text.js";
+import { renderUpstream } from "../../src/agent/custom/factory.js";
 
 function ctx(uid?: number) {
   return { uid, chatSessionId: "s1", scope: {}, collector: new ResultCollector() };
 }
+
+describe("bounded handoff", () => {
+  it("preserves the end of a long upstream result and marks the omitted middle", () => {
+    const rendered = renderUpstream([{ id: "a", title: "分析", output: "开头" + "中".repeat(5000) + "最终结论" }]);
+    expect(rendered).toContain("开头");
+    expect(rendered).toContain("最终结论");
+    expect(rendered).toContain("中间内容已截断");
+    expect(excerptWithTail("短结果", 100)).toBe("短结果");
+  });
+});
 
 describe("MemoryAgentContextStore isolation", () => {
   it("same session, different agents → isolated buckets", async () => {

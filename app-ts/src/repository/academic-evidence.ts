@@ -96,6 +96,15 @@ export interface AcademicRunMetric {
   unit?: string;
 }
 
+/** User-declared execution details; these are not independently verified. */
+export interface AcademicRunManifest {
+  environment?: string;
+  dependencies?: string;
+  parameters?: string;
+  randomSeed?: string;
+  dataVersion?: string;
+}
+
 /**
  * One recorded experiment run. The script body holds at most
  * ACADEMIC_MAX_SCRIPT_CHARS characters (the full text is identified by
@@ -113,6 +122,7 @@ export interface AcademicRun {
   script?: string;
   /** sha256 of the FULL script text, even when the stored body is truncated */
   scriptSha256?: string;
+  manifest?: AcademicRunManifest;
   language: string;
   /** app-sandbox execution id when the run executed through the control plane */
   executionId?: string;
@@ -141,6 +151,7 @@ export interface AcademicRunInput {
   datasetId?: string;
   /** raw script text; hashed in full and stored truncated */
   script?: string;
+  manifest?: AcademicRunManifest;
   executionId?: string;
   /** defaults to "recorded" */
   status?: AcademicRunStatus;
@@ -390,6 +401,10 @@ export function buildAcademicRun(input: {
     run.metrics !== undefined ? normalizeRunMetrics(run.metrics) : extractRunMetrics(run.stdoutPreview);
   const datasetId = run.datasetId?.trim();
   const executionId = run.executionId?.trim();
+  const manifestEntries = Object.entries(run.manifest ?? {})
+    .filter(([key, value]) => ["environment", "dependencies", "parameters", "randomSeed", "dataVersion"].includes(key) && typeof value === "string" && value.trim() !== "")
+    .map(([key, value]) => [key, (value as string).trim().slice(0, 2000)]);
+  const manifest = Object.fromEntries(manifestEntries) as AcademicRunManifest;
   const exitCode =
     run.exitCode !== undefined && Number.isFinite(run.exitCode) ? Math.trunc(run.exitCode) : undefined;
   const cpuMillis =
@@ -403,6 +418,7 @@ export function buildAcademicRun(input: {
     ...(datasetId ? { datasetId } : {}),
     name: run.name.trim(),
     ...script,
+    ...(manifestEntries.length ? { manifest } : {}),
     language: run.language.trim(),
     ...(executionId ? { executionId } : {}),
     status: run.status ?? "recorded",

@@ -125,19 +125,21 @@ export class ModelCapabilityRegistry {
   get(model: string): ModelCapabilities {
     const override = this.overrides[model];
     if (override) {
+      const metadata = this.openrouter.get(model);
       return {
         vision: override.vision ?? false,
         toolCalls: override.toolCalls ?? true,
-        contextLength: override.contextLength,
+        contextLength: override.contextLength ?? metadata?.contextLength,
         source: "override",
       };
     }
     const builtin = builtinCapabilitiesFor(model);
     if (builtin) {
+      const metadata = this.openrouter.get(model);
       return {
         vision: builtin.vision ?? false,
         toolCalls: builtin.toolCalls ?? true,
-        contextLength: builtin.contextLength,
+        contextLength: builtin.contextLength ?? metadata?.contextLength,
         source: "override", // product knowledge counts as a real answer, not a guess
       };
     }

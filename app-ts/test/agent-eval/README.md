@@ -91,7 +91,7 @@ node --import tsx scripts/agent-eval.ts --mode live --agent quiz
 > **改任务/提示词/工具白名单后**：旧 replay 录制会失效。先执行 `--mode live` 重录受影响任务，
 > 再恢复 replay 回归；不要把旧录制当成新基线。
 >
-> 本包提交 `dataset/tasks.jsonl`（17 条 golden）；`dataset/replay/*.jsonl`、`dataset/external/` 原始基准数据与报告为本地 artifact，不入库。
+> 本包提交 `dataset/tasks.jsonl`（22 条 golden）；`dataset/replay/*.jsonl`、`dataset/external/` 原始基准数据与报告为本地 artifact，不入库。
 > 新检出、换机器或改任务后，先按“运行环境 + 评测夹具”启动栈并 live 重录。
 
 ## 运行环境（独立 compose）
@@ -246,7 +246,7 @@ judge:
 | `scripts/seed-eval.mjs` | 评测夹具 seeder/preflight：RAG 文档 + 种子笔记/思维导图（`eval:agent:seed` / `eval:agent:check`） |
 | `docker/content-gw.mjs` | 评测专用 APISIX 替身：转发 app-content 并注入 `X-Internal-Key` |
 | `docker/app-ts.eval.yaml` | app-ts 评测配置覆盖层（非敏感项；挂到容器 `/app/config/config.yaml`） |
-| `dataset/tasks.jsonl` | 17 条 golden 任务（main/note/code/quiz/board） |
+| `dataset/tasks.jsonl` | 22 条 golden 任务（main/note/code/quiz/board，包含科研证据与实验设计） |
 | `dataset/replay/` | 每任务一个 `<caseId>.jsonl` 录制（live 产出；本地/CI artifact，不入库） |
 | `reports/` | 生成报告（不入库；baseline 仅本地/CI artifact 使用） |
 
@@ -320,11 +320,12 @@ SSE 帧解析与 `AbortSignal` 单任务超时（`live.timeoutMs`）不变。
   - `min_tool_calls:<n>`、`max_tool_calls:<n>`、`max_steps:<n>`（n 为正整数，按已完成调用计）
 - 校验失败（重复 id、未知 agent/artifact/规则、空任务、工具重叠、空 expect、未知字段）→ `AgentEvalDatasetError`。
 
-### 任务覆盖（17 条）
+### 任务覆盖（22 条）
 
 | agent | 任务 | 依赖的夹具 |
 |---|---|---|
 | main | `main-rag-chunking`、`main-rag-eval`、`main-web-research`、`main-chat-capabilities`、`main-clarify-rag-eval`、`main-memory-preference`、`main-delegate-note`、`main-office-export`、`main-render-chart` | 前两条需要 RAG 文档；`main-web-research` 需要外网；其余自包含 |
+| main（科研） | `research-unsupported-citation`、`research-contradictory-evidence`、`research-design-reproducibility`、`research-execution-without-data`、`research-reference-versus-support` | 自包含；答案质量依赖 judge，需人工复核 |
 | note | `note-save-structured`、`note-list-latest` | 前者自包含；后者需要种子笔记 |
 | code | `code-run-sum`、`code-save-cloud` | 前者自包含；后者依赖 app-cloud |
 | quiz | `quiz-generate-rag`、`quiz-grade-answers` | 前者依赖 RAG 文档；后者自包含（内联题干/作答） |
@@ -406,7 +407,7 @@ SSE 帧解析与 `AbortSignal` 单任务超时（`live.timeoutMs`）不变。
 - `thresholds` 中 `taskSuccess` / `toolSelection` / `toolCompletion` 实际值 ≥ 阈值；
 - `judge.minScore > 0` 时，judge 均值 ≥ minScore 且至少有一个 judge case；
 - `allPassed` 还要求**所有任务**通过（因此即使门禁达标，只要有失败任务，CLI 仍返回 1）；
-- 当前阈值是首版临时下限，样本量只有 17 条；先看报告和 CI，不要直接当生产发布门禁。
+- 当前阈值是首版临时下限，样本量只有 22 条；先看报告和置信区间，不要直接当生产发布门禁。
 
 ## 报告与基线
 
@@ -460,7 +461,7 @@ eval 需要数据集/回放/沙箱/模型，**不在 CI 运行**；live/judge/�
 
 ## 已知限制
 
-- **样本量小**：17 条任务（main 9 条，note/code/quiz/board 各 2 条）；95% CI 很宽，单次百分比不要过度解读；
+- **样本量小**：22 条任务（main 14 条，note/code/quiz/board 各 2 条）；95% CI 很宽，单次百分比不要过度解读；
 - **toolCompletion 不是工具成功率**：start→done 的 401/超时也会计为“完成”；工具错误需看任务断言/结果预览；
 - **judge 弱**：本地 4B 模型、`minScore=0` 默认不卡门禁，分数只作相对参考；
 - **评测栈不是生产栈**：无 APISIX/app-user/app-pay，content-gw 是测试替身；认证/配额/会员路径没有被覆盖；

@@ -656,6 +656,9 @@ export class PlanRunner {
       };
       if (result.failed) return last;
       if (!node.acceptance.trim() || attempts === 0 || !this.deps.reflect) {
+        if (run.academicProjectId) {
+          return { ...last, failed: true, note: "未验证：缺少验收标准或验收服务不可用" };
+        }
         return { ...last, note: attempt > 0 ? "反思重试后完成" : undefined };
       }
 
@@ -667,6 +670,11 @@ export class PlanRunner {
         output: result.content,
         upstream: renderUpstream(upstream),
       });
+      if (review.unverified) {
+        return run.academicProjectId
+          ? { ...last, failed: true, note: "未验证：" + review.critique.slice(0, 200) }
+          : { ...last, note: "未验证：" + review.critique.slice(0, 200) };
+      }
       if (review.pass) {
         return { ...last, note: attempt > 0 ? "反思后通过" : undefined };
       }
