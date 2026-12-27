@@ -14,7 +14,7 @@ export function createBoardAgent(runtime: AgentRuntime, prompts: PromptRegistry,
     // create/update boards but destructive deletion stays a user action (UI /
     // external MCP host with an explicit bearer allowlist). See the board
     // prompt's destructive-action policy.
-    toolNames: ["list_boards", "get_board", "create_board", "update_board", "ask_user"],
+    toolNames: ["list_boards", "get_board", "create_board", "update_board", "ask_user", "summary_checkpoints"],
     purpose: "board",
     context,
     buildSystemPrompt: () => Promise.resolve(prompts.render("agents/board", {})),

@@ -149,6 +149,8 @@ export class ResultCollector {
 }
 
 export interface ToolRunContext {
+  /** Assigned by the runtime, never supplied by the model. */
+  agentName?: string;
   uid?: string;
   /** Current user message (trusted user intent, never model-visible). Tools that
    * write user-visible state use it to require an explicit user request, which
@@ -164,6 +166,8 @@ export interface ToolRunContext {
   academicProjectId?: string;
   /** Resolved model for this turn (main + delegated agents); absent = gateway. */
   model?: import("ai").LanguageModel;
+  /** Shared per-turn conservative allowance for recalled summary-checkpoint text. */
+  summaryCheckpointBudget?: { remaining: number };
   scope: SearchScope;
   /** Regeneration: the turn runs against the pre-anchor branch; derived context is suppressed. */
   suppressDerivedContext?: boolean;

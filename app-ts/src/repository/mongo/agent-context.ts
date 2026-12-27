@@ -1,5 +1,6 @@
 import { type Collection } from "mongodb";
 import { createLogger } from "../../logger.js";
+import { randomUUID } from "node:crypto";
 import type { MongoConnection } from "../../infra/mongo.js";
 import type {
   AgentContextAppendOptions,
@@ -7,6 +8,7 @@ import type {
   AgentContextEntry,
   AgentContextRepository,
   AgentContextSummary,
+  AgentSummaryCheckpoint,
 } from "../agent-context.js";
 
 const log = createLogger("MONGO");
@@ -28,6 +30,17 @@ interface AgentContextDoc {
   summaryHistoryVersion?: number;
   summarySessionId?: string;
   summaryAgentName?: string;
+  branchId?: string;
+  checkpointHead?: string;
+}
+
+interface AgentCheckpointDoc {
+  _id: string;
+  sessionId: string;
+  agentName: string;
+  branchId: string;
+  parentId?: string;
+  summary: AgentContextSummary;
 }
 
 function normalizeEntries(entries: AgentContextEntry[] | undefined): {
@@ -48,19 +61,21 @@ function normalizeEntries(entries: AgentContextEntry[] | undefined): {
 
 /** MongoDB implementation (collection agent_contexts, db mind_base_ts). */
 export class MongoAgentContextStore implements AgentContextRepository {
-  private constructor(private readonly collection: Collection<AgentContextDoc>) {}
+  private constructor(private readonly collection: Collection<AgentContextDoc>, private readonly checkpoints: Collection<AgentCheckpointDoc>) {}
 
   /**
    * Binds the injected Mongo connection and creates the collection index.
    */
   static async connect(conn: MongoConnection): Promise<MongoAgentContextStore> {
     const collection = conn.db.collection<AgentContextDoc>("agent_contexts");
+    const checkpoints = conn.db.collection<AgentCheckpointDoc>("agent_summary_checkpoints");
     try {
       await collection.createIndex({ sessionId: 1, agentName: 1 });
+      await checkpoints.createIndex({ sessionId: 1, agentName: 1, branchId: 1 });
     } catch (err) {
       log.warn(`[MONGO] agent_contexts index creation failed (queries stay correct): ${err instanceof Error ? err.message : err}`);
     }
-    return new MongoAgentContextStore(collection);
+    return new MongoAgentContextStore(collection, checkpoints);
   }
 
   /** read-only variant: never creates the doc (clear() must not count read-created empties) */
@@ -102,7 +117,7 @@ export class MongoAgentContextStore implements AgentContextRepository {
         { _id: id },
         {
           $inc: { nextSeq: 1 },
-          $setOnInsert: { sessionId, agentName, entries: [] },
+          $setOnInsert: { sessionId, agentName, entries: [], branchId: randomUUID() },
         },
         { upsert: true, returnDocument: "after" },
       );
@@ -159,6 +174,26 @@ export class MongoAgentContextStore implements AgentContextRepository {
     };
   }
 
+  async listSummaryCheckpoints(sessionId: string, agentName: string, limit: number, beforeId?: string): Promise<AgentSummaryCheckpoint[]> {
+    const doc = await this.peek(sessionId, agentName);
+    if (!doc?.branchId) return [];
+    let id = doc.checkpointHead;
+    let pastCursor = !beforeId;
+    const rows: AgentSummaryCheckpoint[] = [];
+    const max = Math.max(1, Math.min(100, Math.floor(limit) || 1));
+    const seen = new Set<string>();
+    while (id && !seen.has(id) && rows.length < max) {
+      seen.add(id);
+      const row = await this.checkpoints.findOne({ _id: id, sessionId, agentName, branchId: doc.branchId });
+      if (!row) break;
+      if (pastCursor) rows.push({ ...row.summary, id: row._id, ...(row.parentId ? { parentId: row.parentId } : {}) });
+      if (id === beforeId) pastCursor = true;
+      id = row.parentId;
+    }
+    const current = await this.peek(sessionId, agentName);
+    return current?.branchId === doc.branchId ? rows : [];
+  }
+
   async saveSummary(sessionId: string, agentName: string, summary: AgentContextSummary): Promise<void> {
     const id = `${sessionId}:${agentName}`;
     await this.collection.updateOne(
@@ -173,7 +208,7 @@ export class MongoAgentContextStore implements AgentContextRepository {
           ...(summary.sessionId !== undefined ? { summarySessionId: summary.sessionId } : {}),
           ...(summary.agentName !== undefined ? { summaryAgentName: summary.agentName } : {}),
         },
-        $setOnInsert: { sessionId, agentName, entries: [] },
+        $setOnInsert: { sessionId, agentName, entries: [], branchId: randomUUID() },
       },
       { upsert: true },
     );
@@ -185,13 +220,20 @@ export class MongoAgentContextStore implements AgentContextRepository {
     input: AgentContextCompressionInput,
   ): Promise<boolean> {
     const id = `${sessionId}:${agentName}`;
-    const doc = await this.peek(sessionId, agentName);
+    let doc = await this.peek(sessionId, agentName);
     if (!doc) return false;
     await this.normalizeForWrite(sessionId, agentName);
+    if (!doc.branchId) {
+      await this.collection.updateOne({ _id: id, branchId: { $exists: false } }, { $set: { branchId: randomUUID() } });
+      doc = await this.peek(sessionId, agentName);
+      if (!doc?.branchId) return false;
+    }
     const expectedCursor = input.expectedCursor ?? 0;
     const cursorFilter: Record<string, unknown>[] = [{ summarizedSeq: expectedCursor }];
     if (expectedCursor === 0) cursorFilter.push({ summarizedSeq: { $exists: false } });
     const conditions: Record<string, unknown>[] = [{ $or: cursorFilter }];
+    conditions.push({ branchId: doc.branchId });
+    conditions.push(doc.checkpointHead ? { checkpointHead: doc.checkpointHead } : { checkpointHead: { $exists: false } });
     if (input.expectedHistoryVersion !== undefined) {
       const versionFilter: Record<string, unknown>[] = [{ historyVersion: input.expectedHistoryVersion }];
       if (input.expectedHistoryVersion === 0) versionFilter.push({ historyVersion: { $exists: false } });
@@ -209,11 +251,20 @@ export class MongoAgentContextStore implements AgentContextRepository {
     };
     if (summary.historyVersion !== undefined) set.summaryHistoryVersion = summary.historyVersion;
     if (input.expectedHistoryVersion !== undefined) set.historyVersion = input.expectedHistoryVersion;
+    const checkpoint: AgentCheckpointDoc = { _id: randomUUID(), sessionId, agentName, branchId: doc.branchId, ...(doc.checkpointHead ? { parentId: doc.checkpointHead } : {}), summary: { ...summary } };
+    await this.checkpoints.insertOne(checkpoint);
+    set.checkpointHead = checkpoint._id;
+    let rejected = false;
+    try {
     const res = await this.collection.updateOne(
       { _id: id, $and: conditions },
       { $set: set, $pull: { entries: { seq: { $lte: cursor } } } },
     );
-    return res.matchedCount > 0;
+    rejected = res.matchedCount === 0;
+    return !rejected;
+    } finally {
+      if (rejected) await this.checkpoints.deleteOne({ _id: checkpoint._id }).catch(() => undefined);
+    }
   }
 
   async trim(sessionId: string, agentName: string, keepLast: number): Promise<void> {
@@ -225,7 +276,18 @@ export class MongoAgentContextStore implements AgentContextRepository {
 
   async clear(sessionId: string, agentName?: string): Promise<number> {
     const filter = agentName ? { sessionId, agentName } : { sessionId };
-    const res = await this.collection.deleteMany(filter);
-    return res.deletedCount;
+    const branches = await this.collection.find(filter, { projection: { branchId: 1 } }).toArray();
+    let deleted = 0;
+    const ids: string[] = [];
+    for (const row of branches) {
+      const branchFilter = row.branchId ? { branchId: row.branchId } : { branchId: { $exists: false } };
+      const res = await this.collection.deleteOne({ _id: row._id, ...branchFilter });
+      if (res.deletedCount > 0) {
+        deleted += 1;
+        if (row.branchId) ids.push(row.branchId);
+      }
+    }
+    if (ids.length) await this.checkpoints.deleteMany({ sessionId, branchId: { $in: ids } });
+    return deleted;
   }
 }

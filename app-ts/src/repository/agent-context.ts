@@ -24,6 +24,11 @@ export interface AgentContextSummary {
   updatedAt: number;
 }
 
+export interface AgentSummaryCheckpoint extends AgentContextSummary {
+  id: string;
+  parentId?: string;
+}
+
 export interface AgentContextAppendOptions {
   /** message-history version the appended entry belongs to */
   historyVersion?: number;
@@ -48,6 +53,8 @@ export interface AgentContextRepository {
   countEntries(sessionId: string, agentName: string): Promise<number>;
   listEntries(sessionId: string, agentName: string, skip: number, limit: number): Promise<AgentContextEntry[]>;
   getSummary(sessionId: string, agentName: string): Promise<AgentContextSummary | undefined>;
+  /** Checkpoints belonging to the currently active agent/session branch. */
+  listSummaryCheckpoints(sessionId: string, agentName: string, limit: number, beforeId?: string): Promise<AgentSummaryCheckpoint[]>;
   saveSummary(sessionId: string, agentName: string, summary: AgentContextSummary): Promise<void>;
   /**
    * Atomically persist a rolling summary and prune only the entries covered by

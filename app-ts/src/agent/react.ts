@@ -3,7 +3,7 @@ import { aiTelemetry } from "../llm/tracing.js";
 import { config } from "../config/index.js";
 import { maxOutputTokensFor } from "../utils/degrade.js";
 import { createGatewayModel } from "../llm/provider.js";
-import { ResultCollector, type TokenUsage } from "../context/types.js";
+import { ResultCollector, type TokenUsage, type ToolRunContext } from "../context/types.js";
 import type { AgentRuntime } from "./runtime.js";
 import type { SseFrame } from "../transport/sse.js";
 import type { Agent, AgentInvokeInput } from "./types.js";
@@ -13,6 +13,8 @@ import { providerReasoningEffort } from "./reasoning-effort.js";
 import type { AgentContextRepository } from "../repository/agent-context.js";
 import type { ConversationSummary } from "../repository/persistence.js";
 import type { ContextCompressionService } from "../services/context-compression.js";
+import { excerptWithTail } from "../context/bounded-text.js";
+import { summaryBudgetFor } from "../context/conversation.js";
 
 /** Stop condition factory: ends the ReAct loop once the given tool was called (e.g. ask_user). */
 export function stopOnToolCall(toolName: string) {
@@ -54,7 +56,7 @@ export interface ReactAgentOptions {
   toolNames: string[];
   /** Gateway billing label (purpose) */
   purpose: string;
-  buildSystemPrompt(input: AgentInvokeInput): Promise<string>;
+  buildSystemPrompt(input: AgentInvokeInput, model: LanguageModel): Promise<string>;
   /**
    * Persistent per-agent context binding (sub-agents): own distilled exchanges are
    * re-injected on every run and survive across runs (run state done ≠ context gone).
@@ -71,6 +73,7 @@ export interface ReactAgentOptions {
    * An explicit `model` (test injection) wins and skips the resolver entirely.
    */
   resolveModel ?: (input: AgentInvokeInput) => Promise<LanguageModel | undefined>;
+  contextWindowTokens?: (modelId: string) => number | undefined;
   /**
    * Retry-judge override (tests / specialised deployments). The default is one
    * low-temperature platform-gateway `generateText` call under a 5s budget that
@@ -85,6 +88,7 @@ export interface AgentContextBinding {
   /** shared context reader: session-level rolling summary only (never raw transcripts of other agents) */
   sharedSummary?: (sessionId: string) => Promise<ConversationSummary | undefined>;
   compression?: ContextCompressionService;
+  contextWindowTokens?: (modelId: string) => number | undefined;
 }
 
 interface AttemptOutcome {
@@ -280,7 +284,8 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
       }
     }
     const model: LanguageModel = resolved ?? createGatewayModel(opts.purpose, { uid: input.uid });
-    const ctx = {
+    const ctx: ToolRunContext = {
+      agentName: opts.name,
       uid: input.uid,
       userQuery: input.query,
       chatSessionId: input.chatSessionId,
@@ -294,7 +299,7 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
     };
     const tools = opts.runtime.buildSdkTools(ctx, opts.toolNames);
 
-    let system = await opts.buildSystemPrompt(input);
+    let system = await opts.buildSystemPrompt(input, model);
     const binding = input.chatSessionId ? opts.context : undefined;
     const derivedContextEnabled = !input.suppressDerivedContext;
     let ownEntries: Awaited<ReturnType<AgentContextRepository["recent"]>> = [];
@@ -330,18 +335,29 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
         ]
       : input.query;
 
-    // Append context sections (own rolling summary + shared session summary) to the system prompt
+    const modelId = typeof model === "string" ? model : model.modelId;
+    const knownWindow = (opts.contextWindowTokens ?? binding?.contextWindowTokens)?.(modelId);
+    const window = knownWindow && Number.isFinite(knownWindow) && knownWindow > 0 ? knownWindow : (config.context.fallbackWindowTokens || 8192);
+    const priorText = input.history.map((entry) => entry.content).join("\n") + ownEntries.map((entry) => entry.content).join("\n");
+    const imageCount = (input.images?.length ?? 0) + input.history.reduce((sum, entry) => sum + (entry.images?.length ?? 0), 0);
+    const inputCost = () => Buffer.byteLength(system + input.query + priorText, "utf8") + imageCount * 1500;
+
+    // Bound private and shared summaries jointly by the selected model window.
     if (binding && input.chatSessionId && derivedContextEnabled) {
       try {
         const [ownSummary, sharedSummary] = await Promise.all([
           binding.port.getSummary(input.chatSessionId, opts.name),
           binding.sharedSummary?.(input.chatSessionId),
         ]);
-        system += buildAgentContextSections(ownSummary, sharedSummary);
+        const budget = summaryBudgetFor(window, config.context.summaryWindowFraction ?? 0.2, config.context.reservedTokens ?? 4096, inputCost());
+        system += buildAgentContextSections(ownSummary, sharedSummary, budget);
       } catch (err) {
         createLogger("AGENT").warn(`[AGENT/${opts.name}] context sections failed: ${err instanceof Error ? err.message : err}`);
       }
     }
+
+    const available = window - Math.max(0, config.context.reservedTokens ?? 4096) - inputCost();
+    ctx.summaryCheckpointBudget = { remaining: Math.max(0, Math.min(Math.floor(window * 0.1), available)) };
 
     // Plan frame dedupe: the plan tool bumps the snapshot version on every
     // successful mutation. A frame is emitted when a step ends and the version
@@ -434,6 +450,10 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
         // resume instead of a full replay.
         onStepFinish: (step) => {
           try {
+            if (ctx.summaryCheckpointBudget && typeof step.usage?.inputTokens === "number") {
+              const measuredAvailable = window - Math.max(0, config.context.reservedTokens ?? 4096) - step.usage.inputTokens - (step.usage.outputTokens ?? 0);
+              ctx.summaryCheckpointBudget.remaining = Math.max(0, Math.min(ctx.summaryCheckpointBudget.remaining, measuredAvailable));
+            }
             const responseMessages = (step.response?.messages ?? []) as ModelMessage[];
             // Cumulative within this streamText call → append only the new slice.
             if (responseMessages.length > pushedResponseMessages) {
@@ -675,13 +695,23 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
       if (outcome.aborted) break; // cancelled: never retry, never emit an error frame
       if (!outcome.hadError) break;
 
-      // context-length exhaustion → drop the older half of the history and retry
-      // once (reset frame tells the client to clear streamed text). Only one trim:
-      // if it still doesn't fit, the turn fails like any other fatal error.
-      if (isContextLengthError(outcome.errorMessage) && history.length > 0 && !contextTrimmed) {
+      // Keep the earliest user instruction and the newest complete turn. The
+      // checkpoint and current query are never altered: replaying a completed
+      // tool or cutting its call/result pair could duplicate side effects.
+      if (isContextLengthError(outcome.errorMessage) && !contextTrimmed && (history.length > 1 || ownEntries.length > 0)) {
         contextTrimmed = true;
-        history = history.slice(-Math.max(1, Math.ceil(history.length / 2)));
-        createLogger("AGENT").warn(`[AGENT/${opts.name}] context length exceeded, trimmed history to ${history.length} entries, retrying`);
+        let latestUser = -1;
+        for (let i = history.length - 1; i >= 0; i--) {
+          if (history[i].role === "user") { latestUser = i; break; }
+        }
+        const lastStart = latestUser >= 0 ? latestUser : Math.max(0, history.length - 1);
+        const firstUser = history.findIndex((message) => message.role === "user");
+        history = history.length <= 2 && history.length > 1 ? [history[firstUser >= 0 ? firstUser : history.length - 1]] : [
+          ...(firstUser >= 0 && firstUser < lastStart ? [history[firstUser]] : []),
+          ...history.slice(lastStart),
+        ];
+        ownEntries = [];
+        createLogger("AGENT").warn(`[AGENT/${opts.name}] context length exceeded, retained ${history.length} history entries, cleared agent recent context, retrying`);
         continue;
       }
 
@@ -799,13 +829,13 @@ export function createReactAgent(opts: ReactAgentOptions): Agent {
         await binding.port.append(
           input.chatSessionId,
           opts.name,
-          { role: "user", content: input.query.slice(0, 2000), createdAt: now },
+          { role: "user", content: excerptWithTail(input.query, 2000), createdAt: now },
           appendOptions,
         );
         await binding.port.append(
           input.chatSessionId,
           opts.name,
-          { role: "assistant", content: fullText.slice(0, 4000), createdAt: now },
+          { role: "assistant", content: excerptWithTail(fullText, 4000), createdAt: now },
           appendOptions,
         );
         binding.compression?.scheduleAgent(input.chatSessionId, opts.name, binding.port);

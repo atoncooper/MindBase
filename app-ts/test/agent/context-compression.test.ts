@@ -56,6 +56,65 @@ describe("persistence ports (memory)", () => {
 });
 
 describe("ContextCompressionService", () => {
+  it("processes the tail of long messages in bounded batches before committing", async () => {
+    const { sessions, messages } = makeStubs();
+    const { assistantMsg } = await messages.beginTurn("long", "开头" + "甲".repeat(25000) + "重要尾部");
+    await messages.appendChunk(assistantMsg.id, "已收到");
+    await messages.finalizeTurn(assistantMsg.id, { status: "done" });
+    await seedTurns(messages, "long", 4);
+    const summarize = vi.fn().mockImplementation(async (_system, prompt: string) => prompt.includes("重要尾部") ? "保留重要尾部" : "先前摘要");
+    const saved = await makeService(sessions, messages, summarize).maybeCompress("long");
+    expect(summarize.mock.calls.length).toBeGreaterThan(1);
+    expect(summarize.mock.calls.some((call) => call[1].includes("重要尾部"))).toBe(true);
+    expect(saved?.summarizedCount).toBe(4);
+  });
+
+  it("compresses a long older turn without waiting for four older messages", async () => {
+    const { sessions, messages } = makeStubs();
+    const { assistantMsg } = await messages.beginTurn("long-early", "甲".repeat(13000));
+    await messages.appendChunk(assistantMsg.id, "完成");
+    await messages.finalizeTurn(assistantMsg.id, { status: "done" });
+    await seedTurns(messages, "long-early", 3);
+    const summarize = vi.fn().mockResolvedValue("压缩摘要");
+    const saved = await makeService(sessions, messages, summarize).maybeCompress("long-early");
+    expect(saved?.summarizedCount).toBe(2);
+  });
+
+  it("splits compression input to fit the compression model's window", async () => {
+    const { sessions, messages } = makeStubs();
+    const { assistantMsg } = await messages.beginTurn("s1", "研究".repeat(5000));
+    await messages.appendChunk(assistantMsg.id, "完成");
+    await messages.finalizeTurn(assistantMsg.id, { status: "done" });
+    await seedTurns(messages, "s1", 4);
+    const summarize = vi.fn().mockResolvedValue("摘要");
+    const service = new ContextCompressionService(sessions, messages, PromptRegistry.load(), summarize, () => 4096);
+    await service.maybeCompress("s1");
+    expect(summarize.mock.calls.length).toBeGreaterThan(1);
+    for (const [system, prompt, outputBudget] of summarize.mock.calls) {
+      expect(Buffer.byteLength(system + prompt, "utf8") + outputBudget + 512).toBeLessThanOrEqual(4096);
+    }
+  });
+
+  it("does not advance or replace an existing summary if a batch fails or is empty", async () => {
+    const { sessions, messages } = makeStubs();
+    await seedTurns(messages, "s1", 6);
+    await sessions.saveSummary("s1", { summary: "旧摘要", summarizedCount: 2, updatedAt: 1 });
+    const svc = makeService(sessions, messages, vi.fn().mockResolvedValue("  "));
+    await expect(svc.maybeCompress("s1")).rejects.toThrow("empty summary");
+    expect(await sessions.getSummary("s1")).toEqual({ summary: "旧摘要", summarizedCount: 2, updatedAt: 1 });
+  });
+
+  it("does not commit a partial multi-batch summary when a later batch fails", async () => {
+    const { sessions, messages } = makeStubs();
+    const { assistantMsg } = await messages.beginTurn("s1", "甲".repeat(25000));
+    await messages.appendChunk(assistantMsg.id, "完成");
+    await messages.finalizeTurn(assistantMsg.id, { status: "done" });
+    await seedTurns(messages, "s1", 4);
+    const summarize = vi.fn().mockResolvedValueOnce("部分摘要").mockRejectedValueOnce(new Error("模型不可用"));
+    await expect(makeService(sessions, messages, summarize).maybeCompress("s1")).rejects.toThrow("模型不可用");
+    expect(await sessions.getSummary("s1")).toBeUndefined();
+  });
+
   it("skips when below threshold", async () => {
     const { sessions, messages } = makeStubs();
     await seedTurns(messages, "s1", 3); // 6 done messages, target=6-6=0 → nothing to compress

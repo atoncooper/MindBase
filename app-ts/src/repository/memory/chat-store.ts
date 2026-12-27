@@ -3,6 +3,7 @@ import type {
   ChatMessage,
   ChatSessionRepository,
   ConversationSummary,
+  ConversationSummaryCheckpoint,
   MessageRepository,
 } from "../persistence.js";
 import { SessionOwnershipError } from "../persistence.js";
@@ -13,6 +14,7 @@ import type { Source } from "../../context/types.js";
 export class MemoryChatSessionRepository implements ChatSessionRepository {
   private readonly sessions = new Map<string, ChatSession>();
   private readonly summaries = new Map<string, ConversationSummary>();
+  private readonly summaryCheckpoints = new Map<string, ConversationSummaryCheckpoint[]>();
 
   async getOrCreate(sessionId: string, uid?: string): Promise<ChatSession> {
     const existing = this.sessions.get(sessionId);
@@ -69,11 +71,19 @@ export class MemoryChatSessionRepository implements ChatSessionRepository {
     const s = this.sessions.get(sessionId);
     if (!s || (uid !== undefined && s.uid !== uid)) return false;
     this.summaries.delete(sessionId);
+    this.summaryCheckpoints.delete(sessionId);
     return this.sessions.delete(sessionId);
   }
 
   async getSummary(sessionId: string): Promise<ConversationSummary | undefined> {
     return this.summaries.get(sessionId);
+  }
+
+  async listSummaryCheckpoints(sessionId: string, limit: number, beforeId?: string): Promise<ConversationSummaryCheckpoint[]> {
+    const rows = this.summaryCheckpoints.get(sessionId) ?? [];
+    const index = beforeId ? rows.findIndex((row) => row.id === beforeId) : -1;
+    if (beforeId && index < 0) return [];
+    return rows.slice(index + 1, index + 1 + Math.max(1, Math.min(100, Math.floor(limit) || 1))).map((row) => ({ ...row }));
   }
 
   async saveSummary(sessionId: string, summary: ConversationSummary): Promise<void> {
@@ -92,16 +102,24 @@ export class MemoryChatSessionRepository implements ChatSessionRepository {
   }
 
   async clearSummary(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (session) session.historyVersion = (session.historyVersion ?? 0) + 1;
     this.summaries.delete(sessionId);
+    this.summaryCheckpoints.delete(sessionId);
   }
 
   async saveSummaryIfVersion(
     sessionId: string,
     summary: ConversationSummary,
     expectedVersion: number,
+    expectedSummarizedCount?: number,
   ): Promise<boolean> {
     const current = this.sessions.get(sessionId)?.historyVersion ?? 0;
     if (current !== expectedVersion) return false;
+    if (expectedSummarizedCount !== undefined && (this.summaries.get(sessionId)?.summarizedCount ?? 0) !== expectedSummarizedCount) return false;
+    const rows = this.summaryCheckpoints.get(sessionId) ?? [];
+    const snapshot = { ...summary, historyVersion: expectedVersion, id: randomUUID(), ...(rows[0] ? { parentId: rows[0].id } : {}) };
+    this.summaryCheckpoints.set(sessionId, [snapshot, ...rows]);
     this.summaries.set(sessionId, { ...summary, historyVersion: expectedVersion });
     return true;
   }

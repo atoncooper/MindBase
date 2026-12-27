@@ -4,13 +4,16 @@ import type {
   AgentContextEntry,
   AgentContextRepository,
   AgentContextSummary,
+  AgentSummaryCheckpoint,
 } from "../agent-context.js";
+import { randomUUID } from "node:crypto";
 
 interface ContextBucket {
   entries: AgentContextEntry[];
   summary?: AgentContextSummary;
   nextSeq: number;
   historyVersion?: number;
+  checkpoints: AgentSummaryCheckpoint[];
 }
 
 /** In-memory implementation: isolation key = `${sessionId}:${agentName}`. */
@@ -25,7 +28,7 @@ export class MemoryAgentContextStore implements AgentContextRepository {
     const k = this.key(sessionId, agentName);
     let b = this.buckets.get(k);
     if (!b) {
-      b = { entries: [], nextSeq: 1 };
+      b = { entries: [], nextSeq: 1, checkpoints: [] };
       this.buckets.set(k, b);
     }
     return b;
@@ -65,6 +68,13 @@ export class MemoryAgentContextStore implements AgentContextRepository {
     return this.peek(sessionId, agentName)?.summary;
   }
 
+  async listSummaryCheckpoints(sessionId: string, agentName: string, limit: number, beforeId?: string): Promise<AgentSummaryCheckpoint[]> {
+    const rows = this.peek(sessionId, agentName)?.checkpoints ?? [];
+    const index = beforeId ? rows.findIndex((row) => row.id === beforeId) : -1;
+    if (beforeId && index < 0) return [];
+    return rows.slice(index + 1, index + 1 + Math.max(1, Math.min(100, Math.floor(limit) || 1))).map((row) => ({ ...row }));
+  }
+
   async saveSummary(sessionId: string, agentName: string, summary: AgentContextSummary): Promise<void> {
     this.bucket(sessionId, agentName).summary = summary;
   }
@@ -86,6 +96,7 @@ export class MemoryAgentContextStore implements AgentContextRepository {
     const currentCursor = b.summary?.summarizedSeq ?? 0;
     if (currentCursor !== (input.expectedCursor ?? 0)) return false;
     const cursor = input.summary.summarizedSeq ?? 0;
+    b.checkpoints.unshift({ ...input.summary, id: randomUUID(), ...(b.checkpoints[0] ? { parentId: b.checkpoints[0].id } : {}) });
     b.summary = { ...input.summary };
     b.entries = b.entries.filter((e) => (e.seq ?? 0) > cursor);
     return true;

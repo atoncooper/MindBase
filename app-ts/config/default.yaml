@@ -650,6 +650,12 @@ context:
   # 超出近期窗口的完成消息达到该数量才触发压缩
   compressThreshold: 4
   recentKeep: 6
+  # 每次摘要调用的新对话字符预算；长消息分批处理，不丢弃尾部。
+  compressionBatchChars: 12000
+  # 模型未提供窗口大小时采用保守默认值；预留工具、输出和计数误差。
+  fallbackWindowTokens: 8192
+  summaryWindowFraction: 0.2
+  reservedTokens: 4096
 
 langsmith:
   # LangSmith 追踪（AI SDK OTel 遥测 → OTLP 导出）。密钥缺失 = 追踪整体关闭（零开销）。

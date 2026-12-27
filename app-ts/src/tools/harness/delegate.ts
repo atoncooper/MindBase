@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineTool } from "../base.js";
 import type { AgentLifecycleManager } from "../../agent/lifecycle.js";
 import type { SearchScope } from "../../context/types.js";
+import { excerptWithTail } from "../../context/bounded-text.js";
 
 /**
  * delegate_to_agent: delegates to sub-agents within the main agent session (mirrors Python tools/harness/delegate.py).
@@ -85,7 +86,7 @@ const MAX_DELEGATE_RETURN = 6000;
 
 function truncate(content: string): string {
   if (content.length <= MAX_DELEGATE_RETURN) return content;
-  return `${content.slice(0, MAX_DELEGATE_RETURN)}\n…（结果过长已截断；完整产物已由子 agent 保存，可继续委托查询细节）`;
+  return excerptWithTail(content, MAX_DELEGATE_RETURN) + "\n（以上为部分结果；如需完整内容，请检查子任务是否提供了可读取的产物。）";
 }
 
 /**

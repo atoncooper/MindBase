@@ -7,6 +7,7 @@ import type {
   ChatSession,
   ChatSessionRepository,
   ConversationSummary,
+  ConversationSummaryCheckpoint,
   MessageRepository,
   StoredChatImage,
 } from "../persistence.js";
@@ -18,6 +19,7 @@ const log = createLogger("MONGO");
 /** Collection names (config values can be injected by the composition root). */
 const DEFAULT_SESSIONS_COLLECTION = "chat_sessions";
 const DEFAULT_MESSAGES_COLLECTION = "chat_messages";
+const SUMMARY_CHECKPOINTS_COLLECTION = "chat_summary_checkpoints";
 
 interface SessionDoc {
   _id: string;
@@ -33,8 +35,21 @@ interface SessionDoc {
   historyVersion?: number;
   /** History version the rolling summary was built against. */
   summaryHistoryVersion?: number;
+  summaryCheckpointHead?: string;
+  summaryEpoch?: number;
   /** 科研项目绑定（会话级；undef = 普通对话） */
   academicProjectId?: string;
+}
+
+interface SummaryCheckpointDoc {
+  _id: string;
+  sessionId: string;
+  parentId?: string;
+  summary: string;
+  summarizedCount: number;
+  updatedAt: number;
+  historyVersion: number;
+  epoch: number;
 }
 
 interface MessageDoc {
@@ -97,6 +112,7 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
   private constructor(
     private readonly sessions: Collection<SessionDoc>,
     private readonly messages: Collection<MessageDoc>,
+    private readonly checkpoints: Collection<SummaryCheckpointDoc>,
   ) {}
 
   /** Connect + create indexes; returns null on failure (the caller falls back to the in-memory implementation). */
@@ -112,6 +128,7 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
     const store = new MongoChatStore(
       conn.db.collection<SessionDoc>(sessionsCollection),
       conn.db.collection<MessageDoc>(messagesCollection),
+      conn.db.collection<SummaryCheckpointDoc>(SUMMARY_CHECKPOINTS_COLLECTION),
     );
     try {
       await store.ensureIndexes();
@@ -125,6 +142,7 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
     await this.sessions.createIndex({ uid: 1, updatedAt: -1 });
     await this.messages.createIndex({ sessionId: 1, createdAt: 1 });
     await this.messages.createIndex({ status: 1, createdAt: 1 }, { sparse: true });
+    await this.checkpoints.createIndex({ sessionId: 1 });
   }
 
   // ---------- ChatSessionRepository ----------
@@ -220,6 +238,7 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
     const filter: Record<string, unknown> = { _id: sessionId };
     if (uid !== undefined) filter.uid = uid;
     const res = await this.sessions.deleteOne(filter);
+    if (res.deletedCount > 0) await this.checkpoints.deleteMany({ sessionId });
     return res.deletedCount > 0;
   }
 
@@ -238,31 +257,73 @@ export class MongoChatStore implements ChatSessionRepository, MessageRepository 
   }
 
   async clearSummary(sessionId: string): Promise<void> {
-    await this.sessions.updateOne(
+    const before = await this.sessions.findOneAndUpdate(
       { _id: sessionId },
-      { $unset: { summary: "", summarizedCount: "", summaryUpdatedAt: "", summaryHistoryVersion: "" } },
+      { $unset: { summary: "", summarizedCount: "", summaryUpdatedAt: "", summaryHistoryVersion: "", summaryCheckpointHead: "" }, $inc: { summaryEpoch: 1, historyVersion: 1 } },
+      { returnDocument: "before", projection: { summaryEpoch: 1 } },
     );
+    if (before) await this.checkpoints.deleteMany({ sessionId, epoch: before.summaryEpoch ?? 0 });
   }
 
   async saveSummaryIfVersion(
     sessionId: string,
     summary: ConversationSummary,
     expectedVersion: number,
+    expectedSummarizedCount?: number,
   ): Promise<boolean> {
+    const current = await this.sessions.findOne({ _id: sessionId }, { projection: { summaryCheckpointHead: 1, summaryEpoch: 1 } });
+    if (!current) return false;
+    const checkpoint: SummaryCheckpointDoc = {
+      _id: randomUUID(), sessionId, ...(current.summaryCheckpointHead ? { parentId: current.summaryCheckpointHead } : {}),
+      summary: summary.summary, summarizedCount: summary.summarizedCount, updatedAt: summary.updatedAt, historyVersion: expectedVersion, epoch: current.summaryEpoch ?? 0,
+    };
+    await this.checkpoints.insertOne(checkpoint);
     const versionFilter: Record<string, unknown>[] = [{ historyVersion: expectedVersion }];
     if (expectedVersion === 0) versionFilter.push({ historyVersion: { $exists: false } });
+    const countFilter = expectedSummarizedCount === undefined ? {} : expectedSummarizedCount === 0
+      ? { $or: [{ summarizedCount: 0 }, { summarizedCount: { $exists: false } }] }
+      : { summarizedCount: expectedSummarizedCount };
+    let rejected = false;
+    try {
     const res = await this.sessions.updateOne(
-      { _id: sessionId, $or: versionFilter },
+      { _id: sessionId, $and: [{ $or: versionFilter }, countFilter, current.summaryCheckpointHead ? { summaryCheckpointHead: current.summaryCheckpointHead } : { summaryCheckpointHead: { $exists: false } }, current.summaryEpoch === undefined ? { summaryEpoch: { $exists: false } } : { summaryEpoch: current.summaryEpoch }] },
       {
         $set: {
           summary: summary.summary,
           summarizedCount: summary.summarizedCount,
           summaryUpdatedAt: summary.updatedAt,
           summaryHistoryVersion: expectedVersion,
+          summaryCheckpointHead: checkpoint._id,
         },
       },
     );
-    return res.matchedCount > 0;
+    rejected = res.matchedCount === 0;
+    return !rejected;
+    } finally {
+      // A network error can hide a successful update. Only delete a staged
+      // record after the server explicitly reports that the CAS did not match.
+      if (rejected) await this.checkpoints.deleteOne({ _id: checkpoint._id }).catch(() => undefined);
+    }
+  }
+
+  async listSummaryCheckpoints(sessionId: string, limit: number, beforeId?: string): Promise<ConversationSummaryCheckpoint[]> {
+    const session = await this.sessions.findOne({ _id: sessionId }, { projection: { summaryCheckpointHead: 1, summaryEpoch: 1 } });
+    let id = session?.summaryCheckpointHead;
+    let pastCursor = !beforeId;
+    const result: ConversationSummaryCheckpoint[] = [];
+    const max = Math.max(1, Math.min(100, Math.floor(limit) || 1));
+    const seen = new Set<string>();
+    while (id && !seen.has(id) && result.length < max) {
+      seen.add(id);
+      const row = await this.checkpoints.findOne({ _id: id, sessionId });
+      if (!row) break;
+      if (pastCursor) result.push({ id: row._id, ...(row.parentId ? { parentId: row.parentId } : {}), summary: row.summary, summarizedCount: row.summarizedCount, updatedAt: row.updatedAt, historyVersion: row.historyVersion });
+      if (id === beforeId) pastCursor = true;
+      id = row.parentId;
+    }
+    const current = await this.sessions.findOne({ _id: sessionId }, { projection: { summaryEpoch: 1 } });
+    if (!current || (current.summaryEpoch ?? 0) !== (session?.summaryEpoch ?? 0)) return [];
+    return result;
   }
 
   // ---------- MessageRepository ----------

@@ -220,6 +220,7 @@ import type { SessionSummaryRepository } from "../repository/session-summaries.j
 import { MongoSessionSummaryStore } from "../repository/mongo/session-summaries.js";
 import { getAdmissionQueue } from "../services/admission.js";
 import { ContextCompressionService } from "../services/context-compression.js";
+import { createSummaryCheckpointsTool } from "../tools/memory/summary-checkpoints.js";
 import { DerivedContextService } from "../services/derived-context.js";
 import { generateTitle } from "../services/title.js";
 import {
@@ -1381,7 +1382,9 @@ export async function bootstrap() {
   // 5. Context services: shared summary compression + per-agent persistent contexts.
   // Must be wired before agent creation (sub-agents take the binding).
   // (prompts were loaded in section 2.7 — the kg extractor renders at wiring time)
-  const compression = new ContextCompressionService(sessions, messages, prompts);
+  const capabilities = new ModelCapabilityRegistry();
+  capabilities.startBackgroundRefresh();
+  const compression = new ContextCompressionService(sessions, messages, prompts, undefined, () => capabilities.get(config.llm.model).contextLength);
   let agentContext: AgentContextRepository = new MemoryAgentContextStore();
   let mongoAgentContexts: MongoAgentContextStore | null = null;
   if (mongo) {
@@ -1391,6 +1394,7 @@ export async function bootstrap() {
   } else {
     log.warn("[BOOT] agent contexts: memory fallback (MONGO__URI not set)");
   }
+  registry.register(createSummaryCheckpointsTool(sessions, agentContext));
   // Ordered derived state: bumping the session history version plus clearing
   // rolling summaries, agent contexts and stored session summaries.
   const derivedContext = new DerivedContextService(sessions, agentContext, summaries);
@@ -1398,6 +1402,7 @@ export async function bootstrap() {
     port: agentContext,
     sharedSummary: (id) => sessions.getSummary(id),
     compression,
+    contextWindowTokens: (id) => capabilities.get(id).contextLength,
   };
 
   // 6. Agent orchestration: main is the only routing target; note/code/quiz/board are sub-agents reachable via delegate_to_agent
@@ -1481,6 +1486,7 @@ export async function bootstrap() {
       : undefined,
     [...userMcpToolNames, ...externalToolNames],
     mcpCatalogService ? (uid) => mcpCatalogService.catalog(uid) : undefined,
+    (id) => capabilities.get(id).contextLength,
   );
   const noteAgent = createNoteAgent(runtime, prompts, contextBinding);
   // Chat turns: when the user explicitly selects a Coding Plan model in the
@@ -1503,8 +1509,6 @@ export async function bootstrap() {
 
   // 6. HTTP (+ model capability registry: OpenRouter metadata, background refresh;
   // OCR client for image documents, disabled unless OCR__ENABLED=true)
-  const capabilities = new ModelCapabilityRegistry();
-  capabilities.startBackgroundRefresh();
   // User-selectable chat models (config/model.json): loaded once here — the
   // picker (GET /chat/models) and per-turn validation share this exact catalog.
   // A broken/missing file degrades to the config.llm.model single entry.
