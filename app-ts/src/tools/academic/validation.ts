@@ -11,7 +11,7 @@ export function createAcademicValidationTool(service: ResearchValidationService)
   return defineTool({
     name: "academic_validation",
     description:
-      "校验论文引用、实验结果引用与可复现性。检查：引用是否存在且 verified、结果章节数字是否有 [[run:<id>]] 证据引用、成功 run 是否有脚本 hash。导出/提交前必须调用。",
+      "检查论文引用记录、实验结果引用和脚本哈希。文献元数据核验不等于论断得到文献支持；脚本哈希不等于实验可复现。导出/提交前必须调用，并结合原文和运行环境人工核对。",
     inputSchema: z.object({
       projectId: z.string(),
       documentId: z.string().optional(),
@@ -25,11 +25,17 @@ export function createAcademicValidationTool(service: ResearchValidationService)
           "引用总数：" + report.citations.total,
           "缺失引用：" + (report.citations.missing.join(", ") || "无"),
           "未核验引用：" + (report.citations.unverified.join(", ") || "无"),
-          "成功 run：" + report.runs.total + "，缺少脚本 hash：" + (report.runs.unreproducible.join(", ") || "无"),
+          "已检查运行记录：" + report.runs.total + "，成功运行中缺少脚本 hash：" + (report.runs.unreproducible.join(", ") || "无"),
           "无效证据引用（[[run:id]] 不存在或未成功）：" + (report.runs.invalidRefs.join(", ") || "无"),
           "结果章节：" + (report.results.sections.join(", ") || "无"),
           "结果章节缺少 [[run:id]] 证据引用：" + (report.results.withoutEvidenceRef.join(", ") || "无"),
+          "校验范围：文献核验只确认条目，不能证明文献支持具体论断；脚本哈希不能单独证明实验可复现。请核对原文、数据版本和运行环境。",
         ];
+        if (report.citationContexts?.length > 0) {
+          lines.push("引用上下文（待核对，不代表支持论断）：" + report.citationContexts.slice(0, 8)
+            .map((item) => item.sectionTitle + "：" + item.excerpt + " [" + item.citations.map((citation) => citation.key + "/" + citation.informationLevel).join("、") + "]")
+            .join("；"));
+        }
         if (report.numbers.unmatched.length > 0) {
           lines.push(
             "数字-证据提示（不阻断）：" +

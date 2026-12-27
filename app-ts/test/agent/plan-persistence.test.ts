@@ -9,8 +9,8 @@ const graph: PlanGraph = {
   goal: "resume",
   agents: [],
   nodes: [
-    { id: "a", title: "A", agent: "note", deps: [], task: "a", acceptance: "" },
-    { id: "b", title: "B", agent: "code", deps: ["a"], task: "b", acceptance: "" },
+    { id: "a", title: "A", agent: "note", deps: [], task: "a", acceptance: "结果完整" },
+    { id: "b", title: "B", agent: "code", deps: ["a"], task: "b", acceptance: "结果完整" },
   ],
 };
 
@@ -62,6 +62,7 @@ describe("durable PlanRun", () => {
       runtime: { listToolDefs: () => [] } as never,
       prompts: { render: () => "" } as never,
       engine,
+      reflect: { review: async () => ({ pass: true, critique: "" }) } as never,
     });
     const result = await runner.run({ graph, sessionId: "s2", uid: "1", scope: {}, academicProjectId: "p-8" });
     expect(result.runId).toBeTruthy();

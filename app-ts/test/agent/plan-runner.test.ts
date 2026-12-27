@@ -13,6 +13,25 @@ const graph: PlanGraph = {
 };
 
 describe("PlanRunner", () => {
+  it("does not mark an unverified research node as completed", async () => {
+    const lifecycle = {
+      registeredAgents: () => [{ name: "note", breaker: "closed" }],
+      invokeReentrant: async () => ({ content: "结论", sources: [], failed: false, artifacts: [], interactions: [] }),
+    };
+    const runner = new PlanRunner({
+      lifecycle: lifecycle as never,
+      runtime: { listToolDefs: () => [1] } as never,
+      prompts: { render: () => "" } as never,
+      reflect: { review: async () => ({ pass: false, unverified: true, critique: "验收服务不可用" }) } as never,
+    });
+    const result = await runner.run({
+      graph: { ...graph, nodes: [{ ...graph.nodes[0], acceptance: "核对证据" }] },
+      sessionId: "s1", uid: "1", academicProjectId: "p1", scope: {},
+    });
+    expect(result.ok).toBe(false);
+    expect(result.failed).toEqual(["a"]);
+  });
+
   it("executes dependencies in topological order and injects upstream output", async () => {
     const calls: string[] = [];
     const lifecycle = {

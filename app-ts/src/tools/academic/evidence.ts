@@ -195,6 +195,7 @@ function renderRunDetail(run: AcademicRun): string {
       (run.finishedAt !== undefined ? "｜结束：" + dateTimeOf(run.finishedAt) : ""),
   ];
   if (run.datasetId) lines.push("数据集：dataset_id " + run.datasetId);
+  if (run.manifest) lines.push("运行条件（申报，未独立核验）：" + JSON.stringify(run.manifest));
   if (run.executionId) lines.push("沙箱执行 id：" + run.executionId);
   if (run.cpuMillis !== undefined) lines.push("CPU 耗时：" + durationText(run.cpuMillis));
 
@@ -285,6 +286,13 @@ const evidenceInputSchema = z.object({
     .max(200_000)
     .optional()
     .describe("执行脚本原文（record_run 可选；只保存 sha256 与最多 20000 字符正文）"),
+  manifest: z.object({
+    environment: z.string().max(2000).optional(),
+    dependencies: z.string().max(2000).optional(),
+    parameters: z.string().max(2000).optional(),
+    randomSeed: z.string().max(2000).optional(),
+    dataVersion: z.string().max(2000).optional(),
+  }).optional().describe("声明的运行环境、依赖、参数、随机种子和数据版本；不得将未确认的信息写成事实"),
   executionId: z.string().max(100).optional().describe("沙箱执行 id（record_run 可选，来自 run_code 输出）"),
   status: z
     .enum([...ACADEMIC_RUN_STATUSES])
@@ -422,6 +430,7 @@ export function createAcademicEvidenceTool(deps: AcademicEvidenceToolDeps) {
             status,
             ...(datasetId !== undefined ? { datasetId } : {}),
             ...(args.script !== undefined ? { script: args.script } : {}),
+            ...(args.manifest !== undefined ? { manifest: args.manifest } : {}),
             ...(args.executionId?.trim() ? { executionId: args.executionId.trim() } : {}),
             ...(args.exitCode !== undefined ? { exitCode: args.exitCode } : {}),
             ...(args.stdoutPreview !== undefined ? { stdoutPreview: args.stdoutPreview } : {}),

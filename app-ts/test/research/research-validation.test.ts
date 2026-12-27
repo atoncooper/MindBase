@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildResearchPaperGraph } from "../../src/agent/dag/templates.js";
 import { validatePlan } from "../../src/agent/dag/graph.js";
 import { ResearchValidationService } from "../../src/services/research/research-validation.js";
+import { buildAcademicRun } from "../../src/repository/academic-evidence.js";
 
 const project = {
   id: "p1",
@@ -92,6 +93,47 @@ describe("research paper template", () => {
 });
 
 describe("ResearchValidationService", () => {
+ it("retains bounded declared experiment conditions without inventing missing details", () => {
+    const recorded = buildAcademicRun({ id: "r", uid: "1", projectId: "p1", at: 1,
+      run: { name: "test", language: "python", manifest: { environment: " Python 3.12 ", randomSeed: "42" } } });
+    expect(recorded.manifest).toEqual({ environment: "Python 3.12", randomSeed: "42" });
+    expect(recorded.manifest?.dataVersion).toBeUndefined();
+  });
+ it("resolves older cited runs by project and rejects a document from another project", async () => {
+    const citedDoc = { ...document, sections: [{ ...document.sections[0], content: "准确率 0.92 [[run:old]]" }] };
+    const getRun = async (_uid: string, _projectId: string, id: string) => id === "old" ? { ...run, id } : null;
+    const service = new ResearchValidationService(
+      { get: async () => project } as never,
+      { getDocument: async () => citedDoc, listDocuments: async () => [citedDoc] } as never,
+      { list: async () => [] } as never,
+      { listRuns: async () => [], getRun } as never,
+    );
+    expect((await service.validate("1", "p1", "d1")).runs.invalidRefs).toEqual([]);
+    await expect(service.validate("1", "other", "d1")).rejects.toThrow("文档不存在或不属于当前项目");
+  });
+
+ it("does not match a result number against an unrelated run", async () => {
+    const citedDoc = { ...document, sections: [{ ...document.sections[0], content: "准确率 0.92 [[run:r1]]" }] };
+    const service = new ResearchValidationService(
+      { get: async () => project } as never,
+      { getDocument: async () => citedDoc, listDocuments: async () => [citedDoc] } as never,
+      { list: async () => [] } as never,
+      { listRuns: async () => [run, { ...run, id: "other", stdoutPreview: "0.92" }], getRun: async () => null } as never,
+    );
+    const report = await service.validate("1", "p1", "d1");
+    expect(report.numbers.matched).toBe(0);
+    expect(report.numbers.unmatched).toEqual([{ section: "结果", value: "0.92" }]);
+  });
+
+ it("exposes citation context without claiming that the source supports it", async () => {
+    const doc = documentWith([{ key: "intro", title: "引言", content: "方法有效 [@zhang2024]。" }]);
+    const report = await validationService(doc, [], [{ ...literature[0], verified: true, abstract: "摘要" }]).validate("1", "p1", "d1");
+    expect(report.citationContexts).toEqual([{
+      documentId: "d1", sectionKey: "intro", sectionTitle: "引言", excerpt: "方法有效 [@zhang2024]。",
+      citations: [{ key: "zhang2024", title: "paper", informationLevel: "abstract" }], relation: "unassessed",
+    }]);
+  });
+
  it("detects unverified citations and results without run evidence", async () => {
     const service = new ResearchValidationService(
       { get: async () => project } as never,
@@ -136,7 +178,7 @@ function validationService(
     { get: async () => project } as never,
     { getDocument: async () => doc, listDocuments: async () => [doc] } as never,
     { list: async () => library } as never,
-    { listRuns: async () => runs } as never,
+    { listRuns: async () => runs, getRun: async (_uid: string, _projectId: string, id: string) => runs.find((item) => item.id === id) ?? null } as never,
   );
 }
 
