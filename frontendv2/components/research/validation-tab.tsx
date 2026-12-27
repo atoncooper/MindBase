@@ -64,8 +64,7 @@ export function ValidationTab({ projectId }: { projectId: string }) {
         <div className="space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
                 <p className="max-w-[640px] text-[12px] leading-relaxed text-secondary">
-                    校验会检查稿件引用是否缺失或未核验、记录实验运行是否可复现、结果章节是否带证据引用。
-                    只读检查、不改动任何数据，可随时重复运行。
+                    校验会检查引用条目、实验脚本哈希及结果章节的证据引用。文献条目通过核验不代表它支持具体论断，脚本哈希也不能单独证明实验可复现；请继续核对原文、数据和运行环境。
                 </p>
                 <button
                     type="button"
@@ -88,7 +87,7 @@ export function ValidationTab({ projectId }: { projectId: string }) {
                 <EmptyState
                     icon={ClipboardCheck}
                     title="尚未运行校验"
-                    description="点击「运行校验」后，这里会显示引用、运行可复现性与结果证据引用的检查结果。"
+                    description="点击「运行校验」后，这里会显示引用、脚本哈希与结果证据引用的检查结果。"
                 />
             ) : (
                 <>
@@ -105,7 +104,7 @@ export function ValidationTab({ projectId }: { projectId: string }) {
                             </Pill>
                             <span className="text-[12px] text-secondary">
                                 {report.pass
-                                    ? "所有检查项均通过。"
+                                    ? "已执行的形式检查通过；仍需核对文献内容和实验复现条件。"
                                     : "存在需要处理的问题，详见下方分类。"}
                             </span>
                         </div>
@@ -135,9 +134,9 @@ export function ValidationTab({ projectId }: { projectId: string }) {
                                 共 {report.runs.total} 条记录运行
                             </p>
                             <RefList
-                                label="不可复现运行"
+                                label="成功运行缺少脚本哈希"
                                 items={report.runs.unreproducible}
-                                emptyText="记录运行均可复现。"
+                                emptyText="已检查的成功运行均有脚本哈希；仍需检查数据和环境。"
                             />
                             <RefList
                                 label="无效证据引用"
@@ -158,6 +157,21 @@ export function ValidationTab({ projectId }: { projectId: string }) {
                             />
                         </SurfaceCard>
                     </div>
+
+                    {(report.citationContexts?.length ?? 0) > 0 && (
+                        <SurfaceCard>
+                            <h3 className="text-[13px] font-medium text-foreground">引用上下文（待核对）</h3>
+                            <p className="mt-1 text-[11px] text-tertiary">以下是自动提取的引用所在片段，尚未判断文献是否支持论断。请打开原文核对。</p>
+                            <ul className="mt-2 space-y-2">
+                                {report.citationContexts?.map((item, index) => (
+                                    <li key={`${item.documentId}-${item.sectionKey}-${index}`} className="rounded bg-surface px-2 py-1 text-[11px] text-secondary">
+                                        <p>{item.sectionTitle}：{item.excerpt}</p>
+                                        <p className="mt-1 text-tertiary">{item.citations.map((citation) => `${citation.key}（${citation.informationLevel === "full_text" ? "有全文" : citation.informationLevel === "abstract" ? "仅摘要" : citation.informationLevel === "metadata" ? "仅元数据" : "条目缺失"}）`).join("、")}</p>
+                                    </li>
+                                ))}
+                            </ul>
+                        </SurfaceCard>
+                    )}
 
                     {(report.numbers.unmatched.length > 0 || report.tables.withoutEvidence.length > 0) && (
                         <SurfaceCard>

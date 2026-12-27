@@ -452,6 +452,14 @@ export interface AcademicValidationReport {
         sections: string[];
         withoutEvidence: string[];
     };
+    citationContexts?: Array<{
+        documentId: string;
+        sectionKey: string;
+        sectionTitle: string;
+        excerpt: string;
+        citations: Array<{ key: string; title?: string; informationLevel: "full_text" | "abstract" | "metadata" | "missing" }>;
+        relation: "unassessed";
+    }>;
 }
 
 /** 多 run 对比的图表数据（按指标名做系列）。 */
