@@ -65,4 +65,10 @@ kubectl -n mind-base get pvc data-mysql-0
 - **升级**：备份；在 `kustomization.yaml` 固定目标 `mysql` 镜像 tag（或 digest）；先评估 8.4 小版本兼容；`kubectl apply -k deploy/k8s` 后由 StatefulSet 滚动更新（单副本会短暂中断）；恢复验证后再切换应用。
 - **启动失败**：看 `describe pod`/events；常见为 `mysql-init-sql` 缺失、Secret 缺 `MYSQL_ROOT_PASSWORD`、PVC Pending（SC/节点）、`database1` hostname 不匹配。
 - **认证失败**：检查 Secret 改密与库内是否一致；注意 `MYSQL_USER` 在 `mindbase-defaults` 为 `mind_base`，不得与 Secret/DSN 不一致。
-- **存储告警**：10Gi 初始值偏小，生产按数据量扩容（StatefulSet volumeClaimTemplates 不可原地改；需备份后扩 PVC/重建，或使用支持扩容的 SC）。
+- **存储告警**：监控节点文件系统可用容量。其他存储类型的 PVC 容量与扩容方式以其 StorageClass 为准。
+
+## local-path 容量与初始化失败
+
+Kubernetes PVC 必须填写 storage 请求，没有无限容量的 PVC。local-path 默认使用节点文件系统，PVC 的 10Gi 请求不是对目录实施的硬配额，实际可写容量取决于节点磁盘及文件系统配额。监控节点磁盘并安排集群外备份，磁盘满会影响数据库和节点。你的 StorageClass 如显示 ALLOWVOLUMEEXPANSION=false，不能通过修改 PVC 自动扩容；更换节点或存储前先备份并验证恢复。其他存储提供商的容量语义可能不同。
+
+如果 MySQL 首次初始化中断，保留 PVC 并检查首次和上次启动日志：`kubectl -n mind-base logs mysql-0 --previous --tail=150`。系统表缺失可能表示初始化不完整，不要在未确认数据归属和备份前删除 PVC。修改 mysql-conf 后执行 `kubectl -n mind-base rollout restart statefulset/mysql`，因为 subPath 挂载的 ConfigMap 不会自动更新。

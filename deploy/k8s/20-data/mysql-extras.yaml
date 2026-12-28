@@ -72,12 +72,12 @@ spec:
               readOnly: true
           startupProbe:
             exec:
-              command: ["sh", "-c", "mysqladmin ping -h localhost -u root -p$(MYSQL_ROOT_PASSWORD)"]
+              command: ["sh", "-c", "MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysqladmin ping -h localhost -u root --silent"]
             periodSeconds: 10
             failureThreshold: 12
           readinessProbe:
             exec:
-              command: ["sh", "-c", "mysqladmin ping -h localhost -u root -p$(MYSQL_ROOT_PASSWORD)"]
+              command: ["sh", "-c", "MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysqladmin ping -h localhost -u root --silent"]
             periodSeconds: 10
             failureThreshold: 12
           resources:
@@ -95,4 +95,5 @@ spec:
         accessModes: ["ReadWriteOnce"]
         resources:
           requests:
+            # PVC 请求为必填；local-path 默认不限制目录实际用量。
             storage: 10Gi
