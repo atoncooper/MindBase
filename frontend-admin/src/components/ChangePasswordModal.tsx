@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { App as AntApp, Form, Input, Modal } from "antd";
 import { api } from "../api/client";
 import { setMe, useAuth } from "../auth";
+import { PASSWORD_HINT, passwordPolicyValidator } from "./password-policy";
 
 interface Props {
   /** 首登强制改密：不可关闭，必须改完才能进后台 */
@@ -66,9 +67,10 @@ export default function ChangePasswordModal({ mandatory = false, open, onClose }
         <Form.Item
           name="newPassword"
           label="新密码"
+          extra={PASSWORD_HINT}
           rules={[
             { required: true, message: "请输入新密码" },
-            { min: 6, message: "新密码至少 6 位" },
+            { validator: passwordPolicyValidator(me?.username) },
             { validator: (_, v: string) => (v && v === form.getFieldValue("oldPassword") ? Promise.reject(new Error("新密码不能与当前密码相同")) : Promise.resolve()) },
           ]}
         >

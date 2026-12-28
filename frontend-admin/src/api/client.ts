@@ -1,4 +1,5 @@
 import type {
+  AdminProfile,
   AuditItem,
   LoginResult,
   MeInfo,
@@ -110,6 +111,9 @@ export const api = {
     post<LoginResult>("/api/login", { username, password }),
   logout: () => post<void>("/api/logout"),
   me: () => request<MeInfo>("/api/me"),
+  profile: (userId?: number) => request<AdminProfile>(userId === undefined ? "/api/me/profile" : `/api/console/users/${userId}/profile`),
+  updateProfile: (profile: Partial<Omit<AdminProfile, "username">>, userId?: number) =>
+    request<AdminProfile>(userId === undefined ? "/api/me/profile" : `/api/console/users/${userId}/profile`, { method: "PATCH", body: JSON.stringify(profile) }),
   changePassword: (oldPassword: string, newPassword: string) =>
     post<void>("/api/me/password", { oldPassword, newPassword }),
 

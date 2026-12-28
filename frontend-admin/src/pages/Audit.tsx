@@ -17,6 +17,7 @@ const ACTION_META: Record<string, { label: string; color: string }> = {
   login: { label: "登录", color: "default" },
   logout: { label: "登出", color: "default" },
   change_password: { label: "修改密码", color: "gold" },
+  profile_update: { label: "修改个人资料", color: "blue" },
   // 登录安全事件（失败/新设备/新 IP/会话绑定不匹配）
   login_failed: { label: "登录失败", color: "red" },
   login_new_device: { label: "新设备登录", color: "orange" },
@@ -75,6 +76,7 @@ const ACTION_OPTIONS = [
   { value: "login", label: "登录" },
   { value: "logout", label: "登出" },
   { value: "change_password", label: "修改密码" },
+  { value: "profile_update", label: "修改个人资料" },
   { value: "login_failed", label: "登录失败" },
   { value: "login_new_device", label: "新设备登录" },
   { value: "login_new_ip", label: "新 IP 登录" },
@@ -539,6 +541,7 @@ export default function Audit() {
       },
     },
     { title: "管理员", dataIndex: "admin", width: 130, ellipsis: true },
+    { title: "来源 IP", dataIndex: "clientIp", width: 160, render: (value: string) => value || "未记录" },
     {
       title: "目标",
       key: "target",
