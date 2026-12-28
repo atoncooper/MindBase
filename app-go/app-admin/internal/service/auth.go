@@ -54,6 +54,7 @@ var (
 	ErrLoginAccountDisabled = errors.New("account disabled")
 	ErrLoginAccountInvited  = errors.New("account not activated")
 	ErrLoginAccountLocked   = errors.New("account locked")
+	ErrPasswordUnchanged    = errors.New("新密码不能与当前密码相同")
 )
 
 // dummyPasswordHash equalises the credential-check timing for unknown accounts:
@@ -230,7 +231,7 @@ func (a *AuthService) Login(username, password, ip, userAgent, deviceHash string
 		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
 		a.Fail(ip)
 		a.FailAccount(name)
-		recordAuditBestEffort(truncateRunes(name, 64), "login_failed",
+		recordAuditBestEffort(ip, truncateRunes(name, 64), "login_failed",
 			"ip="+truncateStr(ip, 60)+" device="+devicePrefix(deviceHash)+" reason=invalid_credentials")
 		return nil, "", ErrInvalidCredentials
 	}
@@ -244,14 +245,14 @@ func (a *AuthService) Login(username, password, ip, userAgent, deviceHash string
 	baseDetail := "ip=" + truncateStr(ip, 60) + " device=" + devicePrefix(deviceHash)
 	switch status {
 	case model.AdminStatusDisabled:
-		recordAuditBestEffort(user.Username, "login_blocked", baseDetail+" reason=disabled")
+		recordAuditBestEffort(ip, user.Username, "login_blocked", baseDetail+" reason=disabled")
 		return nil, "", ErrLoginAccountDisabled
 	case model.AdminStatusInvited:
-		recordAuditBestEffort(user.Username, "login_blocked", baseDetail+" reason=invited")
+		recordAuditBestEffort(ip, user.Username, "login_blocked", baseDetail+" reason=invited")
 		return nil, "", ErrLoginAccountInvited
 	}
 	if user.LockedUntil != nil && user.LockedUntil.After(time.Now()) {
-		recordAuditBestEffort(user.Username, "login_blocked", baseDetail+" reason=locked")
+		recordAuditBestEffort(ip, user.Username, "login_blocked", baseDetail+" reason=locked")
 		return nil, "", ErrLoginAccountLocked
 	}
 	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) != nil {
@@ -264,12 +265,12 @@ func (a *AuthService) Login(username, password, ip, userAgent, deviceHash string
 				until := time.Now().Add(accountLockDuration)
 				if lockErr := repo.LockAccount(user.ID, until); lockErr == nil {
 					detail += " locked=15m"
-					recordAuditBestEffort(user.Username, "account_lock",
+					recordAuditBestEffort(ip, user.Username, "account_lock",
 						"failed="+strconv.Itoa(failures)+" locked_until="+until.Format(time.RFC3339))
 				}
 			}
 		}
-		recordAuditBestEffort(user.Username, "login_failed", detail)
+		recordAuditBestEffort(ip, user.Username, "login_failed", detail)
 		return nil, "", ErrInvalidCredentials
 	}
 	a.Reset(ip)
@@ -294,7 +295,7 @@ func (a *AuthService) Login(username, password, ip, userAgent, deviceHash string
 	// they are resolved before the current login row is written; the login
 	// entry itself closes the sequence.
 	a.alertNewDeviceOrIP(user.Username, ip, deviceHash)
-	recordAuditBestEffort(user.Username, "login", loginDetail(ip, deviceHash, userAgent))
+	recordAuditBestEffort(ip, user.Username, "login", loginDetail(ip, deviceHash, userAgent))
 	return user, token, nil
 }
 
@@ -324,23 +325,33 @@ func (a *AuthService) Logout(username, token, ip string) error {
 		return err
 	}
 	detail := "ip=" + truncateStr(ip, 60)
-	return repo.RecordAudit(username, "logout", "", "", detail)
+	return repo.RecordAuditWithIP(ip, username, "logout", "", "", detail)
 }
 
 // ChangePassword validates the old password, enforces a minimum length and
 // clears must_change_password. Allowed for ANY logged-in account regardless of
 // role: the admin-only gate covers moderation writes, not password changes.
-func (a *AuthService) ChangePassword(user *model.AdminUser, oldPassword, newPassword string) error {
+func (a *AuthService) ChangePassword(user *model.AdminUser, oldPassword, newPassword string, requestInfo ...string) error {
 	if len(newPassword) < 8 {
 		return repo.ErrWeakPassword
 	}
 	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(oldPassword)) != nil {
 		return repo.ErrWrongOldPass
 	}
-	if err := repo.SetUserPassword(user.ID, newPassword, true); err != nil {
+	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(newPassword)) == nil {
+		return ErrPasswordUnchanged
+	}
+	if err := ValidatePasswordPolicy(user.Username, newPassword); err != nil {
 		return err
 	}
-	return repo.RecordAudit(user.Username, "change_password", "", "", "self password change")
+	ip, token := "", ""
+	if len(requestInfo) > 0 {
+		ip = requestInfo[0]
+	}
+	if len(requestInfo) > 1 {
+		token = requestInfo[1]
+	}
+	return repo.ChangeOwnPassword(user, newPassword, token, ip)
 }
 
 // TTLSeconds is used for the cookie Max-Age.
@@ -369,17 +380,17 @@ func (a *AuthService) alertNewDeviceOrIP(username, ip, deviceHash string) {
 	if deviceHash != "" {
 		seen, err := repo.HasAuditDetail(username, "login", "device="+devicePrefix(deviceHash)+" ua=")
 		if err == nil && !seen {
-			recordAuditBestEffort(username, "login_new_device", detail)
+			recordAuditBestEffort(ip, username, "login_new_device", detail)
 		}
 	}
 	seen, err := repo.HasAuditDetail(username, "login", "ip="+truncateStr(ip, 60)+" device=")
 	if err == nil && !seen {
-		recordAuditBestEffort(username, "login_new_ip", detail)
+		recordAuditBestEffort(ip, username, "login_new_ip", detail)
 	}
 }
 
-func recordAuditBestEffort(adminName, action, detail string) {
-	if err := repo.RecordAudit(adminName, action, "", "", detail); err != nil {
+func recordAuditBestEffort(ip, adminName, action, detail string) {
+	if err := repo.RecordAuditWithIP(ip, adminName, action, "", "", detail); err != nil {
 		slog.Warn("[AUTH] audit write failed", "action", action, "err", err)
 	}
 }

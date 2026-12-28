@@ -79,7 +79,7 @@ func (r *Router) apiCreateMcpKey(c *gin.Context) {
 		detail(c, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	result, err := r.mcpKeys.Create(operatorOf(c), req)
+	result, err := r.mcpKeys.WithAuditContext(c.Request.Context()).Create(operatorOf(c), req)
 	if err != nil {
 		mcpKeyError(c, err, "create mcp key")
 		return
@@ -94,7 +94,7 @@ func (r *Router) apiUpdateMcpKey(c *gin.Context) {
 		detail(c, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	result, err := r.mcpKeys.Update(operatorOf(c), c.Param("keyId"), req)
+	result, err := r.mcpKeys.WithAuditContext(c.Request.Context()).Update(operatorOf(c), c.Param("keyId"), req)
 	if err != nil {
 		mcpKeyError(c, err, "update mcp key")
 		return
@@ -104,7 +104,7 @@ func (r *Router) apiUpdateMcpKey(c *gin.Context) {
 
 // apiDisableMcpKey POST /api/mcp-keys/:keyId/disable.
 func (r *Router) apiDisableMcpKey(c *gin.Context) {
-	result, err := r.mcpKeys.Disable(operatorOf(c), c.Param("keyId"))
+	result, err := r.mcpKeys.WithAuditContext(c.Request.Context()).Disable(operatorOf(c), c.Param("keyId"))
 	if err != nil {
 		mcpKeyError(c, err, "disable mcp key")
 		return
@@ -114,7 +114,7 @@ func (r *Router) apiDisableMcpKey(c *gin.Context) {
 
 // apiEnableMcpKey POST /api/mcp-keys/:keyId/enable.
 func (r *Router) apiEnableMcpKey(c *gin.Context) {
-	result, err := r.mcpKeys.Enable(operatorOf(c), c.Param("keyId"))
+	result, err := r.mcpKeys.WithAuditContext(c.Request.Context()).Enable(operatorOf(c), c.Param("keyId"))
 	if err != nil {
 		mcpKeyError(c, err, "enable mcp key")
 		return
@@ -130,7 +130,7 @@ func (r *Router) apiRevokeMcpKey(c *gin.Context) {
 	if !bindOptionalJSON(c, &req) {
 		return
 	}
-	result, err := r.mcpKeys.Revoke(operatorOf(c), c.Param("keyId"), req.Reason)
+	result, err := r.mcpKeys.WithAuditContext(c.Request.Context()).Revoke(operatorOf(c), c.Param("keyId"), req.Reason)
 	if err != nil {
 		mcpKeyError(c, err, "revoke mcp key")
 		return
@@ -145,7 +145,7 @@ func (r *Router) apiRotateMcpKey(c *gin.Context) {
 	if !bindOptionalJSON(c, &req) {
 		return
 	}
-	result, err := r.mcpKeys.Rotate(operatorOf(c), c.Param("keyId"), req)
+	result, err := r.mcpKeys.WithAuditContext(c.Request.Context()).Rotate(operatorOf(c), c.Param("keyId"), req)
 	if err != nil {
 		mcpKeyError(c, err, "rotate mcp key")
 		return
@@ -222,7 +222,7 @@ func (r *Router) apiCreatePersonalMcpKey(c *gin.Context) {
 		detail(c, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	result, err := r.mcpKeys.CreatePersonal(uid, req)
+	result, err := r.mcpKeys.WithAuditContext(c.Request.Context()).CreatePersonal(uid, req)
 	if err != nil {
 		mcpKeyError(c, err, "create personal mcp key")
 		return
@@ -247,7 +247,7 @@ func (r *Router) apiUpdatePersonalMcpKey(c *gin.Context) {
 		detail(c, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	result, err := r.mcpKeys.UpdatePersonal(uid, c.Param("keyId"), req)
+	result, err := r.mcpKeys.WithAuditContext(c.Request.Context()).UpdatePersonal(uid, c.Param("keyId"), req)
 	if err != nil {
 		mcpKeyError(c, err, "update personal mcp key")
 		return
@@ -270,7 +270,7 @@ func (r *Router) apiRotatePersonalMcpKey(c *gin.Context) {
 	if !bindOptionalJSON(c, &req) {
 		return
 	}
-	result, err := r.mcpKeys.RotatePersonal(uid, c.Param("keyId"), req)
+	result, err := r.mcpKeys.WithAuditContext(c.Request.Context()).RotatePersonal(uid, c.Param("keyId"), req)
 	if err != nil {
 		mcpKeyError(c, err, "rotate personal mcp key")
 		return
@@ -295,7 +295,7 @@ func (r *Router) apiRevokePersonalMcpKey(c *gin.Context) {
 	if !bindOptionalJSON(c, &req) {
 		return
 	}
-	result, err := r.mcpKeys.RevokePersonal(uid, c.Param("keyId"), req.Reason)
+	result, err := r.mcpKeys.WithAuditContext(c.Request.Context()).RevokePersonal(uid, c.Param("keyId"), req.Reason)
 	if err != nil {
 		mcpKeyError(c, err, "revoke personal mcp key")
 		return
@@ -363,7 +363,7 @@ func (r *Router) apiIssueMcpKey(c *gin.Context) {
 		detail(c, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	result, err := r.mcpKeys.Create(internalMcpIssueActor(c.GetHeader("X-Operator")), req)
+	result, err := r.mcpKeys.WithAuditContext(c.Request.Context()).Create(internalMcpIssueActor(c.GetHeader("X-Operator")), req)
 	if err != nil {
 		mcpKeyError(c, err, "issue mcp key")
 		return

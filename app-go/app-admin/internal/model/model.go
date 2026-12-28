@@ -44,10 +44,13 @@ type AdminUser struct {
 	UpdatedAt          *time.Time `gorm:"column:updated_at"`
 
 	DisplayName       string     `gorm:"column:display_name;type:varchar(64);not null;default:''"`
+	Avatar            string     `gorm:"column:avatar;type:longtext"`
 	Email             *string    `gorm:"column:email;type:varchar(255);uniqueIndex:uq_admin_user_email"`
 	Phone             string     `gorm:"column:phone;type:varchar(32);not null;default:''"`
 	Department        string     `gorm:"column:department;type:varchar(64);not null;default:''"`
 	Title             string     `gorm:"column:title;type:varchar(64);not null;default:''"`
+	Location          string     `gorm:"column:location;type:varchar(128);not null;default:''"`
+	Bio               string     `gorm:"column:bio;type:varchar(255);not null;default:''"`
 	Status            string     `gorm:"column:status;type:varchar(16);not null;default:active"`
 	PasswordUpdatedAt *time.Time `gorm:"column:password_updated_at"`
 	FailedLogins      int        `gorm:"column:failed_logins;not null;default:0"`
@@ -85,6 +88,7 @@ type AdminAudit struct {
 	TargetType *string    `gorm:"column:target_type;type:varchar(32)"`
 	TargetID   *string    `gorm:"column:target_id;type:varchar(64)"`
 	Detail     *string    `gorm:"column:detail;type:varchar(500)"`
+	ClientIP   *string    `gorm:"column:client_ip;type:varchar(64)"`
 	CreatedAt  *time.Time `gorm:"column:created_at"`
 }
 

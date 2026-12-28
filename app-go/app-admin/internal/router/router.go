@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 
+	"app-admin/internal/auditcontext"
 	"app-admin/internal/config"
 	"app-admin/internal/infra/mysql"
 	"app-admin/internal/logger"
@@ -145,6 +146,11 @@ func New(cfg *config.Config, deps Deps) *gin.Engine {
 	_ = e.SetTrustedProxies(nil)
 	e.Use(logger.GinLogger())
 	e.Use(logger.GinRecovery())
+	e.Use(func(c *gin.Context) {
+		ip := clientIP(c, trustedProxies)
+		c.Request = c.Request.WithContext(auditcontext.WithClientIP(c.Request.Context(), ip))
+		c.Next()
+	})
 	e.Use(securityHeaders())
 	e.Use(ipAllowlistMiddleware(cfg.Security.IPAllowlist))
 	e.Use(corsMiddleware(cfg.Security.CORS.AllowOrigins, trustedProxies))
@@ -195,6 +201,8 @@ func (r *Router) registerRoutes(e *gin.Engine) {
 	api := e.Group("/api", r.sessionGate())
 	api.POST("/logout", r.apiLogout)
 	api.GET("/me", r.apiMe)
+	api.GET("/me/profile", r.apiGetProfile)
+	api.PATCH("/me/profile", r.apiUpdateProfile)
 	api.POST("/me/password", r.apiChangePassword) // any logged-in account
 	api.GET("/users", r.apiListUsers)             // viewer+
 	api.GET("/users/:uid", r.apiUserDetail)       // viewer+

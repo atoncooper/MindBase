@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"app-admin/internal/auditcontext"
 	"app-admin/internal/dto"
 	"app-admin/internal/repo"
 	"app-admin/internal/service"
@@ -297,7 +298,7 @@ func (r *Router) apiPayProductCreate(c *gin.Context) {
 	if operator == "" {
 		return
 	}
-	item, err := r.products.Create(operator, req)
+	item, err := r.products.WithAuditContext(c.Request.Context()).Create(operator, req)
 	if err != nil {
 		productError(c, err, "pay product create")
 		return
@@ -324,7 +325,7 @@ func (r *Router) apiPayProductUpdate(c *gin.Context) {
 	if operator == "" {
 		return
 	}
-	item, err := r.products.Update(operator, id, req)
+	item, err := r.products.WithAuditContext(c.Request.Context()).Update(operator, id, req)
 	if err != nil {
 		productError(c, err, "pay product update")
 		return
@@ -350,7 +351,7 @@ func (r *Router) apiPayProductDelete(c *gin.Context) {
 	if operator == "" {
 		return
 	}
-	res, err := r.products.Delete(operator, id)
+	res, err := r.products.WithAuditContext(c.Request.Context()).Delete(operator, id)
 	if err != nil {
 		productError(c, err, "pay product delete")
 		return
@@ -436,7 +437,7 @@ func (r *Router) apiPayAiQuotaUpdate(c *gin.Context) {
 		detail(c, http.StatusUnauthorized, "operator identity missing")
 		return
 	}
-	result, err := r.quotaPlans.Update(operator, req)
+	result, err := r.quotaPlans.WithAuditContext(c.Request.Context()).Update(operator, req)
 	if err != nil {
 		var qe *service.PayAiQuotaError
 		if errors.As(err, &qe) {
@@ -462,7 +463,7 @@ func (r *Router) apiPayAiQuotaReset(c *gin.Context) {
 		detail(c, http.StatusUnauthorized, "operator identity missing")
 		return
 	}
-	result, err := r.quotaPlans.Reset(operator)
+	result, err := r.quotaPlans.WithAuditContext(c.Request.Context()).Reset(operator)
 	if err != nil {
 		payQuotaError(c, err, "pay ai quota reset")
 		return
@@ -500,7 +501,7 @@ func (r *Router) apiPayAiQuotaPolicyUpdate(c *gin.Context) {
 		detail(c, http.StatusUnauthorized, "operator identity missing")
 		return
 	}
-	result, err := r.quotaPlans.UpdatePolicy(operator, req)
+	result, err := r.quotaPlans.WithAuditContext(c.Request.Context()).UpdatePolicy(operator, req)
 	if err != nil {
 		payQuotaError(c, err, "pay ai quota policy update")
 		return
@@ -520,7 +521,7 @@ func (r *Router) apiPayAiQuotaPolicyReset(c *gin.Context) {
 		detail(c, http.StatusUnauthorized, "operator identity missing")
 		return
 	}
-	result, err := r.quotaPlans.ResetPolicy(operator)
+	result, err := r.quotaPlans.WithAuditContext(c.Request.Context()).ResetPolicy(operator)
 	if err != nil {
 		payQuotaError(c, err, "pay ai quota policy reset")
 		return
@@ -558,7 +559,7 @@ func (r *Router) apiPayTierResourceQuotasUpdate(c *gin.Context) {
 		detail(c, http.StatusUnauthorized, "operator identity missing")
 		return
 	}
-	result, err := r.quotaPlans.UpdateTierResources(operator, req)
+	result, err := r.quotaPlans.WithAuditContext(c.Request.Context()).UpdateTierResources(operator, req)
 	if err != nil {
 		payQuotaError(c, err, "pay tier resource quotas update")
 		return
@@ -578,7 +579,7 @@ func (r *Router) apiPayTierResourceQuotasReset(c *gin.Context) {
 		detail(c, http.StatusUnauthorized, "operator identity missing")
 		return
 	}
-	result, err := r.quotaPlans.ResetTierResources(operator)
+	result, err := r.quotaPlans.WithAuditContext(c.Request.Context()).ResetTierResources(operator)
 	if err != nil {
 		payQuotaError(c, err, "pay tier resource quotas reset")
 		return
@@ -650,7 +651,7 @@ func (r *Router) apiPayGrant(c *gin.Context) {
 		return
 	}
 
-	res, err := r.grants.Grant(c.Request.Context(), operator, uid, req.DurationDays, reason, tier)
+	res, err := r.grants.WithAuditContext(c.Request.Context()).Grant(c.Request.Context(), operator, uid, req.DurationDays, reason, tier)
 	if err != nil {
 		var quota *service.DailyQuotaError
 		if errors.As(err, &quota) {
@@ -744,7 +745,7 @@ func (r *Router) apiRefundAction(c *gin.Context, confirm bool) {
 	if reason != "" {
 		auditDetail += " reason=" + reason
 	}
-	if err := repo.RecordAudit(operator, action, "pay_refund", orderNo, auditDetail); err != nil {
+	if err := repo.RecordAuditWithIP(auditcontext.ClientIP(c.Request.Context()), operator, action, "pay_refund", orderNo, auditDetail); err != nil {
 		slog.Error("[PAY_REFUND] admin_audit write failed after app-pay decision", "order_no", orderNo, "err", err)
 	}
 	if r.payAudit != nil {

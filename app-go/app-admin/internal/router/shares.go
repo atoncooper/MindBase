@@ -89,7 +89,7 @@ func (r *Router) apiPreviewShareFile(c *gin.Context) {
 		return
 	}
 	admin, _ := identityOf(c)
-	grant, err := r.shares.Preview(admin.Username, shareID, fileID)
+	grant, err := r.shares.WithAuditContext(c.Request.Context()).Preview(admin.Username, shareID, fileID)
 	switch {
 	case errors.Is(err, service.ErrShareNotFound):
 		detail(c, http.StatusNotFound, "share not found")
@@ -122,7 +122,7 @@ func (r *Router) apiBan(c *gin.Context) {
 	var req moderationRequest
 	_ = c.ShouldBindJSON(&req)
 	admin, _ := identityOf(c)
-	if err := r.shares.Ban(admin.Username, id, req.Reason); err != nil {
+	if err := r.shares.WithAuditContext(c.Request.Context()).Ban(admin.Username, id, req.Reason); err != nil {
 		r.moderateFailed(c, err)
 		return
 	}
@@ -137,7 +137,7 @@ func (r *Router) apiUnban(c *gin.Context) {
 	var req moderationRequest
 	_ = c.ShouldBindJSON(&req)
 	admin, _ := identityOf(c)
-	if err := r.shares.Unban(admin.Username, id, req.Reason); err != nil {
+	if err := r.shares.WithAuditContext(c.Request.Context()).Unban(admin.Username, id, req.Reason); err != nil {
 		r.moderateFailed(c, err)
 		return
 	}
@@ -152,7 +152,7 @@ func (r *Router) apiApprove(c *gin.Context) {
 	var req moderationRequest
 	_ = c.ShouldBindJSON(&req)
 	admin, _ := identityOf(c)
-	if err := r.shares.Approve(admin.Username, id, req.Reason); err != nil {
+	if err := r.shares.WithAuditContext(c.Request.Context()).Approve(admin.Username, id, req.Reason); err != nil {
 		r.moderateFailed(c, err)
 		return
 	}

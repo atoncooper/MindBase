@@ -153,7 +153,7 @@ func (r *Router) dropMismatchedSession(c *gin.Context, token string, bundle *rep
 	action, ip, fingerprint string) {
 	_ = repo.DeleteSession(token)
 	detailText := "ip=" + truncateStr(ip, 60) + " device=" + devicePrefix(fingerprint)
-	_ = repo.RecordAudit(bundle.User.Username, action, "session",
+	_ = repo.RecordAuditWithIP(ip, bundle.User.Username, action, "session",
 		strconv.FormatInt(bundle.User.ID, 10), detailText)
 	clearSessionCookie(c, r.sessionCookieSecure(c))
 	detail(c, http.StatusUnauthorized, "login required")
@@ -321,12 +321,15 @@ func (r *Router) apiChangePassword(c *gin.Context) {
 		c.Abort()
 		return
 	}
-	if err := r.auth.ChangePassword(user, req.OldPassword, req.NewPassword); err != nil {
+	token, _ := c.Cookie(sessionCookie)
+	if err := r.auth.ChangePassword(user, req.OldPassword, req.NewPassword, r.clientIP(c), token); err != nil {
 		switch {
 		case errors.Is(err, repo.ErrWrongOldPass):
 			detail(c, http.StatusBadRequest, "old password incorrect")
 		case errors.Is(err, repo.ErrWeakPassword):
 			detail(c, http.StatusBadRequest, "new password must be at least 8 characters")
+		case errors.Is(err, service.ErrPasswordLength), errors.Is(err, service.ErrPasswordClasses), errors.Is(err, service.ErrPasswordSameAsUser), errors.Is(err, service.ErrPasswordUnchanged):
+			detail(c, http.StatusBadRequest, err.Error())
 		default:
 			serverError(c, err, "change password")
 		}

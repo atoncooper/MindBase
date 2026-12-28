@@ -8,6 +8,7 @@ import Accounts from "./pages/Accounts";
 import Activation from "./pages/Activation";
 import Audit from "./pages/Audit";
 import Login from "./pages/Login";
+import Profile from "./pages/Profile";
 import McpKeys from "./pages/McpKeys";
 import Sandbox from "./pages/Sandbox";
 import Shares from "./pages/Shares";
@@ -52,6 +53,7 @@ export default function App() {
           <Route index element={<Navigate to="/shares" replace />} />
           <Route path="shares" element={<Shares />} />
           <Route path="users" element={<Users />} />
+          <Route path="profile" element={<Profile />} />
           <Route path="sandbox" element={<Sandbox />} />
           {/* 支付运营 */}
           <Route path="pay/orders" element={<PayOrders />} />

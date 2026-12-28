@@ -16,7 +16,7 @@ export const ROLE_META: Record<AdminRole, RoleMeta> = {
     label: "超级管理员",
     code: "admin",
     color: "blue",
-    description: "拥有全部读写权限，并可管理控制台账户、角色与 MCP Key 生命周期。",
+    description: "唯一的最高权限管理员，拥有全部读写权限，并可管理其他控制台账户与角色。",
     scope: [
       "分享审核（封杀 / 解封 / 放行）与受控内容预览",
       "支付运营：SKU、会员额度、补偿开通、退款复核",
@@ -72,11 +72,11 @@ export const ROLE_META: Record<AdminRole, RoleMeta> = {
     ],
   },
   viewer: {
-    label: "只读观察员",
+    label: "普通管理员（只读）",
     code: "viewer",
     color: "default",
-    description: "只读访问管理台全部列表、详情与审计日志，不能执行任何写操作。",
-    scope: ["查看分享 / 用户 / 沙箱 / 支付 / 会员额度 / 审计日志", "不能写任何业务数据或账户"],
+    description: "只读访问后台，可修改自己的资料和密码；业务写权限由模块管理员承担。",
+    scope: ["查看分享 / 用户 / 沙箱 / 支付 / 会员额度 / 审计日志", "修改自己的资料和密码", "不能写业务数据或管理其他账户"],
   },
 };
 

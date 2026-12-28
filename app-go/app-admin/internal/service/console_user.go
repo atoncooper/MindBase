@@ -53,6 +53,7 @@ var (
 	ErrCannotDisableSelf       = errors.New("不能停用自己的账户")
 	ErrCannotChangeOwnRole     = errors.New("不能修改自己的角色")
 	ErrLastAdmin               = errors.New("不能移除最后一个管理员")
+	ErrSingleSuperAdmin        = errors.New("超级管理员有且仅有一个，不能新建或提升其他超级管理员")
 	ErrAccountDisabled         = errors.New("账户已停用，请先启用")
 	ErrAccountInvited          = errors.New("账户尚未激活，请使用激活链接")
 )
@@ -66,12 +67,21 @@ const (
 
 // ConsoleUserService owns the account-management rules.
 type ConsoleUserService struct {
-	record AuditRecorder
+	record          AuditRecorder
+	productionAudit bool
 }
 
 // NewConsoleUserService wires the production admin_audit recorder.
 func NewConsoleUserService() *ConsoleUserService {
-	return &ConsoleUserService{record: repo.RecordAudit}
+	return &ConsoleUserService{record: repo.RecordAudit, productionAudit: true}
+}
+
+func (s *ConsoleUserService) WithAuditIP(ip string) *ConsoleUserService {
+	copy := *s
+	if s.productionAudit {
+		copy.record = withAuditIP(ip)
+	}
+	return &copy
 }
 
 // NewConsoleUserServiceWithAudit is the test seam.
@@ -121,6 +131,9 @@ func (s *ConsoleUserService) Create(actor string, req dto.ConsoleUserCreateReque
 	}
 	if !repo.IsValidAdminRole(role) {
 		return nil, ErrConsoleInvalidRole
+	}
+	if role == repo.RoleAdmin {
+		return nil, ErrSingleSuperAdmin
 	}
 	mode := strings.TrimSpace(req.Mode)
 	if mode == "" {
@@ -308,6 +321,9 @@ func (s *ConsoleUserService) Update(actor string, actorID, id int64, req dto.Con
 		role := strings.TrimSpace(*req.Role)
 		if !repo.IsValidAdminRole(role) {
 			return ErrConsoleInvalidRole
+		}
+		if role == repo.RoleAdmin && target.Role != repo.RoleAdmin {
+			return ErrSingleSuperAdmin
 		}
 		if id == actorID {
 			return ErrCannotChangeOwnRole

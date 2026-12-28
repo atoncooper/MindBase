@@ -27,6 +27,8 @@ func (r *Router) registerConsoleUserRoutes(api *gin.RouterGroup) {
 	group.GET("", r.apiConsoleListUsers)
 	group.POST("", r.apiConsoleCreateUser)
 	group.PATCH("/:id", r.apiConsoleUpdateUser)
+	group.GET("/:id/profile", r.apiGetManagedProfile)
+	group.PATCH("/:id/profile", r.apiUpdateManagedProfile)
 	group.POST("/:id/status", r.apiConsoleSetStatus)
 	group.POST("/:id/unlock", r.apiConsoleUnlock)
 	group.POST("/:id/invite", r.apiConsoleInvite)
@@ -52,7 +54,7 @@ func (r *Router) apiConsoleCreateUser(c *gin.Context) {
 		detail(c, http.StatusBadRequest, "请求体格式不正确")
 		return
 	}
-	result, err := r.console.Create(operatorOf(c), req)
+	result, err := r.console.WithAuditContext(c.Request.Context()).Create(operatorOf(c), req)
 	if err != nil {
 		consoleUserError(c, err, "console user create")
 		return
@@ -76,7 +78,7 @@ func (r *Router) apiConsoleUpdateUser(c *gin.Context) {
 		detail(c, http.StatusBadRequest, "请求体格式不正确")
 		return
 	}
-	if err := r.console.Update(me.Username, me.UserID, id, req); err != nil {
+	if err := r.console.WithAuditContext(c.Request.Context()).Update(me.Username, me.UserID, id, req); err != nil {
 		consoleUserError(c, err, "console user update")
 		return
 	}
@@ -103,7 +105,7 @@ func (r *Router) apiConsoleSetStatus(c *gin.Context) {
 		detail(c, http.StatusBadRequest, "请求体格式不正确")
 		return
 	}
-	if err := r.console.SetStatus(me.Username, me.UserID, id, req.Status, req.Reason); err != nil {
+	if err := r.console.WithAuditContext(c.Request.Context()).SetStatus(me.Username, me.UserID, id, req.Status, req.Reason); err != nil {
 		consoleUserError(c, err, "console user status")
 		return
 	}
@@ -117,7 +119,7 @@ func (r *Router) apiConsoleUnlock(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := r.console.Unlock(operatorOf(c), id); err != nil {
+	if err := r.console.WithAuditContext(c.Request.Context()).Unlock(operatorOf(c), id); err != nil {
 		consoleUserError(c, err, "console user unlock")
 		return
 	}
@@ -131,7 +133,7 @@ func (r *Router) apiConsoleInvite(c *gin.Context) {
 	if !ok {
 		return
 	}
-	result, err := r.console.Invite(operatorOf(c), id)
+	result, err := r.console.WithAuditContext(c.Request.Context()).Invite(operatorOf(c), id)
 	if err != nil {
 		consoleUserError(c, err, "console user invite")
 		return
@@ -146,7 +148,7 @@ func (r *Router) apiConsoleRevokeSessions(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := r.console.RevokeSessions(operatorOf(c), id); err != nil {
+	if err := r.console.WithAuditContext(c.Request.Context()).RevokeSessions(operatorOf(c), id); err != nil {
 		consoleUserError(c, err, "console user sessions")
 		return
 	}
@@ -168,7 +170,7 @@ func (r *Router) apiConsoleResetPassword(c *gin.Context) {
 		detail(c, http.StatusBadRequest, "请求体格式不正确")
 		return
 	}
-	if err := r.console.ResetPassword(operatorOf(c), id, req.Password); err != nil {
+	if err := r.console.WithAuditContext(c.Request.Context()).ResetPassword(operatorOf(c), id, req.Password); err != nil {
 		consoleUserError(c, err, "console user password reset")
 		return
 	}
@@ -187,7 +189,7 @@ func (r *Router) apiConsoleDeleteUser(c *gin.Context) {
 		detail(c, http.StatusUnauthorized, "login required")
 		return
 	}
-	if err := r.console.Delete(me.UserID, me.Username, id); err != nil {
+	if err := r.console.WithAuditContext(c.Request.Context()).Delete(me.UserID, me.Username, id); err != nil {
 		consoleUserError(c, err, "console user delete")
 		return
 	}
@@ -206,6 +208,8 @@ func consoleUserError(c *gin.Context, err error, what string) {
 		detail(c, http.StatusConflict, "用户名已存在")
 	case errors.Is(err, repo.ErrEmailExists):
 		detail(c, http.StatusConflict, "邮箱已被使用")
+	case errors.Is(err, service.ErrSingleSuperAdmin):
+		detail(c, http.StatusConflict, err.Error())
 	case errors.Is(err, service.ErrConsoleInvalidUsername),
 		errors.Is(err, service.ErrConsoleReservedUsername),
 		errors.Is(err, service.ErrConsoleInvalidEmail),

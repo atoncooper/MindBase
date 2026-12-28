@@ -110,17 +110,28 @@ func hashPassword(password string) (string, error) {
 	return string(hash), nil
 }
 
-// EnsureSeedAdmin inserts the configured seed account only when that username
-// is missing (never overwrites an existing row — same semantics as
-// app-pay-admin). must_change_password=1 forces a first-login password change
-// via POST /api/me/password.
+// EnsureSeedAdmin preserves an existing unique active super administrator,
+// even when the configured seed username has changed.
 func EnsureSeedAdmin(username, password string) error {
+	var admins []model.AdminUser
+	if err := mysql.DB.Where("role = ?", RoleAdmin).Find(&admins).Error; err != nil {
+		return err
+	}
+	if len(admins) > 1 {
+		return fmt.Errorf("存在多个超级管理员，请先确定唯一管理员")
+	}
+	if len(admins) == 1 {
+		if admins[0].Status != "" && admins[0].Status != model.AdminStatusActive {
+			return fmt.Errorf("唯一超级管理员未启用，请先恢复该账户")
+		}
+		return nil
+	}
 	existing, err := GetUserByUsername(username)
 	if err != nil {
 		return err
 	}
 	if existing != nil {
-		return nil
+		return fmt.Errorf("没有超级管理员，且初始账户名已被普通账户占用")
 	}
 	hash, err := hashPassword(password)
 	if err != nil {
@@ -187,8 +198,7 @@ func containsUniqueViolation(err error) bool {
 
 // ── console account management (admin-only /api/console/users) ───────────
 
-// ListAdminUsers returns every console account ordered by username (the
-// /api/console/users contract: username ASC).
+// ListAdminUsers returns every console account ordered by username (the /api/console/users contract: username ASC).
 func ListAdminUsers() ([]model.AdminUser, error) {
 	var users []model.AdminUser
 	if err := mysql.DB.Order("username ASC").Find(&users).Error; err != nil {

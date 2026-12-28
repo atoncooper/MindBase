@@ -43,7 +43,14 @@ func (e *PayAiQuotaError) Error() string { return e.Msg }
 
 // PayAiQuotaService reads and validates the four tier rows + reference price.
 type PayAiQuotaService struct {
-	audit *PayAudit
+	audit   *PayAudit
+	auditIP string
+}
+
+func (s *PayAiQuotaService) WithAuditIP(ip string) *PayAiQuotaService {
+	copy := *s
+	copy.auditIP = ip
+	return &copy
 }
 
 // NewPayAiQuotaService wires the fund-adjacent JSONL sink (nil = tests/disabled).
@@ -157,7 +164,7 @@ func (s *PayAiQuotaService) recordAudit(operator string, before, after *dto.PayA
 		operator = "system"
 	}
 	detail := truncateUTF8Bytes("before="+aiQuotaSnapshot(before)+" after="+aiQuotaSnapshot(after), 500)
-	if err := repo.RecordAudit(operator, "pay_ai_quota_update", "pay_ai_quota", "plans", detail); err != nil {
+	if err := repo.RecordAuditWithIP(s.auditIP, operator, "pay_ai_quota_update", "pay_ai_quota", "plans", detail); err != nil {
 		slog.Error("[PAY_AI_QUOTA] admin_audit write failed after quota write",
 			"operator", operator, "err", err)
 	}

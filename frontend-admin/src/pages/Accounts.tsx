@@ -39,6 +39,7 @@ import type { AdminRole } from "../api/types";
 import { useAuth } from "../auth";
 import { formatTime } from "../components/format";
 import InfoNotice from "../components/InfoNotice";
+import ProfileModal from "../components/ProfileModal";
 import { PASSWORD_HINT, passwordPolicyValidator } from "../components/password-policy";
 import {
   canManageAccounts,
@@ -171,6 +172,7 @@ export default function Accounts() {
 
   // 编辑
   const [editTarget, setEditTarget] = useState<ConsoleUserItem | null>(null);
+  const [profileTarget, setProfileTarget] = useState<ConsoleUserItem | null>(null);
 
   // 状态切换
   const [statusTarget, setStatusTarget] = useState<StatusTarget | null>(null);
@@ -423,6 +425,7 @@ export default function Accounts() {
     const isSelf = row.username === me?.username;
     const items: MenuProps["items"] = [
       { key: "invite", label: "重新邀请" },
+      { key: "profile", label: "管理头像和基本资料" },
       { key: "reset-password", label: "重置密码" },
       { key: "revoke-sessions", label: "撤销全部会话" },
       ...(effectiveStatus(row) === "locked" ? [{ key: "unlock", label: "解锁账户" }] : []),
@@ -434,6 +437,7 @@ export default function Accounts() {
       onClick: ({ key, domEvent }) => {
         domEvent.stopPropagation();
         if (key === "invite") regenerateInvite(row);
+        if (key === "profile") setProfileTarget(row);
         if (key === "reset-password") {
           setResetTarget(row);
           passwordForm.resetFields();
@@ -637,7 +641,7 @@ export default function Accounts() {
         persistKey="accounts-intro"
         style={{ marginBottom: 16 }}
         message="控制台账户（企业版）"
-        description="支持邀请激活 / 直接设密码两种开户方式，按角色细分权限（超级管理员 / 内容审核员 / 支付运营 / 沙箱运维 / MCP Key 管理 / 只读观察员）。支持档案与角色维护、启用停用（原因入审计）、失败登录解锁、会话吊销、邀请重发与密码重置；不能删除当前登录账户或最后一个超级管理员。"
+        description="超级管理员有且仅有一个，负责管理其他账户；普通管理员默认只读，可按需设置模块管理员。支持邀请激活、档案维护、启停、解锁、会话吊销与密码重置。"
       />
 
       <Space wrap style={{ marginBottom: 16 }}>
@@ -755,7 +759,7 @@ export default function Accounts() {
               <Input placeholder="选填" autoComplete="off" />
             </Form.Item>
             <Form.Item name="role" label="角色" rules={[{ required: true, message: "请选择角色" }]}>
-              <Select options={ROLE_OPTIONS} />
+              <Select options={ROLE_OPTIONS.filter((option) => option.value !== "admin")} />
             </Form.Item>
           </div>
           <RoleScopeHint role={createRole} />
@@ -820,6 +824,7 @@ export default function Accounts() {
       </Modal>
 
       {/* 编辑档案 / 角色 */}
+      <ProfileModal open={profileTarget !== null} userId={profileTarget?.id} onClose={() => setProfileTarget(null)} onSaved={() => { void load(); }} />
       <Drawer
         title={editTarget ? `编辑账户 · ${editTarget.username}` : ""}
         width={520}
@@ -871,7 +876,7 @@ export default function Accounts() {
               extra={editTarget?.username === me?.username ? "不能修改自己的角色" : undefined}
               rules={[{ required: true, message: "请选择角色" }]}
             >
-              <Select options={ROLE_OPTIONS} disabled={editTarget?.username === me?.username} />
+              <Select options={ROLE_OPTIONS.filter((option) => option.value !== "admin" || editTarget?.role === "admin")} disabled={editTarget?.username === me?.username} />
             </Form.Item>
             <RoleScopeHint role={editRole} />
             <Form.Item name="remark" label="备注" rules={[{ max: 255, message: "备注不能超过 255 个字符" }]}>
@@ -967,8 +972,8 @@ export default function Accounts() {
       >
         <InfoNotice
           style={{ marginBottom: 16 }}
-          message="所有角色都可以只读浏览后台并修改自己的密码；写权限按业务域最小化授予。"
-          description="超级管理员拥有全部权限并负责控制台账户与角色管理；其余角色只能操作各自业务域，且都不能管理账户。"
+          message="所有角色都可以修改自己的资料和密码；业务写权限按模块授予。"
+          description="超级管理员有且仅有一个，负责账户与角色管理；普通管理员默认只读，模块管理员只能操作获授权的业务域。"
         />
         <Table<{ key: string; label: string; roles: AdminRole[] }>
           rowKey="key"

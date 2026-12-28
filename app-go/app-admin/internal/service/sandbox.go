@@ -54,13 +54,29 @@ type AuditRecorder func(adminName, action, targetType, targetID, detail string) 
 
 // SandboxService proxies the sandbox console plane.
 type SandboxService struct {
-	client *sandbox.Client
-	audit  AuditRecorder
+	client          *sandbox.Client
+	audit           AuditRecorder
+	productionAudit bool
 }
 
 // NewSandboxService wires the production audit recorder.
 func NewSandboxService(client *sandbox.Client) *SandboxService {
-	return &SandboxService{client: client, audit: repo.RecordAudit}
+	return &SandboxService{client: client, audit: repo.RecordAudit, productionAudit: true}
+}
+
+func withAuditIP(ip string) AuditRecorder {
+	return func(adminName, action, targetType, targetID, detail string) error {
+		return repo.RecordAuditWithIP(ip, adminName, action, targetType, targetID, detail)
+	}
+}
+
+// WithAuditIP creates a request-scoped copy; the shared service is never mutated.
+func (s *SandboxService) WithAuditIP(ip string) *SandboxService {
+	copy := *s
+	if s.productionAudit {
+		copy.audit = withAuditIP(ip)
+	}
+	return &copy
 }
 
 // NewSandboxServiceWithAudit is the test seam: unit tests have no MySQL, so they

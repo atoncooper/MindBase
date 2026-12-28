@@ -15,6 +15,7 @@ COPY frontend-admin/package.json frontend-admin/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --registry="$NPM_REGISTRY"
 
 COPY frontend-admin/index.html frontend-admin/tsconfig.json frontend-admin/vite.config.ts ./
+COPY frontend-admin/public ./public
 COPY frontend-admin/src ./src
 RUN pnpm build
 

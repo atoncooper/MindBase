@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Dropdown, Layout, Menu, Tag, Tooltip } from "antd";
+import { useEffect, useState } from "react";
+import { Avatar, Dropdown, Layout, Menu, Tag, Tooltip } from "antd";
 import type { MenuProps } from "antd";
 import {
   ApiOutlined,
@@ -27,6 +27,7 @@ import { api } from "../api/client";
 import { setMe, useAuth } from "../auth";
 import { canManageAccounts, canManagePay, normalizeRole, ROLE_META } from "../roles";
 import ChangePasswordModal from "./ChangePasswordModal";
+import type { AdminProfile } from "../api/types";
 
 /** 支付运营子菜单 key（SubMenu 不可导航，仅作为展开分组） */
 const PAY_MENU_KEY = "pay";
@@ -60,6 +61,13 @@ export default function AdminLayout() {
   const { me } = useAuth();
   const { modal } = AntApp.useApp();
   const [pwdOpen, setPwdOpen] = useState(false);
+  const [profile, setProfile] = useState<AdminProfile | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (me?.username) api.profile().then((data) => { if (active) setProfile(data); }).catch(() => {});
+    return () => { active = false; };
+  }, [me?.username]);
 
   const canPay = canManagePay(me?.role);
   const canAccounts = canManageAccounts(me?.role);
@@ -97,9 +105,11 @@ export default function AdminLayout() {
       onClick={({ key }) => {
         if (key === "logout") logout();
         if (key === "password") setPwdOpen(true);
+        if (key === "profile") navigate("/profile");
         if (key === "notices") restoreNotices();
       }}
       items={[
+        { key: "profile", icon: <UserOutlined />, label: "个人资料" },
         { key: "password", icon: <KeyOutlined />, label: "修改密码" },
         { key: "notices", icon: <InfoCircleOutlined />, label: "恢复已关闭的页面提示" },
         { type: "divider" },
@@ -168,8 +178,8 @@ export default function AdminLayout() {
         >
           <Dropdown overlay={menu} trigger={["click"]}>
             <span style={{ cursor: "pointer", userSelect: "none" }}>
-              <UserOutlined style={{ marginRight: 8 }} />
-              {me?.username ?? "-"}
+              <Avatar size="small" src={profile?.avatar || undefined} icon={<UserOutlined />} style={{ marginRight: 8 }} />
+              {profile?.displayName || me?.username || "-"}
               {roleMeta ? (
                 <Tooltip
                   title={
@@ -189,7 +199,7 @@ export default function AdminLayout() {
           </Dropdown>
         </Layout.Header>
         <Layout.Content style={{ padding: 24 }}>
-          <Outlet />
+          <Outlet context={{ onProfileSaved: setProfile }} />
         </Layout.Content>
       </Layout>
       {/* 首登强制改密 */}

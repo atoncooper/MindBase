@@ -51,14 +51,23 @@ type GrantCaps struct {
 
 // PayGrantService performs the controlled membership write.
 type PayGrantService struct {
-	audit  *PayAudit
-	caps   GrantCaps
-	record AuditRecorder
+	audit           *PayAudit
+	caps            GrantCaps
+	record          AuditRecorder
+	productionAudit bool
 }
 
 // NewPayGrantService wires the production admin_audit recorder.
 func NewPayGrantService(audit *PayAudit, caps GrantCaps) *PayGrantService {
-	return &PayGrantService{audit: audit, caps: caps, record: repo.RecordAudit}
+	return &PayGrantService{audit: audit, caps: caps, record: repo.RecordAudit, productionAudit: true}
+}
+
+func (s *PayGrantService) WithAuditIP(ip string) *PayGrantService {
+	copy := *s
+	if s.productionAudit {
+		copy.record = withAuditIP(ip)
+	}
+	return &copy
 }
 
 // NewPayGrantServiceWithAudit is the test seam: the router tests run against

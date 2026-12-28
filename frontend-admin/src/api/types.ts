@@ -22,6 +22,18 @@ export interface MeInfo {
   mustChangePassword: boolean;
 }
 
+export interface AdminProfile {
+  username: string;
+  displayName: string;
+  email: string;
+  avatar: string;
+  phone: string;
+  department: string;
+  title: string;
+  location: string;
+  bio: string;
+}
+
 export type ModerationStatus = "active" | "approved" | "banned" | "";
 
 /** POST /api/login 响应（登录成功即作为会话态写入 store） */
@@ -115,6 +127,7 @@ export interface ShareDetail extends ShareItem {
 export interface AuditItem {
   id: number;
   admin: string;
+  clientIp: string;
   action: string;
   targetType: string | null;
   targetId: string | null;
