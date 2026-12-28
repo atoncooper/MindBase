@@ -165,7 +165,79 @@ func Migrate() error {
 	if err := DB.AutoMigrate(&model.AdminUser{}, &model.AdminInvite{}, &model.McpAPIKey{}); err != nil {
 		return fmt.Errorf("auto migrate admin tables: %w", err)
 	}
-	return ensureSessionColumns()
+	if err := ensureSessionColumns(); err != nil {
+		return err
+	}
+	if err := ensureAuditIPColumn(); err != nil {
+		return err
+	}
+	return EnsureSuperAdminConstraint()
+}
+
+// Add only the new audit column; do not let AutoMigrate rewrite ledger fields.
+func ensureAuditIPColumn() error {
+	var count int64
+	if DB.Dialector.Name() == "mysql" {
+		if err := DB.Raw("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?", "admin_audit", "client_ip").Scan(&count).Error; err != nil {
+			return fmt.Errorf("inspect audit columns: %w", err)
+		}
+	} else {
+		var columns []struct {
+			Name string `gorm:"column:name"`
+		}
+		if err := DB.Raw("PRAGMA table_info(admin_audit)").Scan(&columns).Error; err != nil {
+			return fmt.Errorf("inspect audit columns: %w", err)
+		}
+		for _, column := range columns {
+			if column.Name == "client_ip" {
+				count++
+			}
+		}
+	}
+	if count == 0 {
+		if err := DB.Exec("ALTER TABLE admin_audit ADD COLUMN client_ip varchar(64) NULL").Error; err != nil {
+			return fmt.Errorf("add audit client_ip: %w", err)
+		}
+	}
+	return nil
+}
+
+// EnsureSuperAdminConstraint enforces at most one admin role at the database
+// level, including disabled/invited rows. Existing conflicts require an
+// explicit operator decision; migration never silently changes privileges.
+func EnsureSuperAdminConstraint() error {
+	var count int64
+	if err := DB.Model(&model.AdminUser{}).Where("role = ?", "admin").Count(&count).Error; err != nil {
+		return fmt.Errorf("inspect super administrators: %w", err)
+	}
+	if count > 1 {
+		return fmt.Errorf("存在多个超级管理员，请先确定唯一管理员并处理其余账户后再升级")
+	}
+	if DB.Dialector.Name() == "mysql" {
+		var columnCount int64
+		if err := DB.Raw("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'admin_user' AND column_name = 'super_admin_guard'").Scan(&columnCount).Error; err != nil {
+			return err
+		}
+		if columnCount == 0 {
+			if err := DB.Exec("ALTER TABLE admin_user ADD COLUMN super_admin_guard TINYINT GENERATED ALWAYS AS (CASE WHEN role = 'admin' THEN 1 ELSE NULL END) STORED").Error; err != nil {
+				return fmt.Errorf("add super admin guard: %w", err)
+			}
+		}
+		var indexCount int64
+		if err := DB.Raw("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'admin_user' AND index_name = 'uq_admin_user_single_super_admin'").Scan(&indexCount).Error; err != nil {
+			return err
+		}
+		if indexCount == 0 {
+			if err := DB.Exec("CREATE UNIQUE INDEX uq_admin_user_single_super_admin ON admin_user (super_admin_guard)").Error; err != nil {
+				return fmt.Errorf("enforce single super admin: %w", err)
+			}
+		}
+		return nil
+	}
+	if DB.Dialector.Name() == "sqlite" {
+		return DB.Exec("CREATE UNIQUE INDEX IF NOT EXISTS uq_admin_user_single_super_admin ON admin_user (CASE WHEN role = 'admin' THEN 1 ELSE NULL END)").Error
+	}
+	return fmt.Errorf("unsupported database for super admin constraint: %s", DB.Dialector.Name())
 }
 
 // ensureSessionColumns brings a pre-existing admin_session table up to date.
@@ -227,10 +299,13 @@ func schemaDDL() []string {
 			created_at           datetime     null,
 			updated_at           datetime     null,
 			display_name         varchar(64)  not null default '',
+			avatar               longtext     null,
 			email                varchar(255) null,
 			phone                varchar(32)  not null default '',
 			department           varchar(64)  not null default '',
 			title                varchar(64)  not null default '',
+			location             varchar(128) not null default '',
+			bio                  varchar(255) not null default '',
 			status               varchar(16)  not null default 'active',
 			password_updated_at  datetime     null,
 			failed_logins        int          not null default 0,
@@ -259,6 +334,7 @@ func schemaDDL() []string {
 			target_type varchar(32)  null,
 			target_id   varchar(64)  null,
 			detail      varchar(500) null,
+			client_ip   varchar(64)  null,
 			created_at  datetime     null,
 			index ix_admin_audit_time (created_at),
 			index ix_admin_audit_admin (admin_name, id)

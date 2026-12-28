@@ -42,7 +42,14 @@ type ListSharesParams struct {
 
 // ShareService now carries the app-cloud review client (nil = preview disabled).
 type ShareService struct {
-	review *cloud.Client
+	review  *cloud.Client
+	auditIP string
+}
+
+func (s *ShareService) WithAuditIP(ip string) *ShareService {
+	copy := *s
+	copy.auditIP = ip
+	return &copy
 }
 
 func NewShareService(review *cloud.Client) *ShareService {
@@ -229,7 +236,7 @@ func (s *ShareService) apply(adminName string, id int64, status string, reason *
 	if id <= 0 {
 		return errors.New("share id must be a positive integer")
 	}
-	found, err := repo.ModerationUpdate(adminName, id, status, reason, action, detail)
+	found, err := repo.ModerationUpdate(adminName, id, status, reason, action, detail, s.auditIP)
 	if err != nil {
 		return err
 	}
@@ -290,7 +297,7 @@ func (s *ShareService) Preview(adminName string, shareID, fileID int64) (*dto.Pr
 	// joining cloud_files later (the preview itself is ephemeral).
 	detail := fmt.Sprintf("preview file_id=%d viewMode=%s file_name=%s",
 		fileID, grant.ViewMode, truncateRunes(grant.FileName, 200))
-	if aerr := repo.RecordAudit(adminName, "preview_content", "share",
+	if aerr := repo.RecordAuditWithIP(s.auditIP, adminName, "preview_content", "share",
 		fmt.Sprintf("%d", shareID), detail); aerr != nil {
 		return nil, aerr
 	}

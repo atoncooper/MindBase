@@ -18,7 +18,7 @@ import (
 // ModerationUpdate applies one moderation decision. reason nil = clear the
 // column (unban); non-nil = store it (ban / approve). found=false means the
 // share id does not exist (nothing written, no audit row).
-func ModerationUpdate(adminName string, shareID int64, status string, reason *string, action string, detail string) (found bool, err error) {
+func ModerationUpdate(adminName string, shareID int64, status string, reason *string, action string, detail string, ip string) (found bool, err error) {
 	now := time.Now()
 	txErr := mysql.DB.Transaction(func(tx *gorm.DB) error {
 		res := tx.Exec(
@@ -39,6 +39,7 @@ func ModerationUpdate(adminName string, shareID int64, status string, reason *st
 			TargetType: strPtr("share"),
 			TargetID:   strPtr(target),
 			Detail:     strPtr(truncate(detail, 500)),
+			ClientIP:   strPtr(ip),
 			CreatedAt:  ptrTime(now),
 		}
 		if err := tx.Create(audit).Error; err != nil {

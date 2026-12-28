@@ -107,7 +107,7 @@ func (r *Router) apiSandboxCancelExecution(c *gin.Context) {
 	var req sandboxActionRequest
 	_ = c.ShouldBindJSON(&req) // optional reason; missing/invalid body tolerated like the moderation writes
 	admin, _ := identityOf(c)
-	body, err := r.sandbox.CancelExecution(c.Request.Context(), admin.Username, id, req.Reason)
+	body, err := r.sandbox.WithAuditContext(c.Request.Context()).CancelExecution(c.Request.Context(), admin.Username, id, req.Reason)
 	respondSandbox(c, body, err, "sandbox execution cancel")
 }
 
@@ -122,7 +122,7 @@ func (r *Router) apiSandboxReleaseLease(c *gin.Context) {
 	var req sandboxActionRequest
 	_ = c.ShouldBindJSON(&req)
 	admin, _ := identityOf(c)
-	body, err := r.sandbox.ReleaseLease(c.Request.Context(), admin.Username, id, req.Reason)
+	body, err := r.sandbox.WithAuditContext(c.Request.Context()).ReleaseLease(c.Request.Context(), admin.Username, id, req.Reason)
 	respondSandbox(c, body, err, "sandbox lease release")
 }
 
@@ -213,7 +213,7 @@ func (r *Router) apiSandboxConsoleExec(c *gin.Context) {
 		return
 	}
 	admin, _ := identityOf(c)
-	body, err := r.sandbox.ConsoleExec(c.Request.Context(), admin.Username, leaseID, command, cwd, req.TimeoutSeconds)
+	body, err := r.sandbox.WithAuditContext(c.Request.Context()).ConsoleExec(c.Request.Context(), admin.Username, leaseID, command, cwd, req.TimeoutSeconds)
 	respondSandbox(c, body, err, "sandbox console exec")
 }
 
@@ -280,7 +280,7 @@ func (r *Router) apiSandboxResolvePackages(c *gin.Context) {
 		return
 	}
 	admin, _ := identityOf(c)
-	body, err := r.sandbox.ResolvePackages(c.Request.Context(), admin.Username, specs, python)
+	body, err := r.sandbox.WithAuditContext(c.Request.Context()).ResolvePackages(c.Request.Context(), admin.Username, specs, python)
 	respondSandbox(c, body, err, "sandbox package resolve")
 }
 
@@ -292,7 +292,7 @@ func (r *Router) apiSandboxInstallPackages(c *gin.Context) {
 		return
 	}
 	admin, _ := identityOf(c)
-	body, err := r.sandbox.InstallPackages(c.Request.Context(), admin.Username, specs, note)
+	body, err := r.sandbox.WithAuditContext(c.Request.Context()).InstallPackages(c.Request.Context(), admin.Username, specs, note)
 	respondSandbox(c, body, err, "sandbox package install")
 }
 
@@ -313,7 +313,7 @@ func (r *Router) apiSandboxRollbackPackages(c *gin.Context) {
 		return
 	}
 	admin, _ := identityOf(c)
-	body, err := r.sandbox.RollbackPackages(c.Request.Context(), admin.Username, buildID, req.Reason)
+	body, err := r.sandbox.WithAuditContext(c.Request.Context()).RollbackPackages(c.Request.Context(), admin.Username, buildID, req.Reason)
 	respondSandbox(c, body, err, "sandbox package rollback")
 }
 
@@ -359,7 +359,7 @@ func (r *Router) apiSandboxPurgeWorkspace(c *gin.Context) {
 	var req sandboxActionRequest
 	_ = c.ShouldBindJSON(&req)
 	admin, _ := identityOf(c)
-	body, err := r.sandbox.PurgeWorkspace(c.Request.Context(), admin.Username, uid, req.Reason)
+	body, err := r.sandbox.WithAuditContext(c.Request.Context()).PurgeWorkspace(c.Request.Context(), admin.Username, uid, req.Reason)
 	respondSandbox(c, body, err, "sandbox workspace purge")
 }
 
@@ -394,7 +394,7 @@ func (r *Router) apiSandboxPurgeArtifacts(c *gin.Context) {
 		}
 	}
 	admin, _ := identityOf(c)
-	body, err := r.sandbox.PurgeArtifacts(c.Request.Context(), admin.Username, req.UID, before, req.Reason)
+	body, err := r.sandbox.WithAuditContext(c.Request.Context()).PurgeArtifacts(c.Request.Context(), admin.Username, req.UID, before, req.Reason)
 	respondSandbox(c, body, err, "sandbox artifacts purge")
 }
 

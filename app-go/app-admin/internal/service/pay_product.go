@@ -86,7 +86,14 @@ func productConflict(msg string) *PayProductError {
 // PayProductService performs the console SKU catalog writes. Stateless except
 // for the optional JSONL sink.
 type PayProductService struct {
-	audit *PayAudit
+	audit   *PayAudit
+	auditIP string
+}
+
+func (s *PayProductService) WithAuditIP(ip string) *PayProductService {
+	copy := *s
+	copy.auditIP = ip
+	return &copy
 }
 
 // NewPayProductService wires the fund-audit JSONL sink (nil = tests / disabled
@@ -395,7 +402,7 @@ func (s *PayProductService) recordAudit(operator, action string, before, after *
 	// admin_audit.detail is varchar(500): keep the before/after summary inside
 	// budget (intro copy can be long) without splitting a UTF-8 sequence.
 	detail := truncateUTF8Bytes("before="+productSnapshot(before)+" after="+productSnapshot(after), 500)
-	if err := repo.RecordAudit(operator, action, "pay_product", code, detail); err != nil {
+	if err := repo.RecordAuditWithIP(s.auditIP, operator, action, "pay_product", code, detail); err != nil {
 		slog.Error("[PAY_PRODUCT] admin_audit write failed after catalog write",
 			"operator", operator, "action", action, "code", code, "err", err)
 	}

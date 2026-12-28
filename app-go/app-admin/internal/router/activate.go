@@ -33,7 +33,7 @@ func (r *Router) apiActivate(c *gin.Context) {
 		detail(c, http.StatusBadRequest, "请求体格式不正确")
 		return
 	}
-	if err := r.console.Activate(req.Token, req.Password); err != nil {
+	if err := r.console.WithAuditContext(c.Request.Context()).Activate(req.Token, req.Password); err != nil {
 		activationError(c, err)
 		return
 	}

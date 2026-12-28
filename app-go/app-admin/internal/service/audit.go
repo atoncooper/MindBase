@@ -32,6 +32,7 @@ func (s *AuditService) List(action, admin string, page, pageSize int) (*dto.Audi
 			TargetType: safeStr(a.TargetType),
 			TargetID:   safeStr(a.TargetID),
 			Detail:     safeStr(a.Detail),
+			ClientIP:   safeStr(a.ClientIP),
 			CreatedAt:  rfc3339(a.CreatedAt),
 		})
 	}

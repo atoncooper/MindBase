@@ -14,6 +14,11 @@ import (
 // RecordAudit appends one ledger row. Failures surface to the caller instead
 // of being swallowed: an audit gap on a moderation write is unacceptable.
 func RecordAudit(adminName, action, targetType, targetID, detail string) error {
+	return RecordAuditWithIP("", adminName, action, targetType, targetID, detail)
+}
+
+// RecordAuditWithIP records the address resolved at the trusted HTTP boundary.
+func RecordAuditWithIP(ip, adminName, action, targetType, targetID, detail string) error {
 	if mysql.DB == nil {
 		return errors.New("admin database not initialized")
 	}
@@ -23,6 +28,7 @@ func RecordAudit(adminName, action, targetType, targetID, detail string) error {
 		TargetType: strPtr(targetType),
 		TargetID:   strPtr(targetID),
 		Detail:     strPtr(truncate(detail, 500)),
+		ClientIP:   strPtr(truncate(ip, 64)),
 		CreatedAt:  ptrToday(time.Now()),
 	}
 	return mysql.DB.Create(a).Error
@@ -51,6 +57,7 @@ type AuditItem struct {
 	TargetType *string
 	TargetID   *string
 	Detail     *string
+	ClientIP   *string
 	CreatedAt  *time.Time
 }
 
@@ -74,7 +81,7 @@ func ListAudits(action, admin string, limit, offset int) ([]AuditItem, int64, er
 	}
 
 	rows, err := mysql.DB.Raw(
-		"SELECT id, admin_name, action, target_type, target_id, detail, created_at "+
+		"SELECT id, admin_name, action, target_type, target_id, detail, client_ip, created_at "+
 			"FROM admin_audit"+where+" ORDER BY id DESC LIMIT ? OFFSET ?",
 		append(append([]any{}, args...), limit, offset)...).Rows()
 	if err != nil {

@@ -8,6 +8,7 @@ type AuditItem struct {
 	TargetType string `json:"targetType"`
 	TargetID   string `json:"targetId"`
 	Detail     string `json:"detail,omitempty"`
+	ClientIP   string `json:"clientIp"`
 	CreatedAt  string `json:"createdAt,omitempty"`
 }
 

@@ -98,12 +98,21 @@ var (
 
 // McpKeyService owns the MCP API key lifecycle and verification rules.
 type McpKeyService struct {
-	record AuditRecorder
+	record          AuditRecorder
+	productionAudit bool
 }
 
 // NewMcpKeyService wires the production admin_audit recorder.
 func NewMcpKeyService() *McpKeyService {
-	return &McpKeyService{record: repo.RecordAudit}
+	return &McpKeyService{record: repo.RecordAudit, productionAudit: true}
+}
+
+func (s *McpKeyService) WithAuditIP(ip string) *McpKeyService {
+	copy := *s
+	if s.productionAudit {
+		copy.record = withAuditIP(ip)
+	}
+	return &copy
 }
 
 // NewMcpKeyServiceWithAudit is the test seam: unit tests can inject a

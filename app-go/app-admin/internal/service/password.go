@@ -1,8 +1,7 @@
 // Console password policy (create / activate / reset): 10..72 bytes, at least
 // three of the four character classes (lower / upper / digit / symbol), and the
-// password must differ from the username. Self-service change (/api/me/password)
-// keeps its historical >=8 rule so existing accounts are not broken mid-session;
-// the stricter policy guards every administrator-driven credential write.
+// password must differ from the username. The same policy also applies to
+// self-service changes; existing passwords remain valid until changed.
 package service
 
 import (

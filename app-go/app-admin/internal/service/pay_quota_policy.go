@@ -219,7 +219,7 @@ func (s *PayAiQuotaService) recordPolicyAudit(operator string, before, after *dt
 	beforeJSON, _ := json.Marshal(before)
 	afterJSON, _ := json.Marshal(after)
 	detail := truncateUTF8Bytes("before="+string(beforeJSON)+" after="+string(afterJSON), 500)
-	if err := repo.RecordAudit(operator, "pay_ai_quota_policy_update", "pay_ai_quota_policy", "policy", detail); err != nil {
+	if err := repo.RecordAuditWithIP(s.auditIP, operator, "pay_ai_quota_policy_update", "pay_ai_quota_policy", "policy", detail); err != nil {
 		slog.Error("[PAY_AI_QUOTA] admin_audit write failed after policy write", "operator", operator, "err", err)
 	}
 	if s.audit == nil {
@@ -317,7 +317,7 @@ func (s *PayAiQuotaService) recordResourceAudit(operator string, before, after *
 	beforeJSON, _ := json.Marshal(before)
 	afterJSON, _ := json.Marshal(after)
 	detail := truncateUTF8Bytes("before="+string(beforeJSON)+" after="+string(afterJSON), 500)
-	if err := repo.RecordAudit(operator, "pay_tier_resource_quota_update", "pay_tier_resource_quota", "all", detail); err != nil {
+	if err := repo.RecordAuditWithIP(s.auditIP, operator, "pay_tier_resource_quota_update", "pay_tier_resource_quota", "all", detail); err != nil {
 		slog.Error("[PAY_TIER_QUOTA] admin_audit write failed after resource write", "operator", operator, "err", err)
 	}
 	if s.audit == nil {

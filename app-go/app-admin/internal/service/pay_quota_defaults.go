@@ -88,7 +88,7 @@ func (s *PayAiQuotaService) Reset(operator string) (*dto.PayAiQuotaCatalog, erro
 		operator = "system"
 	}
 	detail := truncateUTF8Bytes("before="+aiQuotaSnapshot(before)+" after="+aiQuotaSnapshot(after), 500)
-	if err := repo.RecordAudit(operator, "pay_ai_quota_reset", "pay_ai_quota", "plans", detail); err != nil {
+	if err := repo.RecordAuditWithIP(s.auditIP, operator, "pay_ai_quota_reset", "pay_ai_quota", "plans", detail); err != nil {
 		slog.Error("[PAY_AI_QUOTA] admin_audit write failed after quota reset", "operator", operator, "err", err)
 	}
 	if s.audit != nil {
@@ -123,7 +123,7 @@ func (s *PayAiQuotaService) ResetPolicy(operator string) (*dto.PayAiQuotaPolicy,
 	beforeJSON, _ := json.Marshal(before)
 	afterJSON, _ := json.Marshal(after)
 	detail := truncateUTF8Bytes("before="+string(beforeJSON)+" after="+string(afterJSON), 500)
-	if err := repo.RecordAudit(operator, "pay_ai_quota_policy_reset", "pay_ai_quota_policy", "policy", detail); err != nil {
+	if err := repo.RecordAuditWithIP(s.auditIP, operator, "pay_ai_quota_policy_reset", "pay_ai_quota_policy", "policy", detail); err != nil {
 		slog.Error("[PAY_AI_QUOTA] admin_audit write failed after policy reset", "operator", operator, "err", err)
 	}
 	if s.audit != nil {
@@ -152,7 +152,7 @@ func (s *PayAiQuotaService) ResetTierResources(operator string) (*dto.PayTierRes
 	beforeJSON, _ := json.Marshal(before)
 	afterJSON, _ := json.Marshal(after)
 	detail := truncateUTF8Bytes("before="+string(beforeJSON)+" after="+string(afterJSON), 500)
-	if err := repo.RecordAudit(operator, "pay_tier_resource_quota_reset", "pay_tier_resource_quota", "all", detail); err != nil {
+	if err := repo.RecordAuditWithIP(s.auditIP, operator, "pay_tier_resource_quota_reset", "pay_tier_resource_quota", "all", detail); err != nil {
 		slog.Error("[PAY_TIER_QUOTA] admin_audit write failed after resource reset", "operator", operator, "err", err)
 	}
 	if s.audit != nil {
