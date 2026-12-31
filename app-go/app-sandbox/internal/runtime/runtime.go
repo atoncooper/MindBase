@@ -86,6 +86,8 @@ type ExecRequest struct {
 	Code      string
 	Files     []File
 	Timeout   time.Duration
+	// OutputRoot is a control-plane selected workspace directory, never code supplied by a model.
+	OutputRoot string
 }
 
 // ExecResult is the outcome of an execution.

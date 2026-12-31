@@ -12,6 +12,7 @@ import (
 // of the body: uid always comes from the gateway-injected X-Uid header.
 type CreateExecutionRequest struct {
 	ProjectID string         `json:"projectId"`
+	SessionID string         `json:"sessionId,omitempty"`
 	Purpose   string         `json:"purpose"`
 	Language  string         `json:"language"`
 	Code      string         `json:"code"`

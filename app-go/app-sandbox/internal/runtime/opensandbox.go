@@ -353,7 +353,7 @@ func (o *OpenSandbox) Exec(ctx context.Context, req ExecRequest) (*ExecResult, e
 	payload := map[string]any{
 		// The base image may not ship /workspace; create it before running so
 		// artifact globs under /workspace/analysis/outputs can exist.
-		"command": "mkdir -p /workspace && cd /workspace && " + command,
+		"command": workspaceCommand(req.OutputRoot, command),
 		"cwd":     "/tmp",
 		"timeout": req.Timeout.Milliseconds(),
 		"envs":    map[string]string{"PYTHONUNBUFFERED": "1"},
@@ -436,7 +436,7 @@ func (o *OpenSandbox) execShell(ctx context.Context, ep cachedEndpoint, req Exec
 		envs["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
 	}
 	payload := map[string]any{
-		"command": "mkdir -p /workspace && cd /workspace && " + command,
+		"command": workspaceCommand(req.OutputRoot, command),
 		"cwd":     "/tmp",
 		"timeout": req.Timeout.Milliseconds(),
 		"envs":    envs,
@@ -459,6 +459,19 @@ func (o *OpenSandbox) execShell(ctx context.Context, ep cachedEndpoint, req Exec
 		return nil, fmt.Errorf("opensandbox shell: %w", err)
 	}
 	return result, nil
+}
+
+// /output is local to the sandbox container, while its target lives in the
+// per-user volume. Never remove a real file/directory at /output.
+func workspaceCommand(outputRoot, command string) string {
+	prefix := "mkdir -p /workspace && "
+	if outputRoot != "" {
+		root := shellQuote(outputRoot)
+		prefix += "mkdir -p " + root + " && " +
+			"if [ -e /output ] && [ ! -L /output ]; then echo '/output is not a symlink' >&2; exit 1; fi && " +
+			"ln -sfn " + root + " /output && "
+	}
+	return prefix + "cd /workspace && " + command
 }
 
 func interpreterCommand(language, codePath string) (string, error) {

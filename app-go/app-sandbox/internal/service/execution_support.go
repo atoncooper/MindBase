@@ -23,6 +23,9 @@ func (s *ExecutionService) validateInputs(req *CreateRequest) error {
 	if strings.TrimSpace(req.ProjectID) != "" && len(req.ProjectID) > 64 {
 		return errValidation("projectId exceeds 64 characters")
 	}
+	if len(req.SessionID) > 256 || strings.ContainsAny(req.SessionID, "\x00\r\n") {
+		return errValidation("sessionId is invalid")
+	}
 	if strings.TrimSpace(req.Purpose) != "" && len(req.Purpose) > 32 {
 		return errValidation("purpose exceeds 32 characters")
 	}
@@ -48,7 +51,7 @@ func (s *ExecutionService) validateInputs(req *CreateRequest) error {
 		if clean == "." || !strings.HasPrefix(clean, "/") || strings.Contains(clean, "..") {
 			return errValidation("artifact glob %q must be an absolute path inside the output root", pattern)
 		}
-		allowed := false
+		allowed := clean == "/output" || strings.HasPrefix(clean, "/output/")
 		for _, root := range roots {
 			if clean == root || strings.HasPrefix(clean, root+"/") {
 				allowed = true
@@ -79,6 +82,36 @@ func (s *ExecutionService) artifactRoots() []string {
 		roots = append(roots, "/workspace/analysis/outputs")
 	}
 	return roots
+}
+
+// outputScope maps /output and legacy allowed globs onto a stable, per-session
+// directory. Legacy callers without a session keep their existing workspace.
+func (s *ExecutionService) outputScope(req CreateRequest) (string, []string) {
+	roots := s.artifactRoots()
+	root := roots[0]
+	if strings.TrimSpace(req.SessionID) != "" {
+		digest := sha256.Sum256(fmt.Appendf(nil, "%d\x00%s\x00%s", req.UID, req.ProjectID, req.SessionID))
+		root = "/workspace/analysis/session-outputs/" + hex.EncodeToString(digest[:16])
+	}
+	patterns := req.ArtifactGlobs
+	if len(patterns) == 0 {
+		patterns = s.cfg.Artifacts.DefaultGlobs
+	}
+	if len(patterns) == 0 {
+		patterns = []string{roots[0] + "/**"}
+	}
+	out := make([]string, 0, len(patterns))
+	for _, pattern := range patterns {
+		clean := path.Clean(strings.TrimSpace(pattern))
+		for _, oldRoot := range append([]string{"/output"}, roots...) {
+			if clean == oldRoot || strings.HasPrefix(clean, oldRoot+"/") {
+				clean = root + strings.TrimPrefix(clean, oldRoot)
+				break
+			}
+		}
+		out = append(out, clean)
+	}
+	return root, out
 }
 
 // sanitizeSandboxPath keeps in-sandbox writes inside /workspace or /tmp/osb-*.

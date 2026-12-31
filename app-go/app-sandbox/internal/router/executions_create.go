@@ -25,6 +25,7 @@ func createExecution(c *gin.Context, d Deps) {
 	exec, err := d.Executions.Create(c.Request.Context(), service.CreateRequest{
 		UID:            currentUID(c),
 		ProjectID:      body.ProjectID,
+		SessionID:      body.SessionID,
 		Purpose:        body.Purpose,
 		Language:       body.Language,
 		Code:           body.Code,
