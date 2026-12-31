@@ -104,6 +104,34 @@ describe("ChatService × token quota", () => {
     expect(rows[0]).toMatchObject({ uid: "u1", purpose: "chat", model: config.llm.model, calls: 1 });
     expect(rows[0].inputTokens).toBeGreaterThan(0);
     expect(rows[0].outputTokens).toBeGreaterThan(0);
+    const details = await ledger.listDetails("u1", "2000-01-01", "2100-01-01", 100);
+    expect(details).toHaveLength(1);
+    expect(details[0]).toMatchObject({ uid: "u1", purpose: "chat", usageSource: "estimated", billingSource: "platform" });
+    expect(details[0].credits).toBeGreaterThan(0);
+  });
+
+  it("records reported total-only usage without inventing an input/output split", async () => {
+    const harness = {
+      dispatchStream: async function* (): AsyncGenerator<SseFrame> {
+        yield { type: "chunk", content: "ok" };
+        yield { type: "usage", usage: { totalTokens: 42 } };
+        yield { type: "done" };
+      },
+    } as unknown as AgentHarness;
+    const ledger = new MemoryUsageLedger();
+    const { chat } = makeChat({ harness, quota: makeQuota("vip"), ledger });
+    await drain(chat.askStream({ query: "hi", sessionId: "reported", uid: "u1" }));
+    const [detail] = await ledger.listDetails("u1", "2000-01-01", "2100-01-01", 100);
+    expect(detail).toMatchObject({ usageSource: "reported", totalTokens: 42, tokensBreakdownAvailable: false });
+  });
+
+  it("does not claim a platform charge when quota enforcement is disabled", async () => {
+    planState.setPolicy({ enabled: false });
+    const ledger = new MemoryUsageLedger();
+    const { chat } = makeChat({ quota: makeQuota("vip"), ledger });
+    await drain(chat.askStream({ query: "hi", sessionId: "disabled", uid: "u1" }));
+    const [detail] = await ledger.listDetails("u1", "2000-01-01", "2100-01-01", 100);
+    expect(detail.credits).toBeNull();
   });
 
   it("rejects the turn over the token window BEFORE admission with QUOTA_EXCEEDED", async () => {
@@ -128,11 +156,13 @@ describe("ChatService × token quota", () => {
 
   it("a FAILED turn never consumes (consume-on-success)", async () => {
     setFreePlan(1, 1, 1_000_000);
-    const { chat } = makeChat({ harness: errorHarness(), quota: makeQuota("free") });
+    const ledger = new MemoryUsageLedger();
+    const { chat } = makeChat({ harness: errorHarness(), quota: makeQuota("free"), ledger });
     await drain(chat.askStream({ query: "first", sessionId: "s4", uid: "u1" }));
     const frames = await drain(chat.askStream({ query: "second", sessionId: "s5", uid: "u1" }));
     // still allowed: the failed turn consumed nothing
     expect(frames.some((f) => f.type === "error" && f.code === "QUOTA_EXCEEDED")).toBe(false);
+    expect(await ledger.listDetails("u1", "2000-01-01", "2100-01-01", 100)).toHaveLength(0);
   });
 
   it("free tier degrades on token percentage, then hard-stops on the cap", async () => {

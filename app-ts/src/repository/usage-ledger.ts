@@ -24,8 +24,29 @@ export interface UsageTurnRecord {
   costMicroYuan: number;
 }
 
+/** New per-turn observations. Historical daily aggregates cannot be expanded into these records. */
+export interface UsageDetailRecord {
+  id: string;
+  uid: string;
+  day: string;
+  timestamp: number;
+  purpose: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  tokensBreakdownAvailable: boolean;
+  credits: number | null;
+  inputWeight: number;
+  outputWeight: number;
+  usageSource: "reported" | "estimated" | "fixed";
+  billingSource: "platform" | "coding_plan";
+  operations?: number;
+}
+
 export interface GatewayUsageReport {
   requestId: string;
+  endpoint?: string;
   uid?: string;
   model: string;
   purpose: string;
@@ -33,6 +54,25 @@ export interface GatewayUsageReport {
   completionTokens: number;
   status: string;
   receivedAt: number;
+}
+
+/** One observed provider request. Missing usage is distinct from zero usage. */
+export interface ModelCallRecord {
+  id: string;
+  requestId?: string;
+  turnId?: string;
+  sessionId?: string;
+  assistantMessageId?: string;
+  uid?: string;
+  model: string;
+  purpose: string;
+  source: "gateway" | "coding_plan";
+  startedAt: number;
+  finishedAt?: number;
+  status: "started" | "succeeded" | "failed" | "incomplete";
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
 }
 
 /** Token/cost/call counters shared by every usage aggregate below. */
@@ -86,7 +126,13 @@ export interface UsageRangeRow {
 }
 
 export interface UsageLedgerRepository {
+  recordModelCall?(rec: ModelCallRecord): Promise<void>;
+  listModelCalls?(uid: string, fromMs: number, toMs: number, limit: number, before?: { startedAt: number; id: string }): Promise<ModelCallRecord[]>;
+  listReconciliationWindow?(fromMs: number, toMs: number, limit: number): Promise<{ calls: ModelCallRecord[]; reports: GatewayUsageReport[]; truncated: boolean }>;
+  listTurnDetailsForDay?(day: string, limit: number): Promise<{ details: UsageDetailRecord[]; truncated: boolean }>;
   recordTurn(rec: UsageTurnRecord): Promise<void>;
+  recordDetail?(rec: UsageDetailRecord): Promise<void>;
+  listDetails?(uid: string, fromDay: string, toDay: string, limit: number): Promise<UsageDetailRecord[]>;
   recordGatewayReport(report: GatewayUsageReport): Promise<void>;
   /** 某自然日的业务面聚合（对账 job 用） */
   summarizeDaily(day: string): Promise<DailyLedgerSummary>;

@@ -26,9 +26,11 @@ export function registerAiUsageRoutes(app: FastifyInstance, deps: { ledger: Usag
       return reply.status(400).send({ detail: "request_id required" });
     }
     const uidRaw = body.uid;
-    const uid = typeof uidRaw === "string" && uidRaw !== "null" && /^\d+$/.test(uidRaw) ? uidRaw : undefined;
+    const uidText = typeof uidRaw === "number" && Number.isSafeInteger(uidRaw) ? String(uidRaw) : uidRaw;
+    const uid = typeof uidText === "string" && uidText !== "null" && /^\d+$/.test(uidText) ? uidText : undefined;
     await deps.ledger.recordGatewayReport({
       requestId,
+      endpoint: typeof body.endpoint === "string" ? body.endpoint.slice(0, 256) : undefined,
       uid,
       model: typeof body.model === "string" ? body.model : "",
       purpose: typeof body.purpose === "string" ? body.purpose : "gateway",

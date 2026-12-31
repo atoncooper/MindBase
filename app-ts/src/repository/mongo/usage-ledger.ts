@@ -10,6 +10,8 @@ import {
   type UsageLedgerRepository,
   type UsageRangeResult,
   type UsageTurnRecord,
+  type UsageDetailRecord,
+  type ModelCallRecord,
 } from "../usage-ledger.js";
 
 const log = createLogger("MONGO_LEDGER");
@@ -32,7 +34,9 @@ interface DailyDoc {
 }
 
 interface GatewayDoc {
+  _id: string;
   requestId: string;
+  endpoint?: string;
   uid?: string;
   model: string;
   purpose: string;
@@ -52,6 +56,8 @@ export class MongoUsageLedger implements UsageLedgerRepository {
   private constructor(
     private readonly daily: Collection<DailyDoc>,
     private readonly gateway: Collection<GatewayDoc>,
+    private readonly details: Collection<UsageDetailRecord & { _id: string }>,
+    private readonly modelCalls: Collection<ModelCallRecord & { _id: string }>,
   ) {}
 
   /**
@@ -67,6 +73,8 @@ export class MongoUsageLedger implements UsageLedgerRepository {
     const store = new MongoUsageLedger(
       conn.db.collection<DailyDoc>(dailyCollection),
       conn.db.collection<GatewayDoc>(gatewayCollection),
+      conn.db.collection<UsageDetailRecord & { _id: string }>("ai_usage_details"),
+      conn.db.collection<ModelCallRecord & { _id: string }>("ai_model_calls"),
     );
     try {
       await store.ensureIndexes();
@@ -80,6 +88,53 @@ export class MongoUsageLedger implements UsageLedgerRepository {
     await this.daily.createIndex({ uid: 1, day: 1 });
     await this.gateway.createIndex({ receivedAt: -1 });
     await this.gateway.createIndex({ requestId: 1 });
+    await this.details.createIndex({ uid: 1, day: 1, timestamp: -1 });
+    await this.details.createIndex({ day: 1, purpose: 1 });
+    await this.modelCalls.createIndex({ uid: 1, startedAt: -1, id: -1 });
+    await this.modelCalls.createIndex({ startedAt: 1 });
+  }
+
+  async recordModelCall(rec: ModelCallRecord): Promise<void> {
+    if (rec.status === "started") {
+      await this.modelCalls.updateOne({ _id: rec.id }, { $setOnInsert: { ...rec, _id: rec.id } }, { upsert: true });
+    } else {
+      try {
+        await this.modelCalls.updateOne({ _id: rec.id }, { $set: rec }, { upsert: true });
+      } catch (err) {
+        // A concurrent start upsert can win the _id insertion race.
+        if ((err as { code?: number })?.code !== 11000) throw err;
+        await this.modelCalls.updateOne({ _id: rec.id }, { $set: rec });
+      }
+    }
+  }
+
+  async listModelCalls(uid: string, fromMs: number, toMs: number, limit: number, before?: { startedAt: number; id: string }): Promise<ModelCallRecord[]> {
+    return this.modelCalls.find({ uid, startedAt: { $gte: fromMs, $lt: toMs }, ...(before ? { $or: [
+      { startedAt: { $lt: before.startedAt } }, { startedAt: before.startedAt, id: { $lt: before.id } },
+    ] } : {}) }, { projection: { _id: 0 } })
+      .sort({ startedAt: -1, id: -1 }).limit(limit).toArray();
+  }
+
+  async listReconciliationWindow(fromMs: number, toMs: number, limit: number) {
+    const [calls, reports] = await Promise.all([
+      this.modelCalls.find({ startedAt: { $gte: fromMs, $lt: toMs } }, { projection: { _id: 0 } }).sort({ startedAt: 1, id: 1 }).limit(limit + 1).toArray(),
+      this.gateway.find({ receivedAt: { $gte: fromMs, $lt: toMs } }, { projection: { _id: 0 } }).sort({ receivedAt: 1, requestId: 1 }).limit(limit + 1).toArray(),
+    ]);
+    return { calls: calls.slice(0, limit), reports: reports.slice(0, limit), truncated: calls.length > limit || reports.length > limit };
+  }
+
+  async listTurnDetailsForDay(day: string, limit: number) {
+    const details = await this.details.find({ day, purpose: { $in: ["chat", "chat_coding_plan"] } }, { projection: { _id: 0 } }).limit(limit + 1).toArray();
+    return { details: details.slice(0, limit), truncated: details.length > limit };
+  }
+
+  async recordDetail(rec: UsageDetailRecord): Promise<void> {
+    await this.details.updateOne({ _id: rec.id }, { $setOnInsert: { ...rec, _id: rec.id } }, { upsert: true });
+  }
+
+  async listDetails(uid: string, fromDay: string, toDay: string, limit: number): Promise<UsageDetailRecord[]> {
+    return this.details.find({ uid, day: { $gte: fromDay, $lte: toDay } }, { projection: { _id: 0 } })
+      .sort({ timestamp: -1, id: -1 }).limit(limit).toArray();
   }
 
   async recordTurn(rec: UsageTurnRecord): Promise<void> {
@@ -101,7 +156,17 @@ export class MongoUsageLedger implements UsageLedgerRepository {
   }
 
   async recordGatewayReport(report: GatewayUsageReport): Promise<void> {
-    await this.gateway.insertOne({ ...report });
+    if (report.status === "request") {
+      await this.gateway.updateOne({ _id: report.requestId }, { $setOnInsert: { ...report, _id: report.requestId } }, { upsert: true });
+      return;
+    }
+    const { receivedAt, ...completion } = report;
+    try {
+      await this.gateway.updateOne({ _id: report.requestId }, { $set: completion, $setOnInsert: { _id: report.requestId, receivedAt } }, { upsert: true });
+    } catch (err) {
+      if ((err as { code?: number })?.code !== 11000) throw err;
+      await this.gateway.updateOne({ _id: report.requestId }, { $set: completion });
+    }
   }
 
   async summarizeDaily(day: string): Promise<DailyLedgerSummary> {

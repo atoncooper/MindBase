@@ -40,7 +40,9 @@ function buildApp(ledger: UsageLedgerRepository | null) {
       done,
     );
   });
-  registerQuotaRoutes(app, { quota: quotaStub, ledger });
+  const quota = { ...quotaStub, listUsageDetails: async (uid: string, from: string, to: string, limit: number) =>
+    ledger?.listDetails ? ledger.listDetails(uid, from, to, limit) : null } as unknown as QuotaService;
+  registerQuotaRoutes(app, { quota, ledger });
   return app;
 }
 
@@ -55,7 +57,55 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
 });
 
+describe("per-turn usage details", () => {
+  it("deduplicates a turn and exposes only the requesting user's records", async () => {
+    const ledger = new MemoryUsageLedger();
+    const rec = { id: "turn-1", uid: "42", day: today(), timestamp: Date.now(), purpose: "chat", model: "m1",
+      inputTokens: 100, outputTokens: 20, totalTokens: 120, tokensBreakdownAvailable: true, credits: 130, inputWeight: 1, outputWeight: 1.5,
+      usageSource: "reported" as const, billingSource: "platform" as const };
+    await ledger.recordDetail(rec);
+    await ledger.recordDetail({ ...rec, credits: 999 });
+    await ledger.recordDetail({ ...rec, id: "other", uid: "7" });
+    const response = await appFor(ledger).inject({ method: "GET", url: "/quota/usage/history?days=1&include_details=1", headers: { "x-uid": "42" } });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().details_available).toBe(true);
+    expect(response.json().details).toHaveLength(1);
+    expect(response.json().details[0]).toMatchObject({ id: "turn-1", credits: 130 });
+    expect(response.json().details[0]).not.toHaveProperty("uid");
+  });
+
+  it("reports detail storage errors without inventing empty usage", async () => {
+    const ledger = new MemoryUsageLedger();
+    ledger.listDetails = async () => { throw new Error("unavailable"); };
+    const response = await appFor(ledger).inject({ method: "GET", url: "/quota/usage/history?include_details=1", headers: { "x-uid": "42" } });
+    expect(response.json()).toMatchObject({ details_available: false, details: [] });
+  });
+});
+
 describe("memory usage ledger listDailyRange", () => {
+  it("paginates model calls without crossing user boundaries", async () => {
+    const ledger = new MemoryUsageLedger();
+    const at = Date.now();
+    const common = { model: "m", purpose: "chat", source: "gateway" as const, startedAt: at, status: "succeeded" as const };
+    await ledger.recordModelCall({ ...common, id: "b", uid: "42" });
+    await ledger.recordModelCall({ ...common, id: "a", uid: "42" });
+    await ledger.recordModelCall({ ...common, id: "z", uid: "other" });
+    const first = await ledger.listModelCalls("42", 0, at + 1, 1);
+    const second = await ledger.listModelCalls("42", 0, at + 1, 1, { startedAt: first[0].startedAt, id: first[0].id });
+    expect(first.map(c => c.id)).toEqual(["b"]);
+    expect(second.map(c => c.id)).toEqual(["a"]);
+  });
+
+  it("returns model calls only for the authenticated user", async () => {
+    const ledger = new MemoryUsageLedger();
+    const common = { model: "m", purpose: "chat", source: "gateway" as const, startedAt: Date.now(), status: "succeeded" as const };
+    await ledger.recordModelCall({ ...common, id: "own", uid: "42" });
+    await ledger.recordModelCall({ ...common, id: "other", uid: "99" });
+    const res = await appFor(ledger).inject({ method: "GET", url: "/quota/usage/history?days=7&include_details=1", headers: { "x-uid": "42" } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().model_calls).toEqual([expect.objectContaining({ id: "own" })]);
+    expect(res.json().model_calls[0]).not.toHaveProperty("uid");
+  });
   it("aggregates per day, splits models/purposes, zero-fills gaps and isolates uid", async () => {
     const ledger = new MemoryUsageLedger();
     await ledger.recordTurn(turn({ day: "2026-11-24", model: "model-a", purpose: "chat", inputTokens: 100, outputTokens: 40, costMicroYuan: 5 }));

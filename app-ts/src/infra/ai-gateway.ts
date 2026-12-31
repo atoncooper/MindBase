@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { config } from "../config/index.js";
 import { getRequestContext } from "../context/request-context.js";
 import { Semaphore } from "../utils/concurrency.js";
+import { observeModel } from "../llm/model-call-observer.js";
 
 /**
  * AI gateway connection layer (infra).
@@ -92,13 +93,14 @@ export function createGatewayModel(purpose: string, opts: GatewayModelOptions = 
     // 后者是出题批次慢/挂起/解析失败的根因。chat/streamText 不传 responseFormat，
     // 不受此开关影响。
     supportsStructuredOutputs: true,
+    includeUsage: true,
     headers: {
       "X-Request-Id": requestId,
       "X-Purpose": purpose,
       ...(opts.uid !== undefined ? { "x-uid": String(opts.uid) } : {}),
     },
   });
-  return provider.chatModel(opts.model ?? config.llm.model);
+  return observeModel(provider.chatModel(opts.model ?? config.llm.model), purpose, "gateway", uid);
 }
 
 /** Default params for a meta LLM call (low-temperature scenarios like the router) */

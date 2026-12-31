@@ -7,6 +7,8 @@ import {
   type UsageRangeResult,
   type UsageRangeRow,
   type UsageTurnRecord,
+  type UsageDetailRecord,
+  type ModelCallRecord,
 } from "../usage-ledger.js";
 
 interface DailyRow {
@@ -25,6 +27,40 @@ interface DailyRow {
 export class MemoryUsageLedger implements UsageLedgerRepository {
   private readonly rows = new Map<string, DailyRow>();
   private readonly gateway: GatewayUsageReport[] = [];
+  private readonly details = new Map<string, UsageDetailRecord>();
+  private readonly modelCalls = new Map<string, ModelCallRecord>();
+
+  async recordModelCall(rec: ModelCallRecord): Promise<void> {
+    const old = this.modelCalls.get(rec.id);
+    if (!old || old.status === "started" || rec.status !== "started") this.modelCalls.set(rec.id, { ...rec });
+  }
+
+  async listModelCalls(uid: string, fromMs: number, toMs: number, limit: number, before?: { startedAt: number; id: string }): Promise<ModelCallRecord[]> {
+    return [...this.modelCalls.values()].filter(r => r.uid === uid && r.startedAt >= fromMs && r.startedAt < toMs)
+      .filter(r => !before || r.startedAt < before.startedAt || (r.startedAt === before.startedAt && r.id < before.id))
+      .sort((a, b) => b.startedAt - a.startedAt || b.id.localeCompare(a.id)).slice(0, limit).map(r => ({ ...r }));
+  }
+
+  async listReconciliationWindow(fromMs: number, toMs: number, limit: number) {
+    const calls = [...this.modelCalls.values()].filter(r => r.startedAt >= fromMs && r.startedAt < toMs);
+    const reports = this.gateway.filter(r => r.receivedAt >= fromMs && r.receivedAt < toMs);
+    return { calls: calls.slice(0, limit), reports: reports.slice(0, limit), truncated: calls.length > limit || reports.length > limit };
+  }
+
+  async listTurnDetailsForDay(day: string, limit: number) {
+    const details = [...this.details.values()].filter(r => r.day === day && (r.purpose === "chat" || r.purpose === "chat_coding_plan"));
+    return { details: details.slice(0, limit), truncated: details.length > limit };
+  }
+
+  async recordDetail(rec: UsageDetailRecord): Promise<void> {
+    if (!this.details.has(rec.id)) this.details.set(rec.id, { ...rec });
+  }
+
+  async listDetails(uid: string, fromDay: string, toDay: string, limit: number): Promise<UsageDetailRecord[]> {
+    return [...this.details.values()].filter((r) => r.uid === uid && r.day >= fromDay && r.day <= toDay)
+      .sort((a, b) => b.timestamp - a.timestamp || b.id.localeCompare(a.id))
+      .slice(0, limit).map((r) => ({ ...r }));
+  }
 
   private static key(day: string, uid: string, purpose: string, model: string): string {
     return [day, uid, purpose, model].join("|");
@@ -45,7 +81,9 @@ export class MemoryUsageLedger implements UsageLedgerRepository {
   }
 
   async recordGatewayReport(report: GatewayUsageReport): Promise<void> {
-    this.gateway.push(report);
+    const index = this.gateway.findIndex(row => row.requestId === report.requestId);
+    if (index < 0) this.gateway.push({ ...report });
+    else if (report.status !== "request") this.gateway[index] = { ...report, receivedAt: this.gateway[index].receivedAt };
   }
 
   async summarizeDaily(day: string): Promise<DailyLedgerSummary> {
@@ -101,6 +139,7 @@ export class MemoryUsageLedger implements UsageLedgerRepository {
 
   async close(): Promise<void> {
     this.rows.clear();
+    this.details.clear();
     this.gateway.length = 0;
   }
 }

@@ -23,7 +23,7 @@ import {
 import { resolveTier } from "../utils/membership.js";
 import { config } from "../config/index.js";
 import { createLogger } from "../logger.js";
-import { estimateTokens, isExternalModel, priceFor, type QuotaGate, type QuotaService } from "./quota.js";
+import { estimateTokens, isExternalModel, modelQuotaRate, priceFor, type QuotaGate, type QuotaService } from "./quota.js";
 import { createStreamIdleWatchdog } from "./stream-idle.js";
 import { costMicroYuan, type UsageLedgerRepository } from "../repository/usage-ledger.js";
 import { today } from "../utils/datetime.js";
@@ -291,6 +291,8 @@ export class ChatService {
 
   async *askStream(req: AskStreamRequest): AsyncGenerator<SseFrame> {
     const sessionId = req.sessionId ?? randomUUID();
+    const requestContext = getRequestContext();
+    if (requestContext && !requestContext.sessionId) requestContext.sessionId = sessionId;
     // Ownership + regenerate-anchor validation happens before quota, admission
     // or persistence so a foreign session id can never create rows or turn state.
     await this.assertTurnAccess(sessionId, req.uid, req.regenerateFromMsgId);
@@ -350,6 +352,7 @@ export class ChatService {
       stored?.inlineImages,
       stored?.refs,
     );
+    if (requestContext) requestContext.assistantMessageId = assistantMsg.id;
     req.onTurnStarted?.(userMsg.id, assistantMsg.id);
     // Every new turn advances the history version so compression runs started
     // against older history fail their conditional write.
@@ -661,7 +664,9 @@ export class ChatService {
       // Providers occasionally omit usage; estimate from the visible prompt +
       // answer so the token window still moves (never silently free).
       let billableUsage = usage;
+      let usageSource: "reported" | "estimated" = "reported";
       if (!billableUsage || (!billableUsage.inputTokens && !billableUsage.outputTokens && !billableUsage.totalTokens)) {
+        usageSource = "estimated";
         const promptText = [req.query, ...history.map((m) => m.content)].join("\n");
         billableUsage = {
           // Image tokens are normally included in provider usage; add a raw
@@ -687,6 +692,7 @@ export class ChatService {
       // Platform turns charge the shared token windows; Coding Plan (external) turns
       // are paid by the user's own plan, so they only feed the dedicated external
       // counters (same actual-or-estimated usage) and never move platform quota/cost.
+      let calculatedCredits: number | null = external ? 0 : null;
       if (this.quota && !hadError) {
         if (external) {
           await this.quota
@@ -695,12 +701,28 @@ export class ChatService {
               log.warn("[CHAT] external token accounting failed (ignored): " + (err instanceof Error ? err.message : err));
             });
         } else {
-          await this.quota.completeChatTurn(req.uid, req.clientKey, billableUsage, billedModel).catch((err: unknown) => {
+          const result = await this.quota.completeChatTurn(req.uid, req.clientKey, billableUsage, billedModel).catch((err: unknown) => {
             log.warn("[CHAT] quota consume failed (ignored): " + (err instanceof Error ? err.message : err));
+            return null;
           });
+          calculatedCredits = gate && !gate.storeUnavailable ? result : null;
         }
       }
       if (this.ledger && !hadError) {
+        if (req.uid && this.ledger.recordDetail) {
+          const rate = external ? { inputWeight: 0, outputWeight: 0 } : modelQuotaRate(billedModel);
+          await Promise.race([this.ledger.recordDetail({
+            id: assistantMsg.id, uid: req.uid, day: today(), timestamp: Date.now(),
+            purpose: external ? "chat_coding_plan" : "chat", model: billedModel,
+            inputTokens: billableUsage.inputTokens ?? 0, outputTokens: billableUsage.outputTokens ?? 0,
+            totalTokens: billableUsage.totalTokens ?? ((billableUsage.inputTokens ?? 0) + (billableUsage.outputTokens ?? 0)),
+            tokensBreakdownAvailable: billableUsage.inputTokens !== undefined && billableUsage.outputTokens !== undefined,
+            credits: calculatedCredits, ...rate, usageSource,
+            billingSource: external ? "coding_plan" : "platform",
+          }).catch((err: unknown) => log.warn("[CHAT] usage detail write failed: " + (err instanceof Error ? err.message : err))),
+            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+          ]);
+        }
         void this.ledger
           .recordTurn({
             day: today(),

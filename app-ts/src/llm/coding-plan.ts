@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
+import { observeModel } from "./model-call-observer.js";
 
 /**
  * "Coding Plan" models: a VIP/SVIP user's own third-party subscription
@@ -136,16 +137,16 @@ export function createCodingPlanModel(
   const headers = codingPlanRequestHeaders(normalized, options.sessionId);
   if (normalized.protocol === "anthropic") {
     // Anthropic's baseURL convention includes /v1 (the SDK appends /messages).
-    return createAnthropic({
+    return observeModel(createAnthropic({
       baseURL: normalized.base_url,
       apiKey: normalized.api_key,
       ...(headers ? { headers } : {}),
-    })(normalized.model);
+    })(normalized.model), "chat", "coding_plan");
   }
-  return createOpenAICompatible({
+  return observeModel(createOpenAICompatible({
     name: "coding-plan",
     baseURL: normalized.base_url,
     apiKey: normalized.api_key,
     ...(headers ? { headers } : {}),
-  }).chatModel(normalized.model);
+  }).chatModel(normalized.model), "chat", "coding_plan");
 }

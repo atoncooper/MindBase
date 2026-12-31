@@ -11,6 +11,7 @@ import {
 } from "../../src/services/quota.js";
 import type { QuotaCounterStore } from "../../src/repository/quota.js";
 import { MemoryQuotaCounter } from "../../src/repository/memory/quota-counter.js";
+import { MemoryUsageLedger } from "../../src/repository/memory/usage-ledger.js";
 import { costMicroYuan } from "../../src/repository/usage-ledger.js";
 import { config } from "../../src/config/index.js";
 import { TestPlanState } from "./plan-helpers.js";
@@ -78,6 +79,20 @@ function useUnitModel(model = "test/unit"): string {
 }
 
 describe("QuotaService token windows", () => {
+  it("observes fixed operation charges without changing the quota decision", async () => {
+    setPlan("free", { dailyTokens: 1000, fiveHourTokens: 1000, monthlyTokens: 1000 });
+    planState.policy.kindTokenCost.grade = 10;
+    planState.activate();
+    const { svc } = makeService({ tier: "free" });
+    const ledger = new MemoryUsageLedger();
+    svc.setDetailLedger(ledger);
+    expect(await svc.consumeKind("u1", "grade", 2)).toBe(true);
+    const records = await ledger.listDetails("u1", "2000-01-01", "2100-01-01", 100);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ purpose: "grade", usageSource: "fixed", operations: 2, credits: 20 });
+    const gate = await svc.beginChatTurn("u1");
+    expect(gate?.windows?.find((window) => window.window === "day")?.used).toBe(20);
+  });
   it("degrades free at the token percentage and hard-stops on the daily cap", async () => {
     setPlan("free", { dailyTokens: 1000, fiveHourTokens: 1_000_000, monthlyTokens: 1_000_000 });
     planState.policy.degradeAtPercent.free = 50;
