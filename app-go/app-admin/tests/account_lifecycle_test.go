@@ -113,42 +113,46 @@ func TestLoginLifecycleRejectionsAndLockout(t *testing.T) {
 	}
 	loginAs(t, env.engine, "disabled-user", "Disabled-Pass-1")
 
-	// Failed-login lockout: 5 wrong passwords -> locked for 15 minutes.
+	// Attempts from one source must not lock out the account globally.
 	lockedID := createPasswordUser(t, env, "lock-user", "Lock-User-Pass-1", "viewer", "")
 	for i := 0; i < 5; i++ {
-		w = apiDo(env.engine, http.MethodPost, "/api/login",
-			`{"username":"lock-user","password":"Wrong-Pass-000"}`, nil)
+		w = secDo(env.engine, http.MethodPost, "/api/login", `{"username":"lock-user","password":"Wrong-Pass-000"}`, "198.51.100.10:1234", nil, "")
 		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("wrong password attempt %d: %d %s", i+1, w.Code, w.Body.String())
+			t.Fatalf("attempt %d: %d %s", i+1, w.Code, w.Body.String())
+		}
+		if i == 2 && !strings.Contains(w.Body.String(), "再失败 2 次") || i == 3 && !strings.Contains(w.Body.String(), "再失败 1 次") || i == 4 && !strings.Contains(w.Body.String(), "当前网络登录已暂时限制") {
+			t.Fatalf("attempt %d: unexpected message %s", i+1, w.Body.String())
 		}
 	}
-	var locked model.AdminUser
-	if err := mysql.DB.First(&locked, lockedID).Error; err != nil {
-		t.Fatalf("load locked user: %v", err)
+	w = secDo(env.engine, http.MethodPost, "/api/login", `{"username":"lock-user","password":"Lock-User-Pass-1"}`, "198.51.100.10:1234", nil, "")
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("same source must be throttled: %d %s", w.Code, w.Body.String())
 	}
-	if locked.FailedLogins != 5 || locked.LockedUntil == nil || !locked.LockedUntil.After(time.Now()) {
-		t.Fatalf("after 5 failures the account must be locked: %+v", locked)
+	// Exhaust the old global account budget from different IPs.
+	for i := 11; i < 22; i++ {
+		w = secDo(env.engine, http.MethodPost, "/api/login", `{"username":"lock-user","password":"Wrong-Pass-000"}`, fmt.Sprintf("198.51.100.%d:1234", i), nil, "")
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("distributed attempt %d: %d %s", i, w.Code, w.Body.String())
+		}
 	}
-	w = apiDo(env.engine, http.MethodPost, "/api/login",
-		`{"username":"lock-user","password":"Lock-User-Pass-1"}`, nil)
-	if w.Code != http.StatusLocked || !strings.Contains(w.Body.String(), "账户已锁定") {
-		t.Fatalf("locked login must be 423: %d %s", w.Code, w.Body.String())
+	// A legacy database lock also cannot prevent a legitimate login.
+	if err := repo.LockAccount(lockedID, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
 	}
-	// Admin unlock clears the counters; login works again.
-	if w := env.do(t, http.MethodPost, fmt.Sprintf("/api/console/users/%d/unlock", lockedID), ""); w.Code != http.StatusOK {
-		t.Fatalf("unlock: %d %s", w.Code, w.Body.String())
+	w = secDo(env.engine, http.MethodPost, "/api/login", `{"username":"lock-user","password":"Lock-User-Pass-1"}`, "198.51.100.100:1234", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("legitimate source must succeed: %d %s", w.Code, w.Body.String())
 	}
-	loginAs(t, env.engine, "lock-user", "Lock-User-Pass-1")
 	var afterUnlock model.AdminUser
 	if err := mysql.DB.First(&afterUnlock, lockedID).Error; err != nil {
-		t.Fatalf("reload unlocked user: %v", err)
+		t.Fatal(err)
 	}
 	if afterUnlock.FailedLogins != 0 || afterUnlock.LockedUntil != nil {
-		t.Fatalf("successful login must reset failure/lock state: %+v", afterUnlock)
+		t.Fatalf("successful login must clear legacy lock: %+v", afterUnlock)
 	}
 
 	// Audit trail for the lifecycle transitions.
-	for _, action := range []string{"account_disable", "account_enable", "account_lock", "account_unlock"} {
+	for _, action := range []string{"account_disable", "account_enable"} {
 		var n int64
 		if err := mysql.DB.Model(&model.AdminAudit{}).Where("action = ?", action).Count(&n).Error; err != nil || n == 0 {
 			t.Fatalf("expected audit %s, got %d err=%v", action, n, err)

@@ -101,7 +101,9 @@ func TestLoginThrottleLockoutTTL(t *testing.T) {
 	t.Cleanup(func() { _ = rdb.Del(context.Background(), keyPattern).Err() })
 
 	for i := 0; i < 2; i++ {
-		throttle.RecordFailed(ctx, identifier, ip)
+		if count := throttle.RecordFailed(ctx, identifier, ip); count != int64(i+1) {
+			t.Fatalf("failure count = %d, want %d", count, i+1)
+		}
 	}
 	if ttl := rdb.PTTL(ctx, keyPattern).Val(); ttl <= 0 {
 		t.Fatalf("failure window TTL not armed: PTTL=%v", ttl)
@@ -110,7 +112,9 @@ func TestLoginThrottleLockoutTTL(t *testing.T) {
 	if err := rdb.Persist(ctx, keyPattern).Err(); err != nil {
 		t.Fatalf("persist: %v", err)
 	}
-	throttle.RecordFailed(ctx, identifier, ip)
+	if count := throttle.RecordFailed(ctx, identifier, ip); count != 3 {
+		t.Fatalf("failure count = %d, want 3", count)
+	}
 	if ttl := rdb.PTTL(ctx, keyPattern).Val(); ttl <= 0 {
 		t.Fatalf("poisoned lockout key not repaired: PTTL=%v", ttl)
 	}

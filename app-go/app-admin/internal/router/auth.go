@@ -257,10 +257,22 @@ func (r *Router) apiLogin(c *gin.Context) {
 	user, token, err := r.auth.Login(req.Username, req.Password, ip, c.Request.UserAgent(), fingerprint)
 	switch {
 	case errors.Is(err, service.ErrThrottled):
-		c.Header("Retry-After", strconv.Itoa(int(time.Minute.Seconds())))
-		detail(c, http.StatusTooManyRequests, "too many failed attempts, retry after the cooldown")
+		retry := int(time.Minute.Seconds())
+		var throttled *service.LoginThrottled
+		if errors.As(err, &throttled) {
+			retry = throttled.RetryAfter
+		}
+		c.Header("Retry-After", strconv.Itoa(retry))
+		detail(c, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后重试或更换网络")
 	case errors.Is(err, service.ErrInvalidCredentials):
-		detail(c, http.StatusUnauthorized, "invalid credentials")
+		var failure *service.LoginFailure
+		if errors.As(err, &failure) && failure.Remaining == 0 {
+			detail(c, http.StatusUnauthorized, "登录失败次数过多，当前网络登录已暂时限制 15 分钟")
+		} else if failure != nil {
+			detail(c, http.StatusUnauthorized, "用户名或密码不正确，再失败 "+strconv.Itoa(failure.Remaining)+" 次将暂时限制当前网络登录 15 分钟")
+		} else {
+			detail(c, http.StatusUnauthorized, "用户名或密码不正确")
+		}
 	case errors.Is(err, service.ErrLoginAccountDisabled):
 		detail(c, http.StatusForbidden, "账户已停用")
 	case errors.Is(err, service.ErrLoginAccountInvited):
