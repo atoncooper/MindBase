@@ -1,8 +1,7 @@
 "use client";
 
 /**
- * 科研工作台视图（改版）：Google Workspace / Material 风格外壳，左侧项目列表 +
- * 右侧项目详情（MUI 阶段步骤条 + 十一个 MUI Tab）。
+ * 科研工作台：左侧项目列表，右侧项目详情、常用入口与分组工具菜单。
  *
  * 数据流保持不变：项目列表 / 详情分别来自 GET /academic/projects 与
  * GET /academic/projects/:id；所有写操作由各 Tab 直接调用 academicApi，成功后
@@ -23,12 +22,13 @@ import {
     BookMarked,
     BookOpen,
     CalendarDays,
+    ChevronDown,
     ClipboardCheck,
     Database,
     FlaskConical,
     FolderTree,
     ListChecks,
-    Menu,
+    Menu as MenuIcon,
     MessageCircle,
     PenLine,
     Plus,
@@ -45,6 +45,9 @@ import {
     CircularProgress,
     Drawer,
     IconButton,
+    ListSubheader,
+    Menu,
+    MenuItem,
     Stack,
     Tab,
     Tabs,
@@ -56,7 +59,6 @@ import {
     academicApi,
     type AcademicProjectDetail,
     type AcademicProjectSummary,
-    type AcademicStage,
 } from "@/lib/api";
 import { ProjectList } from "./project-list";
 
@@ -133,6 +135,11 @@ const TABS: { id: Tab; label: string; icon: typeof ListChecks }[] = [
 ];
 
 const TAB_IDS = new Set<string>(TABS.map((item) => item.id));
+const PRIMARY_TABS: Tab[] = ["overview", "literature", "writing", "experiments"];
+const TOOL_GROUPS: { label: string; ids: Tab[] }[] = [
+    { label: "研究与分析", ids: ["review", "evidence", "validation", "analysis"] },
+    { label: "项目管理", ids: ["workspace", "plans", "collab", "approvals", "events"] },
+];
 
 /** 解析 ?tab= 参数：只接受已知 Tab id，非法值忽略。 */
 function parseTabParam(value: string | null): Tab | null {
@@ -167,6 +174,7 @@ function ResearchViewContent() {
     const [detailError, setDetailError] = useState<string | null>(null);
 
     const [tab, setTab] = useState<Tab>("overview");
+    const [toolsAnchor, setToolsAnchor] = useState<HTMLElement | null>(null);
     const [createOpen, setCreateOpen] = useState(false);
     const [mobileProjectsOpen, setMobileProjectsOpen] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
@@ -425,14 +433,14 @@ function ResearchViewContent() {
                         <Stack
                             direction="row"
                             spacing={1.5}
-                            sx={{ alignItems: "flex-start", minWidth: 0 }}
+                            sx={{ alignItems: "flex-start", minWidth: 0, flexWrap: "wrap", rowGap: 1 }}
                         >
                             <IconButton
                                 aria-label="打开项目列表"
                                 onClick={() => setMobileProjectsOpen(true)}
                                 sx={{ display: { md: "none" }, mt: 0.25 }}
                             >
-                                <Menu size={20} aria-hidden="true" />
+                                <MenuIcon size={20} aria-hidden="true" />
                             </IconButton>
                             <Box sx={{ minWidth: 0, flex: 1 }}>
                                 <Typography
@@ -484,7 +492,7 @@ function ResearchViewContent() {
                             <Stack
                                 direction="row"
                                 spacing={1}
-                                sx={{ alignItems: "center", flexShrink: 0 }}
+                                sx={{ alignItems: "center", flexShrink: 0, ml: { xs: "0 !important", sm: undefined } }}
                             >
                                 <Tooltip title="刷新">
                                     <span>
@@ -559,15 +567,16 @@ function ResearchViewContent() {
 
 
                         {selectedId && (
+                            <Box sx={{ display: "flex", alignItems: "center", minWidth: 0, mt: 1 }}>
                             <Tabs
-                                value={tab}
+                                value={PRIMARY_TABS.includes(tab) ? tab : false}
                                 onChange={(event, value) => setTab(value as Tab)}
                                 variant="scrollable"
                                 allowScrollButtonsMobile
                                 aria-label="科研项目标签页"
-                                sx={{ mt: 1, minHeight: 42 }}
+                                sx={{ minHeight: 42, minWidth: 0, flex: "0 1 auto" }}
                             >
-                                {TABS.map((item) => {
+                                {TABS.filter((item) => PRIMARY_TABS.includes(item.id)).map((item) => {
                                     const Icon = item.icon;
                                     return (
                                         <Tab
@@ -580,6 +589,29 @@ function ResearchViewContent() {
                                     );
                                 })}
                             </Tabs>
+                            <Button
+                                size="small"
+                                aria-haspopup="menu"
+                                aria-expanded={Boolean(toolsAnchor)}
+                                onClick={(event) => setToolsAnchor(event.currentTarget)}
+                                endIcon={<ChevronDown size={15} />}
+                                sx={{ flexShrink: 0, ml: 1, color: PRIMARY_TABS.includes(tab) ? "text.secondary" : "primary.main" }}
+                            >
+                                {PRIMARY_TABS.includes(tab) ? "更多工具" : TABS.find((item) => item.id === tab)?.label}
+                            </Button>
+                            <Menu anchorEl={toolsAnchor} open={Boolean(toolsAnchor)} onClose={() => setToolsAnchor(null)}>
+                                {TOOL_GROUPS.flatMap((group) => [
+                                    <ListSubheader key={group.label}>{group.label}</ListSubheader>,
+                                    ...group.ids.map((id) => {
+                                        const item = TABS.find((entry) => entry.id === id)!;
+                                        const Icon = item.icon;
+                                        return <MenuItem key={id} selected={tab === id} onClick={() => { setTab(id); setToolsAnchor(null); }}>
+                                            <Icon size={16} aria-hidden="true" style={{ marginRight: 10 }} />{item.label}
+                                        </MenuItem>;
+                                    }),
+                                ])}
+                            </Menu>
+                            </Box>
                         )}
                     </Box>
 
@@ -627,7 +659,7 @@ function ResearchViewContent() {
                                     <LoadingBlock label="加载项目详情…" />
                                 </SurfaceCard>
                             ) : tab === "overview" ? (
-                                <OverviewTab detail={detail} onChanged={onChanged} />
+                                <OverviewTab detail={detail} onChanged={onChanged} onNavigate={setTab} />
                             ) : tab === "literature" ? (
                                 <LiteratureTab projectId={detail.project.id} onChanged={onChanged} />
                             ) : tab === "writing" ? (
