@@ -171,13 +171,50 @@ export interface QuotaUsageHistory {
   models: QuotaUsageHistoryModel[];
   purposes: QuotaUsageHistoryPurpose[];
   totals: QuotaUsageHistoryTotals;
+  details_available?: boolean;
+  details?: QuotaUsageDetail[];
+  model_calls_available?: boolean;
+  model_calls_truncated?: boolean;
+  model_calls_next?: string | null;
+  model_calls?: QuotaModelCall[];
+}
+
+export interface QuotaModelCall {
+  id: string;
+  model: string;
+  purpose: string;
+  source: "gateway" | "coding_plan";
+  startedAt: number;
+  status: "started" | "succeeded" | "failed" | "incomplete";
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+}
+
+/** New chat-turn observations; older daily aggregates cannot be expanded into turns. */
+export interface QuotaUsageDetail {
+  id: string;
+  day: string;
+  timestamp: number;
+  purpose: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  tokensBreakdownAvailable: boolean;
+  credits: number | null;
+  inputWeight: number;
+  outputWeight: number;
+  usageSource: "reported" | "estimated" | "fixed";
+  billingSource: "platform" | "coding_plan";
+  operations?: number;
 }
 
 export const quotaApi = {
   getSummary: () => request<QuotaSummary>("/quota/summary"),
   /** 近 N 天 token 用量历史（默认 14；后端钳制 1..90） */
-  getUsageHistory: (days = 14) =>
-    request<QuotaUsageHistory>(`/quota/usage/history?days=${Math.max(1, Math.min(90, Math.trunc(days)))}`),
+  getUsageHistory: (days = 14, includeDetails = false, modelBefore?: string) =>
+    request<QuotaUsageHistory>(`/quota/usage/history?days=${Math.max(1, Math.min(90, Math.trunc(days)))}${includeDetails ? "&include_details=1" : ""}${modelBefore ? `&model_before=${encodeURIComponent(modelBefore)}` : ""}`),
   /** 按自然月（YYYY-MM）或自然年（YYYY）查询；用于个人中心的月份/年份切换。 */
   getUsageHistoryPeriod: (params: { month?: string; year?: number }) => {
     const query = new URLSearchParams();
