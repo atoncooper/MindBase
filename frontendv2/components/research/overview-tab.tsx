@@ -33,9 +33,11 @@ function InfoField({ label, children }: { label: string; children: ReactNode }) 
 export function OverviewTab({
     detail,
     onChanged,
+    onNavigate,
 }: {
     detail: AcademicProjectDetail;
     onChanged: () => Promise<void>;
+    onNavigate: (tab: "literature" | "writing") => void;
 }) {
     const { project } = detail;
     const stage = project.stage;
@@ -112,6 +114,24 @@ export function OverviewTab({
     return (
         <div className="space-y-4">
             {error && <ErrorBanner message={error} />}
+
+            <section className="rounded-xl border border-border bg-surface px-5 py-5 sm:px-6" aria-label="项目进度">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                        <p className="text-[12px] text-secondary">当前研究阶段</p>
+                        <h3 className="mt-1 text-[20px] font-semibold text-foreground">{STAGE_LABELS[stage]}</h3>
+                        <p className="mt-1 text-[12px] text-secondary">最近更新 {formatDateTime(project.updatedAt)}</p>
+                    </div>
+                    <div className="flex gap-2">
+                        <button type="button" onClick={() => onNavigate("literature")} className="rounded-lg border border-border px-3 py-2 text-left text-[12px] text-foreground hover:bg-border-subtle">
+                            文献库 <span className="ml-1 text-secondary">{project.literatureCount} 篇</span>
+                        </button>
+                        <button type="button" onClick={() => onNavigate("writing")} className="rounded-lg border border-border px-3 py-2 text-left text-[12px] text-foreground hover:bg-border-subtle">
+                            写作稿件 <span className="ml-1 text-secondary">{project.documentCount} 篇</span>
+                        </button>
+                    </div>
+                </div>
+            </section>
 
             {/* 项目基本信息（只读） */}
             <SurfaceCard>
@@ -234,21 +254,7 @@ export function OverviewTab({
             </SurfaceCard>
 
             {/* 统计 + 备份 */}
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-                <SurfaceCard>
-                    <div className="text-[11px] text-tertiary">文献库</div>
-                    <div className="mt-1 text-[20px] font-semibold text-foreground">
-                        {project.literatureCount}
-                        <span className="ml-1 text-[12px] font-normal text-secondary">篇</span>
-                    </div>
-                </SurfaceCard>
-                <SurfaceCard>
-                    <div className="text-[11px] text-tertiary">写作稿件</div>
-                    <div className="mt-1 text-[20px] font-semibold text-foreground">
-                        {project.documentCount}
-                        <span className="ml-1 text-[12px] font-normal text-secondary">篇</span>
-                    </div>
-                </SurfaceCard>
+            <div>
                 <SurfaceCard>
                     <div className="text-[11px] text-tertiary">项目备份</div>
                     <button

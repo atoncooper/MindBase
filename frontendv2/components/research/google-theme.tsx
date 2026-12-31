@@ -1,14 +1,10 @@
 "use client";
 
 /**
- * Google / Material 3 theme for the research workbench.
+ * Scoped Material theme for the research workbench.
  *
- * The rest of the app keeps its Apple-gray Tailwind look; the research project
- * surfaces opt into MUI (third-party) with Google Workspace-like colors/typography with compact radii:
- * Google Blue #1a73e8, #f8f9fa page background, white bordered cards, Roboto
- * stack, compact 4-6px radii (the oversized Material/Google pill rounding is
- * deliberately avoided). ScopedCssBaseline keeps MUI's resets
- * inside the wrapped subtree so global Tailwind styles are untouched.
+ * Research uses MUI while matching the main application's neutral surfaces,
+ * system font stack and blue accent. ScopedCssBaseline contains MUI resets.
  */
 import type { ReactNode } from "react";
 import { createTheme, ThemeProvider } from "@mui/material/styles";
@@ -17,20 +13,20 @@ import ScopedCssBaseline from "@mui/material/ScopedCssBaseline";
 export const googleResearchTheme = createTheme({
   palette: {
     mode: "light",
-    primary: { main: "#1a73e8", light: "#4285f4", dark: "#1557b0", contrastText: "#ffffff" },
-    secondary: { main: "#5f6368" },
+    primary: { main: "#0071e3", light: "#4b9bf0", dark: "#0059b3", contrastText: "#ffffff" },
+    secondary: { main: "#64646c" },
     error: { main: "#d93025" },
     warning: { main: "#e8710a" },
     success: { main: "#188038" },
     info: { main: "#1967d2" },
-    background: { default: "#f8f9fa", paper: "#ffffff" },
-    text: { primary: "#202124", secondary: "#5f6368", disabled: "#9aa0a6" },
-    divider: "#dadce0",
+    background: { default: "#fbfbfd", paper: "#ffffff" },
+    text: { primary: "#1d1d1f", secondary: "#64646c", disabled: "#9a9aa1" },
+    divider: "#dedee3",
   },
   shape: { borderRadius: 8 },
   typography: {
     fontFamily:
-      'Roboto, "Google Sans", "Helvetica Neue", Arial, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif',
+      '-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
     h1: { fontSize: 22, fontWeight: 500, letterSpacing: 0 },
     h2: { fontSize: 18, fontWeight: 500, letterSpacing: 0 },
     h3: { fontSize: 16, fontWeight: 500 },
