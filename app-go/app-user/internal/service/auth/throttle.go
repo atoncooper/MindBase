@@ -23,7 +23,7 @@ type LoginThrottle struct {
 
 const (
 	loginFailNS         = "mind-base:login_fail:"
-	loginMaxFailed      = 5
+	LoginMaxFailed      = 5
 	loginWindowSeconds  = 3600
 	loginLockoutSeconds = 900
 )
@@ -43,7 +43,7 @@ func (t *LoginThrottle) Check(ctx context.Context, identifier, ip string) (bool,
 		return true, 0 // miss or redis error → fail open
 	}
 	n, _ := strconv.Atoi(count)
-	if n >= loginMaxFailed {
+	if n >= LoginMaxFailed {
 		ttl, err := t.rdb.TTL(ctx, key).Result()
 		if err != nil || ttl <= 0 {
 			return false, 60
@@ -73,16 +73,18 @@ return n
 
 // RecordFailed increments the counter; sets the rolling TTL on first failure
 // and extends to the hard-lockout TTL when the threshold is crossed.
-func (t *LoginThrottle) RecordFailed(ctx context.Context, identifier, ip string) {
+func (t *LoginThrottle) RecordFailed(ctx context.Context, identifier, ip string) int64 {
 	if t.rdb == nil {
-		return
+		return 0
 	}
 	key := loginFailNS + loginThrottleKey(identifier, ip)
-	_, err := loginFailScript.Run(ctx, t.rdb, []string{key},
-		loginWindowSeconds*1000, loginMaxFailed, loginLockoutSeconds*1000).Int64()
+	n, err := loginFailScript.Run(ctx, t.rdb, []string{key},
+		loginWindowSeconds*1000, LoginMaxFailed, loginLockoutSeconds*1000).Int64()
 	if err != nil {
 		slog.Debug("[LOGIN_THROTTLE] incr failed", "err", err)
+		return 0
 	}
+	return n
 }
 
 // RecordSuccess clears the counter.

@@ -2,6 +2,7 @@ package router
 
 import (
 	"app-user/internal/utils"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -73,10 +74,16 @@ func passwordLogin(d Deps) gin.HandlerFunc {
 		uid, token, err := d.Auth.LoginWithPassword(identifier, req.Password,
 			&deviceID, &ip, &ua)
 		if err != nil {
-			d.Throttle.RecordFailed(c.Request.Context(), identifier, ip)
+			failures := d.Throttle.RecordFailed(c.Request.Context(), identifier, ip)
 			d.recordLoginAttempt(nil, identifier, ip, deviceID, false, "invalid_credentials")
 			// Uniform message — never reveal which factor failed.
-			apiErr(c, http.StatusUnauthorized, "账号或密码不正确")
+			message := "账号或密码不正确"
+			if failures >= service.LoginMaxFailed {
+				message = "登录失败次数过多，当前网络的登录已暂时限制 15 分钟"
+			} else if failures >= 3 {
+				message = fmt.Sprintf("账号或密码不正确，再失败 %d 次将暂时限制当前网络登录 15 分钟", service.LoginMaxFailed-failures)
+			}
+			apiErr(c, http.StatusUnauthorized, message)
 			return
 		}
 		d.Throttle.RecordSuccess(c.Request.Context(), identifier, ip)
