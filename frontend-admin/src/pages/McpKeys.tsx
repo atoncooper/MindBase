@@ -148,136 +148,88 @@ function callerTypeText(value: McpCallerType): string {
   return `${CALLER_TYPE_META[value]?.label ?? value}（${value}）`;
 }
 
+const TOOL_LABELS: Record<string, string> = {
+  list_boards: "列出/搜索白板", get_board: "读取白板", create_board: "创建白板",
+  update_board: "更新白板", delete_board: "删除白板", pin_board: "置顶白板",
+  save_note: "保存笔记", list_notes: "列出笔记", get_note: "读取笔记", update_note: "更新笔记",
+  save_quiz: "保存测验", save_grading: "保存批改",
+};
+
 interface ToolPickerProps {
   value?: string[];
   onChange?: (tools: string[]) => void;
+  originalTools?: string[];
 }
 
-/** 工具多选：按 board / note / quiz 分组，支持分组全选；保留编辑时已配置但不在已知清单内的工具。 */
-function ToolPicker({ value, onChange }: ToolPickerProps) {
+/** Grouped permission list; previously configured unknown tools remain selectable while editing. */
+function ToolPicker({ value, onChange, originalTools }: ToolPickerProps) {
   const selected = useMemo(() => new Set(value ?? []), [value]);
   const extras = useMemo(
-    () => (value ?? []).filter((tool) => !MCP_KNOWN_TOOLS.includes(tool)),
-    [value],
+    () => Array.from(new Set([...(originalTools ?? []), ...(value ?? [])])).filter((tool) => !MCP_KNOWN_TOOLS.includes(tool)),
+    [originalTools, value],
   );
   const groups = useMemo(() => {
-    const base = MCP_TOOL_GROUPS.map((group) => ({
-      key: group.key,
-      label: group.label,
-      tools: [...group.tools],
-    }));
-    if (extras.length > 0) {
-      base.push({ key: "other", label: "其他（当前已配置）", tools: extras });
-    }
+    const base = MCP_TOOL_GROUPS.map((group) => ({ key: group.key, label: group.label, tools: [...group.tools] }));
+    if (extras.length > 0) base.push({ key: "other", label: "其他已配置工具", tools: extras });
     return base;
   }, [extras]);
-
-  const update = (next: string[]) => onChange?.(next);
-
-  const toggleGroup = (tools: readonly string[], checked: boolean) => {
+  const all = [...MCP_KNOWN_TOOLS, ...extras];
+  const toggle = (tools: readonly string[], checked: boolean) => {
     const next = new Set(selected);
-    for (const tool of tools) {
-      if (checked) next.add(tool);
-      else next.delete(tool);
-    }
-    update(Array.from(next));
-  };
-
-  const toggleTool = (tool: string, checked: boolean) => {
-    const next = new Set(selected);
-    if (checked) next.add(tool);
-    else next.delete(tool);
-    update(Array.from(next));
+    for (const tool of tools) checked ? next.add(tool) : next.delete(tool);
+    onChange?.(Array.from(next));
   };
 
   return (
-    <div style={{ border: "1px solid #f0f0f0", borderRadius: 8, padding: "10px 12px" }}>
-      {groups.map((group, index) => {
-        const selectedInGroup = group.tools.filter((tool) => selected.has(tool));
-        const allChecked = selectedInGroup.length === group.tools.length;
-        const indeterminate = selectedInGroup.length > 0 && !allChecked;
+    <div style={{ border: "1px solid #e5e7eb", borderRadius: 8, overflow: "hidden" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "10px 12px", flexWrap: "wrap" }}>
+        <Typography.Text type="secondary" aria-live="polite">已选 {selected.size} / {all.length}</Typography.Text>
+        <Space size={4}>
+          <Button size="small" type="link" onClick={() => onChange?.(all)} disabled={all.every((tool) => selected.has(tool))}>全选</Button>
+          <Button size="small" type="link" onClick={() => onChange?.([])} disabled={selected.size === 0}>清空</Button>
+        </Space>
+      </div>
+      {groups.map((group) => {
+        const count = group.tools.filter((tool) => selected.has(tool)).length;
         return (
-          <div
-            key={group.key}
-            style={{
-              paddingTop: index === 0 ? 0 : 10,
-              marginTop: index === 0 ? 0 : 10,
-              borderTop: index === 0 ? undefined : "1px solid #f5f5f5",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
-              <Typography.Text strong style={{ fontSize: 13 }}>
-                {group.label}
-              </Typography.Text>
-              <Checkbox
-                checked={allChecked}
-                indeterminate={indeterminate}
-                onChange={(e) => toggleGroup(group.tools, e.target.checked)}
-              >
-                <span style={{ fontSize: 12, color: "#6e6e73" }}>全选</span>
-              </Checkbox>
+          <div key={group.key} role="group" aria-label={group.label} style={{ borderTop: "1px solid #eee", padding: "10px 12px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
+              <Typography.Text strong style={{ fontSize: 13 }}>{group.label} <Typography.Text type="secondary">{count}/{group.tools.length}</Typography.Text></Typography.Text>
+              <Checkbox checked={count === group.tools.length} indeterminate={count > 0 && count < group.tools.length} onChange={(e) => toggle(group.tools, e.target.checked)}>全选本组</Checkbox>
             </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 16px" }}>
-              {group.tools.map((tool) => (
-                <Checkbox
-                  key={tool}
-                  checked={selected.has(tool)}
-                  onChange={(e) => toggleTool(tool, e.target.checked)}
-                >
-                  <span style={{ fontFamily: MONO_FONT, fontSize: 12 }}>{tool}</span>
-                </Checkbox>
+            <ul style={{ listStyle: "none", margin: 0, padding: 0, border: "1px solid #eee", borderRadius: 6, overflow: "hidden" }}>
+              {group.tools.map((tool, index) => (
+                <li key={tool} style={{ borderTop: index ? "1px solid #f0f0f0" : undefined, background: selected.has(tool) ? "#f5f9ff" : "#fff" }}>
+                  <Checkbox checked={selected.has(tool)} onChange={(e) => toggle([tool], e.target.checked)} style={{ display: "flex", alignItems: "center", padding: "8px 10px", margin: 0 }}>
+                    <span style={{ display: "block", color: tool === "delete_board" ? "#b42318" : undefined }}>{TOOL_LABELS[tool] ?? "其他工具"}{tool === "delete_board" ? "（删除权限）" : ""}</span>
+                    <span style={{ display: "block", fontFamily: MONO_FONT, color: "#777", fontSize: 11, overflowWrap: "anywhere" }}>{tool}</span>
+                  </Checkbox>
+                </li>
               ))}
-            </div>
+            </ul>
           </div>
         );
       })}
+      {selected.has("delete_board") && <div style={{ padding: "0 12px 10px", color: "#b42318", fontSize: 12 }}>已允许客户端删除白板，请确认确实需要此权限。</div>}
     </div>
   );
 }
 
-const MAX_INLINE_TOOLS = 2;
-
-/** 允许工具的紧凑展示：前两个直接显示，其余通过弹层查看全部。 */
+/** Compact summary with a readable list of every granted tool. */
 function ToolTags({ tools }: { tools: string[] | null | undefined }) {
   const list = tools ?? [];
-  if (list.length === 0) {
-    return <Typography.Text type="secondary">未授权工具</Typography.Text>;
-  }
-  const inline = list.slice(0, MAX_INLINE_TOOLS);
-  const rest = list.slice(MAX_INLINE_TOOLS);
+  if (!list.length) return <Typography.Text type="secondary">未授权工具</Typography.Text>;
   return (
-    <Space size={4} wrap>
-      {inline.map((tool) => (
-        <Tag key={tool} style={{ marginInlineEnd: 0, fontFamily: MONO_FONT, fontSize: 12 }}>
-          {tool}
-        </Tag>
-      ))}
-      {rest.length > 0 ? (
-        <Popover
-          trigger="click"
-          placement="bottomLeft"
-          title={`允许工具（共 ${list.length} 个）`}
-          content={
-            <Space size={4} wrap style={{ maxWidth: 360 }}>
-              {list.map((tool) => (
-                <Tag key={tool} style={{ marginInlineEnd: 0, fontFamily: MONO_FONT, fontSize: 12 }}>
-                  {tool}
-                </Tag>
-              ))}
-            </Space>
-          }
-        >
-          <Button
-            type="link"
-            size="small"
-            style={{ paddingInline: 0 }}
-            aria-label={`查看全部 ${list.length} 个允许工具`}
-          >
-            +{rest.length}
-          </Button>
-        </Popover>
-      ) : null}
-    </Space>
+    <Popover trigger="click" placement="bottomLeft" title={`允许工具（共 ${list.length} 个）`} content={
+      <ul style={{ listStyle: "none", margin: 0, padding: 0, width: 280, maxWidth: "75vw", maxHeight: 300, overflowY: "auto" }}>
+        {list.map((tool) => <li key={tool} style={{ padding: "7px 0", borderTop: "1px solid #f0f0f0" }}>
+          <div>{TOOL_LABELS[tool] ?? "其他工具"}</div>
+          <div style={{ fontFamily: MONO_FONT, fontSize: 11, color: "#777", overflowWrap: "anywhere" }}>{tool}</div>
+        </li>)}
+      </ul>
+    }>
+      <Button type="link" size="small" style={{ paddingInline: 0 }} aria-label={`查看全部 ${list.length} 个允许工具`}>查看权限列表（{list.length}）</Button>
+    </Popover>
   );
 }
 
@@ -987,7 +939,7 @@ export default function McpKeys() {
                 <Input placeholder="密钥名称" maxLength={64} />
               </Form.Item>
               <Form.Item name="allowedTools" label="允许的工具" extra="至少选择 1 个；只读工具与写入工具按业务分组，可按组全选。" rules={TOOL_REQUIRED_RULES}>
-                <ToolPicker />
+                <ToolPicker originalTools={editTarget?.allowedTools} />
               </Form.Item>
               <Form.Item
                 name="expiresAt"

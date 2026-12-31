@@ -81,35 +81,38 @@ export function ToolPermissions({ value, original, disabled, onChange }: PickerP
                     const names = tools.map((t) => t.name);
                     const count = names.filter((t) => selected.has(t)).length;
                     return (
-                        <div key={key} role="group" aria-label={title} className="grid items-start gap-3 p-3 sm:p-4 md:grid-cols-[126px_minmax(0,1fr)]">
-                            <div className="flex items-center justify-between md:block">
-                                <div className="flex items-center gap-2 text-[13px] font-medium text-[#24364c] md:pt-1.5">
+                        <div key={key} role="group" aria-label={title} className="p-3 sm:p-4">
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 text-[13px] font-medium text-[#24364c]">
                                     <Icon size={16} className="text-[#53739e]" />{title}
                                     <span className="text-xs tabular-nums text-[#667990]">{count}/{tools.length}</span>
                                 </div>
                                 <button type="button" onClick={() => toggle(names)}
-                                    className="text-xs text-[#0b57d0] hover:underline md:ml-6 md:mt-1">
+                                    className="text-xs text-[#0b57d0] hover:underline">
                                     {count === tools.length ? "取消全组" : "全选本组"}
                                 </button>
                             </div>
-                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                            <ul className="divide-y divide-[#eef1f5] rounded-lg border border-[#e4e9f0]">
                                 {tools.map(({ name, label }) => {
                                     const isDelete = name === "delete_board";
                                     const active = selected.has(name);
                                     return (
-                                        <label key={name} title={name} className={"flex min-h-10 cursor-pointer items-center gap-2 rounded-[8px] border px-2 py-2 text-[13px] transition-colors focus-within:ring-2 focus-within:ring-blue-300 sm:px-3 " +
-                                            (isDelete ? (active ? "border-red-300 bg-red-50 text-red-700" : "border-[#e1e6ed] text-red-700 hover:border-red-300") :
-                                                active ? "border-[#9cbef7] bg-[#eff5ff] text-[#144ea6]" : "border-[#e1e6ed] text-[#36485f] hover:border-[#a6bedf]")}>
+                                        <li key={name}>
+                                        <label className={"flex min-h-11 cursor-pointer items-center gap-3 px-3 py-2 text-[13px] transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-blue-300 " +
+                                            (isDelete ? (active ? "bg-red-50 text-red-700" : "text-red-700 hover:bg-red-50") :
+                                                active ? "bg-[#f4f8ff] text-[#144ea6]" : "text-[#36485f] hover:bg-[#f8f9fb]")}>
                                             <input type="checkbox" className="sr-only" checked={active} onChange={() => toggle([name])} />
                                             <span aria-hidden="true" className={"grid size-4 shrink-0 place-items-center rounded-[4px] border " +
                                                 (!active ? "border-[#b6c1d0] bg-white" : isDelete ? "border-red-600 bg-red-600" : "border-[#1662d4] bg-[#1662d4]")}>
                                                 {active && <Check size={12} strokeWidth={3} color="white" />}
                                             </span>
-                                            {label}
+                                            <span className="min-w-0 flex-1"><span className="block">{label}</span><code className="block break-all font-mono text-[11px] font-normal text-[#667990]">{name}</code></span>
+                                            {isDelete && <span className="shrink-0 text-[11px]">删除权限</span>}
                                         </label>
+                                        </li>
                                     );
                                 })}
-                            </div>
+                            </ul>
                         </div>
                     );
                 })}
@@ -126,7 +129,7 @@ export function ToolPermissions({ value, original, disabled, onChange }: PickerP
             </div>
             <p className={"mt-2 text-xs leading-5 " + (selected.has("delete_board") ? "text-red-700" : "text-[#607187]")}>
                 {selected.has("delete_board") ? "已允许客户端删除白板，请确认该客户端确实需要此权限。" :
-                    onlyReads ? "客户端只能查询笔记和白板，无法写入或删除内容。" : "请至少选择一项权限。悬停在权限名称上可查看工具标识。"}
+                    onlyReads ? "客户端只能查询笔记和白板，无法写入或删除内容。" : "请至少选择一项权限，只授予客户端需要的操作。"}
             </p>
         </fieldset>
     );
