@@ -67,7 +67,7 @@ describe("PromptRegistry", () => {
     }
     // render guides are static templates (no placeholders) and cover their key rules
     expect(r.render("render/math", {})).toContain("matplotlib");
-    expect(r.render("render/math", {})).toContain("/workspace/analysis/outputs");
+    expect(r.render("render/math", {})).toContain("/output");
     expect(r.render("render/math", {})).toContain("[[artifact:");
     expect(r.render("render/threejs", {})).toContain("render_three");
     expect(r.render("render/threejs", {})).toContain("代码");

@@ -237,6 +237,7 @@ export class HttpCodeExecution implements CodeExecutionPort, CodeFilePort, CodeO
       };
       if (request.timeoutMs !== undefined) body.timeoutMs = request.timeoutMs;
       if (request.projectId) body.projectId = request.projectId;
+      if (request.sessionId) body.sessionId = request.sessionId;
       if (request.purpose) body.purpose = request.purpose;
       if (request.files && request.files.length > 0) body.files = request.files;
       if (request.artifactGlobs && request.artifactGlobs.length > 0) body.artifacts = request.artifactGlobs;

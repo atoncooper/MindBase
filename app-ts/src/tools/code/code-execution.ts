@@ -67,6 +67,8 @@ export interface CodeExecutionRequest {
   uid?: string;
   /** research project scope (lease reuse/isolation) from ToolRunContext */
   projectId?: string;
+  /** Trusted chat session context; keeps output files separated between conversations. */
+  sessionId?: string;
   /** calling surface: chat | experiment | ... */
   purpose?: string;
   /** text files materialized before execution (path must stay under /workspace) */
