@@ -68,8 +68,8 @@ security:
     # frontends must be explicitly listed.
     # APPADMIN__SECURITY__CORS__ALLOW_ORIGINS=http://127.0.0.1:3001
     allow_origins: []
-  # 登录失败限流：IP 级短窗口防单机狂刷，账户级长窗口防换 IP 撞库；两个预算
-  # 每次登录都检查，任一超限即拒绝（不消耗另一预算）。
+  # 登录失败限流：IP 级短窗口与账户 + IP 限制；账户级计数仅用于观察，
+  # 不阻止其他来源登录，以免攻击者冻结整个账户。
   login:
     max_fails_per_ip: 10
     ip_window_seconds: 60
