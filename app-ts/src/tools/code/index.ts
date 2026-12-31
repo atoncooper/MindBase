@@ -91,7 +91,7 @@ export function createRunCodeTool(exec: CodeExecutionPort, guard?: ResearchExecu
       "在隔离沙箱中运行一段代码并返回 stdout/stderr，附带 execution_id 与产物列表（如有）。" +
       "python 始终可用；javascript 需要镜像包含 node（默认镜像没有）。" +
       "工作区：/workspace 按用户持久（跨运行保留，不是一次性容器）；代码写 /code（=/workspace/code），" +
-      "产物写 /output（=/workspace/analysis/outputs）；产物导出到 MinIO，按会员档位保留、过期回收，下载链接短时效。" +
+      "产物必须写入 /output；该目录按当前会话隔离。产物导出到 MinIO，按会员档位保留、过期回收，下载链接短时效。" +
       "运行期包安装已被禁用：只有管理员预置的包可 import，绝不要尝试 pip/uv/ensurepip/npm install" +
       "（沙箱会拦截安装并记录上报，详见工具输出指引）。" +
       "长任务必须显式传 timeoutMs（默认 130000ms，上限 1 小时）；输出被截断时用 sandbox_execution_output 续读。" +
@@ -122,7 +122,7 @@ export function createRunCodeTool(exec: CodeExecutionPort, guard?: ResearchExecu
         .array(z.string().min(1).max(512))
         .max(10)
         .optional()
-        .describe("额外产物 glob，必须在 /output（=/workspace/analysis/outputs）下"),
+        .describe("额外产物 glob，必须在 /output 下"),
     }),
     async execute(args, ctx, signal) {
       // Research project chats require an approved experiment first ().
@@ -152,6 +152,7 @@ export function createRunCodeTool(exec: CodeExecutionPort, guard?: ResearchExecu
           code: args.code,
           ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
           ...(ctx.uid !== undefined ? { uid: ctx.uid } : {}),
+          ...(ctx.chatSessionId ? { sessionId: ctx.chatSessionId } : {}),
           ...(ctx.academicProjectId
             ? { projectId: ctx.academicProjectId, purpose: "chat" }
             : {}),

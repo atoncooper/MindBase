@@ -101,8 +101,17 @@ func (s *ExecutionService) run(exec *model.SandboxExecution, req CreateRequest, 
 
 	// Dependency telemetry: scan the submitted code before the run and the
 	// stderr + shim log after it. Best effort by contract (never fails a run).
+	outputRoot, outputGlobs := s.outputScope(req)
+	var before map[string]string
+	if s.artifactStore != nil {
+		var snapshotErr error
+		before, snapshotErr = s.artifactStore.Snapshot(runCtx, lease.RuntimeID, outputGlobs)
+		if snapshotErr != nil {
+			slog.Warn("[EXEC] artifact snapshot failed; skipping collection", "execution", exec.ID, "err", snapshotErr)
+		}
+	}
 	s.pipGuard.BeforeExecution(runCtx, exec, req.Language, req.Code)
-	result, execErr := s.execute(runCtx, lease, req, timeout)
+	result, execErr := s.execute(runCtx, lease, req, timeout, outputRoot)
 	finished := s.now()
 	s.pipGuard.AfterExecution(runCtx, exec, lease.RuntimeID, result)
 
@@ -147,7 +156,7 @@ func (s *ExecutionService) run(exec *model.SandboxExecution, req CreateRequest, 
 	defer dbCancel()
 
 	// Artifacts: only when the runtime actually produced a result.
-	artifactRows, _ := s.collectArtifacts(runCtx, dbCtx, exec, lease, req, result)
+	artifactRows, _ := s.collectArtifacts(runCtx, dbCtx, exec, lease, req, result, outputGlobs, before)
 
 	// Workspace usage: measure the persistent volume after the execution. This is
 	// the standing per-uid quota input (and the admin storage usage view).
@@ -231,30 +240,27 @@ func (s *ExecutionService) run(exec *model.SandboxExecution, req CreateRequest, 
 	s.publishDone(exec.ID, status, errorCode)
 }
 
-func (s *ExecutionService) execute(ctx context.Context, lease *model.SandboxLease, req CreateRequest, timeout time.Duration) (*runtime.ExecResult, error) {
+func (s *ExecutionService) execute(ctx context.Context, lease *model.SandboxLease, req CreateRequest, timeout time.Duration, outputRoot string) (*runtime.ExecResult, error) {
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return s.rt.Exec(execCtx, runtime.ExecRequest{
-		SandboxID: lease.RuntimeID,
-		Language:  req.Language,
-		Code:      req.Code,
-		Files:     req.Files,
-		Timeout:   timeout,
+		SandboxID:  lease.RuntimeID,
+		Language:   req.Language,
+		Code:       req.Code,
+		Files:      req.Files,
+		Timeout:    timeout,
+		OutputRoot: outputRoot,
 	})
 }
 
 // collectArtifacts lists declared outputs, enforces size/quota limits, persists
 // the metadata rows and returns them. Best effort: artifact problems never turn a
 // successful execution into a failure.
-func (s *ExecutionService) collectArtifacts(collectCtx, dbCtx context.Context, exec *model.SandboxExecution, lease *model.SandboxLease, req CreateRequest, result *runtime.ExecResult) ([]model.SandboxArtifact, int64) {
-	if s.artifactStore == nil || result == nil {
+func (s *ExecutionService) collectArtifacts(collectCtx, dbCtx context.Context, exec *model.SandboxExecution, lease *model.SandboxLease, req CreateRequest, result *runtime.ExecResult, globs []string, before map[string]string) ([]model.SandboxArtifact, int64) {
+	if s.artifactStore == nil || result == nil || before == nil {
 		return nil, 0
 	}
-	globs := req.ArtifactGlobs
-	if len(globs) == 0 {
-		globs = s.cfg.Artifacts.DefaultGlobs
-	}
-	candidates, err := s.artifactStore.Collect(collectCtx, lease.RuntimeID, globs, exec.ArtifactPrefix)
+	candidates, err := s.artifactStore.Collect(collectCtx, lease.RuntimeID, globs, exec.ArtifactPrefix, before)
 	if err != nil {
 		slog.Warn("[EXEC] artifact collect failed", "execution", exec.ID, "err", err)
 		return nil, 0

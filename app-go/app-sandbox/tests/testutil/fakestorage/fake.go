@@ -44,7 +44,11 @@ func (f *FakeArtifactStore) DeletedKeys() []string {
 }
 
 // Collect implements ArtifactStore.
-func (f *FakeArtifactStore) Collect(_ context.Context, _ string, _ []string, keyPrefix string) ([]artifact.ArtifactCandidate, error) {
+func (f *FakeArtifactStore) Snapshot(_ context.Context, _ string, _ []string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
+func (f *FakeArtifactStore) Collect(_ context.Context, _ string, _ []string, keyPrefix string, _ map[string]string) ([]artifact.ArtifactCandidate, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([]artifact.ArtifactCandidate, 0, len(f.candidates))

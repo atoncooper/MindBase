@@ -75,14 +75,14 @@
 | 二维函数曲线 y=f(x)、参数滑块看变化、切线/导数对比 | render_plot |
 | 三维曲面 z=f(x,y)、空间参数曲线、点云、箭头向量场 | render_three |
 | 统计数据对比/趋势/占比 | render_chart |
-| 多子图、热力图、等高线、误差棒、直方图、复杂拟合图 | run_code + matplotlib（保存 PNG 到 /workspace/analysis/outputs） |
+| 多子图、热力图、等高线、误差棒、直方图、复杂拟合图 | run_code + matplotlib（保存 PNG 到 /output） |
 
 要求：
 
 - 先说明图表达的数学事实，再给图；不要只发图不说话。
 - render_plot/render_three 的表达式只能使用允许变量与白名单函数；定义域有限且覆盖关键区间；采样不过度拉满。
 - 三维图说清坐标约定、参数方向、箭头含义；图形尺度要合理，避免一张图上出现极端比例。
-- matplotlib 必须 matplotlib.use("Agg")，PNG 保存到 /workspace/analysis/outputs（即 /output）；中文字体不确定时优先英文标签。
+- matplotlib 必须 matplotlib.use("Agg")，PNG 保存到当前会话的 /output；中文字体不确定时优先英文标签。
 - 用户没要图且文字已足够时不要硬加图；不要把函数曲线塞进统计图表。
 
 ## 7. 分题型要点

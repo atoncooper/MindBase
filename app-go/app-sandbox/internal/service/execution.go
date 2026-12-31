@@ -24,6 +24,7 @@ const defaultExecTimeout = 120 * time.Second
 type CreateRequest struct {
 	UID            int64
 	ProjectID      string
+	SessionID      string
 	Purpose        string
 	Language       string
 	Code           string

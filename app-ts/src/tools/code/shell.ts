@@ -12,7 +12,7 @@ async function runShell(
   shell: ShellLanguage,
   command: string,
   timeoutMs: number,
-  ctx: { uid?: string; academicProjectId?: string },
+  ctx: { uid?: string; academicProjectId?: string; chatSessionId?: string },
   signal?: AbortSignal,
 ): Promise<string> {
   // Native app-sandbox command mode: the sandbox holds a lease per
@@ -23,6 +23,7 @@ async function runShell(
       code: command,
       timeoutMs,
       ...(ctx.uid !== undefined ? { uid: ctx.uid } : {}),
+      ...(ctx.chatSessionId ? { sessionId: ctx.chatSessionId } : {}),
       ...(ctx.academicProjectId
         ? { projectId: ctx.academicProjectId, purpose: "chat" }
         : {}),
@@ -53,7 +54,7 @@ export function createSandboxBashTool(execution: CodeExecutionPort, guard?: Rese
       "在 app-sandbox 隔离沙箱内执行 shell 命令。优先 bash；镜像没有 bash 时自动回退 POSIX sh。" +
       "当前部署的 sandbox-pwsh 镜像包含 bash 5.2，可用数组/[[ ]]/函数等 bash 语法；" +
       "工作区 /workspace 按用户持久（跨运行保留）：/code 是代码目录（=/workspace/code），" +
-      "/output 是产物目录（=/workspace/analysis/outputs），产物导出 MinIO 按档位保留。 " +
+      "/output 是当前会话隔离的产物目录，产物导出 MinIO 按档位保留。 " +
       "运行期包安装已被禁用：只有管理员预置的包可用，不要尝试 pip/uv/ensurepip/npm install" +
       "（安装会被沙箱拦截并记录上报）。不能访问宿主机。PowerShell 用 sandbox_pwsh。",
     inputSchema: z.object({
@@ -79,7 +80,7 @@ export function createSandboxPwshTool(execution: CodeExecutionPort, guard?: Rese
       "在 app-sandbox 隔离沙箱内执行 PowerShell 命令。当前部署的 sandbox-pwsh 镜像包含 PowerShell 7.4；" +
       "其他镜像没有 pwsh 时会明确返回不可用，不会回落到宿主机 PowerShell。" +
       "工作区 /workspace 按用户持久（跨运行保留）：/code 是代码目录（=/workspace/code），" +
-      "/output 是产物目录（=/workspace/analysis/outputs），产物导出 MinIO 按档位保留。" +
+      "/output 是当前会话隔离的产物目录，产物导出 MinIO 按档位保留。" +
       "运行期包安装已被禁用：只有管理员预置的包可用，不要尝试 pip/uv/ensurepip/npm install" +
       "（安装会被沙箱拦截并记录上报）。",
     inputSchema: z.object({

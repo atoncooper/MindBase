@@ -100,7 +100,22 @@ func NewMinioArtifactStore(cfg *config.Config, rt runtime.Runtime) (*MinioArtifa
 // Collect implements ArtifactStore. The object key is the contract layout
 // sandbox/{uid}/{yyyy}/{mm}/{executionId}/{sha16}-{name}; keyPrefix carries
 // sandbox/{uid}/{yyyy}/{mm}/{executionId}.
-func (m *MinioArtifactStore) Collect(ctx context.Context, sandboxID string, globs []string, keyPrefix string) ([]artifact.ArtifactCandidate, error) {
+func (m *MinioArtifactStore) Snapshot(ctx context.Context, sandboxID string, globs []string) (map[string]string, error) {
+	files, err := m.listFiles(ctx, sandboxID, normalizeGlobs(globs))
+	if err != nil {
+		return nil, err
+	}
+	before := make(map[string]string, len(files))
+	for _, file := range files {
+		before[file.Path] = file.Fingerprint
+	}
+	return before, nil
+}
+
+func (m *MinioArtifactStore) Collect(ctx context.Context, sandboxID string, globs []string, keyPrefix string, before map[string]string) ([]artifact.ArtifactCandidate, error) {
+	if before == nil {
+		return nil, fmt.Errorf("artifact baseline unavailable")
+	}
 	globs = normalizeGlobs(globs)
 	if len(globs) == 0 {
 		return nil, nil
@@ -111,6 +126,9 @@ func (m *MinioArtifactStore) Collect(ctx context.Context, sandboxID string, glob
 	}
 	out := make([]artifact.ArtifactCandidate, 0, len(files))
 	for _, file := range files {
+		if fingerprint, exists := before[file.Path]; exists && fingerprint == file.Fingerprint {
+			continue
+		}
 		if len(out) >= maxArtifactFiles {
 			break
 		}
@@ -211,8 +229,9 @@ func (m *MinioArtifactStore) Presign(ctx context.Context, objectKey string, ttl 
 }
 
 type artifactFile struct {
-	Path string
-	Size int64
+	Path        string
+	Size        int64
+	Fingerprint string
 }
 
 func (m *MinioArtifactStore) listFiles(ctx context.Context, sandboxID string, globs []string) ([]artifactFile, error) {
@@ -233,7 +252,7 @@ func (m *MinioArtifactStore) listFiles(ctx context.Context, sandboxID string, gl
 	for _, root := range roots {
 		quoted = append(quoted, utils.ShellQuote(root))
 	}
-	command := "find " + strings.Join(quoted, " ") + " -type f -exec stat -c '%s %n' {} + 2>/dev/null || true"
+	command := "for root in " + strings.Join(quoted, " ") + "; do if [ -d \"$root\" ]; then find \"$root\" -type f -exec stat -c '%s|%y|%z|%n' {} + || exit $?; fi; done"
 	result, err := m.rt.Exec(ctx, runtime.ExecRequest{
 		SandboxID: sandboxID,
 		Language:  "bash",
@@ -243,6 +262,9 @@ func (m *MinioArtifactStore) listFiles(ctx context.Context, sandboxID string, gl
 	if err != nil {
 		return nil, fmt.Errorf("artifact find: %w", err)
 	}
+	if result == nil || result.ExitCode != 0 {
+		return nil, fmt.Errorf("artifact find failed")
+	}
 	files := make([]artifactFile, 0, 16)
 	seenPaths := map[string]bool{}
 	for _, line := range strings.Split(result.Stdout, "\n") {
@@ -250,20 +272,23 @@ func (m *MinioArtifactStore) listFiles(ctx context.Context, sandboxID string, gl
 		if line == "" {
 			continue
 		}
-		sizeText, filePath, ok := strings.Cut(line, " ")
-		if !ok {
-			continue
+		parts := strings.SplitN(line, "|", 4)
+		if len(parts) != 4 {
+			return nil, fmt.Errorf("invalid artifact listing")
 		}
-		filePath = strings.TrimSpace(filePath)
-		size, perr := strconv.ParseInt(strings.TrimSpace(sizeText), 10, 64)
-		if perr != nil || filePath == "" || seenPaths[filePath] {
+		filePath := strings.TrimSpace(parts[3])
+		size, perr := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 64)
+		if perr != nil || filePath == "" {
+			return nil, fmt.Errorf("invalid artifact metadata")
+		}
+		if seenPaths[filePath] {
 			continue
 		}
 		if !matchesAnyGlob(filePath, globs) {
 			continue
 		}
 		seenPaths[filePath] = true
-		files = append(files, artifactFile{Path: filePath, Size: size})
+		files = append(files, artifactFile{Path: filePath, Size: size, Fingerprint: strings.Join(parts[:3], "|")})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files, nil
