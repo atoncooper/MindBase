@@ -127,13 +127,13 @@ function ToolChips({ tools }: { tools: string[] }) {
         return <p className="text-[12px] text-[#c5221f]">未配置允许的工具，这把密钥无法调用任何工具。</p>;
     }
     return (
-        <ul className="flex flex-wrap gap-1.5" aria-label="允许的工具">
+        <ul className="divide-y divide-[#e8eaed] overflow-hidden rounded-lg border border-[#e8eaed]" aria-label="允许的工具">
             {list.map((name) => {
                 const label = toolLabel(name);
                 return (
                     <li
                         key={name}
-                        className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md border border-[#e8eaed] bg-[#f8f9fa] px-2 py-1 text-[11.5px] leading-4 text-[#3c4043]"
+                        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-white px-3 py-2 text-[12px] leading-4 text-[#3c4043]"
                     >
                         {label ? (
                             <>
