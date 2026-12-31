@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, ChevronRight, Crown, ShieldCheck } from "lucide-react";
+import { Check, ChevronRight, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { emitAppToast } from "@/lib/app-toast";
 import {
@@ -20,7 +20,7 @@ import {
 } from "@/lib/api";
 
 /**
- * 会员中心 — 腾讯开通页风格：黑金 Hero + 套餐选择卡 + 权益对照表 + 订单。
+ * 会员中心：会员状态、套餐选择、权益对照与订单。
  *
  * 渠道由 GET /pay/channels 决定（MOCK 仅测试环境；ALIPAY 走当面付二维码）。
  * 档位简介与权益对照由 GET /pay/tiers、/pay/comparison 下发（app-pay Java 侧维护）。
@@ -313,7 +313,7 @@ export function MembershipView() {
         }
     }, [activeOrder, revokeQr, refresh]);
 
-    const currentTier = membership?.active ? (membership.tier ?? "").toUpperCase() : "";
+    const currentTier = membership?.active ? (membership.tier ?? "").toUpperCase() : "FREE";
     const currentRank = tierRank(currentTier);
     const hasQuote = (code: string) => upgradeQuotes.some((q) => q.skuCode === code);
     const isBlockedProduct = (p: PayProduct) => {
@@ -334,9 +334,13 @@ export function MembershipView() {
                 <p className="mt-8 text-[13px] text-danger">{loadError}</p>
             ) : (
                 <div className="space-y-8">
+                    <header>
+                        <h1 className="text-[24px] font-semibold tracking-tight text-foreground">会员中心</h1>
+                        <p className="mt-1 text-[13px] text-secondary">查看当前会员、选择适合的套餐并管理订单。</p>
+                    </header>
                     <MembershipHero membership={membership} />
 
-                    {/* 套餐选择（腾讯开通卡样式） */}
+                    {/* 套餐选择 */}
                     <PlanCards
                         products={products}
                         quotaCatalog={quotaCatalog}
@@ -347,16 +351,23 @@ export function MembershipView() {
                         disabled={paying}
                     />
                     {selectedProduct && (
-                        <button
-                            type="button"
-                            disabled={paying}
-                            onClick={() => startPurchase(selectedProduct)}
-                            className="btn-pill h-11 w-full bg-gradient-to-r from-amber-300 via-yellow-400 to-amber-300 text-[14px] font-semibold text-zinc-900 shadow-[0_4px_16px_rgba(245,158,11,0.35)] transition-all hover:brightness-105 disabled:opacity-60"
-                        >
-                            {paying
-                                ? "处理中…"
-                                : `开通 ${selectedProduct.title}（${targetTierOf(selectedProduct.code)}）`}
-                        </button>
+                        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border-subtle pt-5">
+                            <div>
+                                <p className="text-[12px] text-secondary">已选择 {selectedProduct.title}</p>
+                                <p className="mt-1 text-[18px] font-semibold text-foreground">
+                                    ¥{formatYuan(upgradeQuotes.find((quote) => quote.skuCode === selectedProduct.code)?.amountCents ?? selectedProduct.priceCents)}
+                                    <span className="ml-2 text-[12px] font-normal text-secondary">{hasQuote(selectedProduct.code) ? "升级补差价" : `${selectedProduct.durationDays} 天`}</span>
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                disabled={paying}
+                                onClick={() => startPurchase(selectedProduct)}
+                                className="h-11 w-full rounded-lg bg-foreground px-6 text-[14px] font-medium text-surface hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60 sm:w-auto"
+                            >
+                                {paying ? "处理中…" : hasQuote(selectedProduct.code) ? "确认升级" : "继续开通"}
+                            </button>
+                        </div>
                     )}
                     {selectedProduct === null && currentRank > 0 && (
                         <p className="text-center text-[12px] text-tertiary">
@@ -409,52 +420,33 @@ export function MembershipView() {
     );
 }
 
-/** 黑金 Hero —— 当前会员状态。 */
+/** 当前会员状态。 */
 function MembershipHero({ membership }: { membership: PayMembership | null }) {
     const tier = membership?.active ? (membership.tier ?? "").toUpperCase() : "";
     const isPaid = tier === "VIP" || tier === "SVIP" || tier === "PROMAX";
     const tierLabel = tier === "PROMAX" ? "ProMax" : tier;
     return (
-        <section className="relative overflow-hidden rounded-[20px] bg-gradient-to-br from-zinc-900 via-zinc-900 to-zinc-800 p-7 sm:p-8">
-            <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-amber-400/10 blur-3xl" />
-            <div className="pointer-events-none absolute -bottom-20 right-24 h-40 w-40 rounded-full bg-amber-500/5 blur-2xl" />
-            <div className="relative flex items-center justify-between">
+        <section className="rounded-xl border border-border bg-surface px-5 py-5 sm:px-6" aria-label="当前会员状态">
+            <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                    <div className="flex items-center gap-2.5">
-                        <Crown className={cn("h-5 w-5", isPaid ? "text-amber-400" : "text-zinc-600")} />
-                        <p className="text-[13px] font-medium tracking-wide text-zinc-400">MindBase 会员</p>
+                    <p className="text-[12px] text-secondary">当前会员</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-3">
+                        <h2 className="text-[20px] font-semibold text-foreground">{isPaid ? `${tierLabel} 会员` : "免费版"}</h2>
+                        {membership?.active && membership.autoRenew && (
+                            <span className="rounded-md bg-accent-soft px-2 py-1 text-[11px] text-accent">自动续费中</span>
+                        )}
                     </div>
-                    {isPaid ? (
-                        <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-                            <span className="bg-gradient-to-r from-amber-200 via-yellow-400 to-amber-200 bg-clip-text text-[26px] font-semibold tracking-tight text-transparent">
-                                {tierLabel} 会员
-                            </span>
-                            {membership?.expireAt && (
-                                <span className="text-[12px] text-zinc-400">
-                                    {new Date(membership.expireAt).toLocaleDateString()} 到期
-                                </span>
-                            )}
-                        </div>
-                    ) : (
-                        <p className="mt-2.5 text-[22px] font-semibold tracking-tight text-zinc-100">
-                            未开通会员
-                        </p>
-                    )}
-                    {!isPaid && (
-                        <p className="mt-1 text-[12px] text-zinc-500">选择下方套餐，开通后配额与权益立即生效</p>
-                    )}
+                    <p className="mt-1 text-[12px] text-secondary">
+                        {isPaid && membership?.expireAt ? `${new Date(membership.expireAt).toLocaleDateString()} 到期` : isPaid ? "会员权益已生效" : "选择套餐后可获得更多额度与权益"}
+                    </p>
                 </div>
-                {membership?.active && membership.autoRenew && (
-                    <span className="rounded-full border border-amber-400/30 px-2.5 py-1 text-[11px] text-amber-300">
-                        自动续费中
-                    </span>
-                )}
+                <Link href="/orders" className="text-[13px] font-medium text-accent hover:underline">查看订单</Link>
             </div>
         </section>
     );
 }
 
-/** 套餐选择卡 —— 横排可选卡，金色选中环；月均价最低的档位标「最划算」。 */
+/** 套餐选择卡：价格与升级报价由服务端提供。 */
 function PlanCards({
     products,
     quotaCatalog,
@@ -474,10 +466,6 @@ function PlanCards({
 }) {
     if (products.length === 0) return null;
     const monthly = (p: PayProduct) => p.priceCents / Math.max(1, p.durationDays) * 30;
-    const bestCode = products.reduce(
-        (best, p) => (monthly(p) < monthly(best) ? p : best),
-        products[0]
-    ).code;
     const targetTier = (code: string) => targetTierOf(code);
     // Credits 提示全部来自后台额度方案（app-pay /pay/ai-quota-plans），页面不再写死倍率。
     const fmtNum = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
@@ -511,14 +499,12 @@ function PlanCards({
                 {products.map((p) => {
                     const quote = quoteFor(p.code);
                     const on = p.code === (selectedCode ?? products[0]?.code) && !isBlocked(p);
-                    const best = p.code === bestCode && !isBlocked(p);
                     const blocked = isBlocked(p);
                     const rank = tierRank(targetTier(p.code));
                     const sameTier = rank === currentRank;
                     const higherTier = rank > currentRank;
                     const payableCents = quote ? quote.amountCents : p.priceCents;
-                    // DB 角标优先（管理台可配「最划算」等）；未配置时保留按价格自动计算的最划算角标。
-                    const badge = (p.badge ?? "").trim() || (best ? "最划算" : "");
+                    const badge = (p.badge ?? "").trim();
                     const highlights = (p.highlights ?? []).filter((h) => h.trim() !== "").slice(0, 3);
                     const description = (p.description ?? "").trim();
                     return (
@@ -526,20 +512,20 @@ function PlanCards({
                             key={p.code}
                             type="button"
                             disabled={disabled || blocked}
+                            aria-pressed={on}
                             onClick={() => onSelect(p.code)}
                             className={cn(
-                                "relative rounded-2xl bg-surface p-5 text-left transition-all",
+                                "relative rounded-xl border bg-surface p-5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
                                 "disabled:opacity-55 disabled:pointer-events-none",
                                 blocked
-                                    ? "ring-1 ring-border-subtle"
+                                    ? "border-border-subtle"
                                     : on
-                                      ? "ring-2 ring-amber-400 shadow-[0_4px_16px_rgba(245,158,11,0.25)]"
-                                      : "ring-1 ring-border hover:ring-border/70",
-                                CARD_SHADOW
+                                      ? "border-accent bg-accent-soft"
+                                      : "border-border hover:border-accent/60",
                             )}
                         >
                             {badge && (
-                                <span className="absolute -top-2.5 left-4 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                                <span className="mb-2 inline-flex rounded-md bg-border-subtle px-2 py-0.5 text-[10px] font-medium text-secondary">
                                     {badge}
                                 </span>
                             )}
@@ -548,7 +534,7 @@ function PlanCards({
                                 {blocked || quote ? (
                                     <span className={cn("rounded-full px-1.5 py-0.5 text-[10px]",
                                         quote
-                                            ? "bg-amber-400/15 text-amber-600"
+                                            ? "bg-accent-soft text-accent"
                                             : "bg-border-subtle text-tertiary")}>
                                         {quote
                                             ? `补差价升级 ¥${formatYuan(quote.amountCents)}`
@@ -580,14 +566,14 @@ function PlanCards({
                                 <ul className="mt-2 space-y-1">
                                     {highlights.map((h) => (
                                         <li key={h} className="flex items-start gap-1.5 text-[11px] leading-snug text-secondary">
-                                            <span className="mt-[5px] h-1 w-1 shrink-0 rounded-full bg-amber-400" />
+                                            <span className="mt-[5px] h-1 w-1 shrink-0 rounded-full bg-accent" />
                                             <span className="line-clamp-1">{h}</span>
                                         </li>
                                     ))}
                                 </ul>
                             )}
                             {on && (
-                                <span className="absolute bottom-4 right-4 grid h-5 w-5 place-items-center rounded-full bg-amber-400 text-zinc-900">
+                                <span className="absolute bottom-4 right-4 grid h-5 w-5 place-items-center rounded-full bg-accent text-white">
                                     <Check className="h-3 w-3" strokeWidth={3} />
                                 </span>
                             )}
@@ -622,7 +608,7 @@ function TierComparison({
             <h2 className="text-[16px] font-semibold text-foreground">权益对照</h2>
             {/* 手机端 4 列表格可横向滑动，避免列挤压 */}
             <div className={cn("mt-3 overflow-x-auto rounded-2xl border border-border bg-surface", CARD_SHADOW)}>
-                <table className="w-full text-[12px]">
+                <table className="w-full min-w-[560px] text-[12px]">
                     <thead>
                         <tr className="border-b border-border text-left text-tertiary">
                             <th className="px-4 py-2.5 font-medium">权益</th>
@@ -631,7 +617,7 @@ function TierComparison({
                                     key={c.key}
                                     className={cn(
                                         "px-4 py-2.5 text-center font-medium",
-                                        c.tier === currentTier && "bg-amber-400/5 text-amber-700"
+                                        c.tier === currentTier && "bg-accent-soft text-accent"
                                     )}
                                 >
                                     {nameOf(c.tier)}
@@ -652,7 +638,7 @@ function TierComparison({
                                             key={c.key}
                                             className={cn(
                                                 "px-4 py-2.5 text-center",
-                                                c.tier === currentTier && "bg-amber-400/5",
+                                                c.tier === currentTier && "bg-accent-soft",
                                                 check && "text-success",
                                                 dash && "text-tertiary",
                                                 !check && !dash && "text-foreground"
@@ -788,7 +774,7 @@ function PayDialog({
                             type="button"
                             onClick={onConfirm}
                             disabled={paying}
-                            className="btn-pill h-8 bg-gradient-to-r from-amber-300 to-yellow-400 px-4 text-[12px] font-semibold text-zinc-900 transition-all hover:brightness-105 disabled:opacity-60"
+                            className="h-8 rounded-lg bg-foreground px-4 text-[12px] font-medium text-surface hover:opacity-85 disabled:opacity-60"
                         >
                             {paying ? "处理中…" : isMock ? "模拟支付" : "生成收款码"}
                         </button>
