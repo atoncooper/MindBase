@@ -3,7 +3,7 @@ import { getRequestContext } from "../../../context/request-context.js";
 import { createLogger } from "../../../logger.js";
 import { hashClientKey, type QuotaService } from "../../../services/quota.js";
 import type { UsageLedgerRepository, UsageRangeResult } from "../../../repository/usage-ledger.js";
-import { addDays, today } from "../../../utils/datetime.js";
+import { addDays, formatDateIn, today } from "../../../utils/datetime.js";
 
 const log = createLogger("QUOTA_ROUTES");
 
@@ -201,7 +201,39 @@ export function registerQuotaRoutes(
 
     try {
       const range = await ledger.listDailyRange(uid, fromDay, toDay);
-      return toHistoryResponse(range, enabled);
+      const response = toHistoryResponse(range, enabled);
+      if (query.include_details !== "1") return response;
+      try {
+        const records = await deps.quota.listUsageDetails(uid, fromDay, toDay, 100);
+        if (!records) return { ...response, details_available: false, details: [] };
+        const fromMs = Date.parse(`${fromDay}T00:00:00Z`) - 86_400_000;
+        const toMs = Date.parse(`${addDays(toDay, 1)}T00:00:00Z`) + 86_400_000;
+        let modelCalls: Awaited<ReturnType<NonNullable<UsageLedgerRepository["listModelCalls"]>>> | undefined;
+        try {
+          const cursorMatch = typeof query.model_before === "string" ? /^(\d{1,16}):([a-zA-Z0-9-]{1,64})$/.exec(query.model_before) : null;
+          const before = cursorMatch ? { startedAt: Number(cursorMatch[1]), id: cursorMatch[2] } : undefined;
+          modelCalls = await ledger.listModelCalls?.(uid, fromMs, toMs, 101, before);
+        } catch (err) {
+          log.warn(`[QUOTA] model calls unavailable: ${err instanceof Error ? err.message : err}`);
+        }
+        const page = modelCalls?.slice(0, 100);
+        const filteredCalls = page?.filter(call => {
+          const day = formatDateIn(new Date(call.startedAt));
+          return day >= fromDay && day <= toDay;
+        });
+        return {
+          ...response,
+          details_available: true,
+          details: records.map(({ uid: _uid, ...record }) => record),
+          model_calls_available: modelCalls !== undefined,
+          model_calls_truncated: (modelCalls?.length ?? 0) > 100,
+          model_calls_next: (modelCalls?.length ?? 0) > 100 && page?.length ? `${page[page.length - 1].startedAt}:${page[page.length - 1].id}` : null,
+          model_calls: (filteredCalls ?? []).map(({ uid: _uid, ...call }) => call),
+        };
+      } catch (err) {
+        log.warn(`[QUOTA] usage details unavailable: ${err instanceof Error ? err.message : err}`);
+        return { ...response, details_available: false, details: [] };
+      }
     } catch (err) {
       // Missing/unreachable ledger must never 5xx the client (summary-only fallback).
       log.warn(

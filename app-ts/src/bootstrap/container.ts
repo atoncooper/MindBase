@@ -215,6 +215,7 @@ import type { QuotaCounterStore } from "../repository/quota.js";
 import { MemoryUsageLedger } from "../repository/memory/usage-ledger.js";
 import { MongoUsageLedger } from "../repository/mongo/usage-ledger.js";
 import type { UsageLedgerRepository } from "../repository/usage-ledger.js";
+import { setModelCallLedger } from "../llm/model-call-observer.js";
 import { MemorySessionSummaryStore } from "../repository/memory/session-summaries.js";
 import type { SessionSummaryRepository } from "../repository/session-summaries.js";
 import { MongoSessionSummaryStore } from "../repository/mongo/session-summaries.js";
@@ -417,6 +418,8 @@ export async function bootstrap() {
   } else {
     log.warn("[BOOT] usage ledger: memory fallback (MONGO__URI not set)");
   }
+  quota.setDetailLedger(usageLedger);
+  setModelCallLedger(usageLedger);
   const reconJob = new UsageReconciliationJob(usageLedger);
   // Prompts load before any service that renders them (quiz generation / agents
   // read from the registry below).

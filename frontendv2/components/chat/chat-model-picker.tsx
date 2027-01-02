@@ -27,7 +27,7 @@ import {
 } from "react";
 import { Boxes, Check, ChevronDown, Loader2 } from "lucide-react";
 import { EffortSlider, REASONING_EFFORT_DEFAULT, reasoningEffortLabel, type ReasoningEffort } from "./effort-slider";
-import { codingPlanApi, type ChatModel, type CodingPlan } from "@/lib/api";
+import { codingPlanApi, quotaApi, type ChatModel, type CodingPlan, type QuotaModelRate } from "@/lib/api";
 
 /** 一次模型选择：默认 / 系统目录模型 / Coding Plan 模型。 */
 export type ChatModelSelection =
@@ -97,6 +97,7 @@ export function ChatModelPicker({
 }) {
     const { loading, plan, defaultPlan, forbidden } = useChatModelPickerContext();
     const [open, setOpen] = useState(false);
+    const [rates, setRates] = useState<QuotaModelRate[]>([]);
     const [tab, setTab] = useState<Tab>("system");
     // 套餐模型列表：null = 还未探测（首次打开 Coding Plan 分组时才回源）。
     const [probedModels, setProbedModels] = useState<string[] | null>(null);
@@ -105,6 +106,15 @@ export function ChatModelPicker({
     // 厂商不提供 /models 时：保留配置的默认模型，只给一条弱提示，不报红。
     const [probeNotice, setProbeNotice] = useState<string | null>(null);
     const rootRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (!open) return;
+        let cancelled = false;
+        void quotaApi.getSummary().then((summary) => {
+            if (!cancelled) setRates(summary.enabled ? summary.models : []);
+        }).catch(() => { if (!cancelled) setRates([]); });
+        return () => { cancelled = true; };
+    }, [open]);
 
     // Esc / 点击外部关闭。
     useEffect(() => {
@@ -242,7 +252,7 @@ export function ChatModelPicker({
                     <div className="border-b border-border-subtle px-3 py-2">
                         <div className="text-[12px] font-medium text-foreground">选择模型</div>
                         <div className="mt-0.5 text-[11px] leading-relaxed text-tertiary">
-                            系统模型走平台网关；Coding Plan 使用你配置的套餐额度
+                            启用额度限制时，系统模型按 token 倍率计量；Coding Plan 使用你配置的套餐额度。
                         </div>
                         {!forbidden && (
                             <div
@@ -309,6 +319,7 @@ export function ChatModelPicker({
 
                                 {models.map((model) => {
                                     const active = !codingPlanValue && model.id === value;
+                                    const rate = rates.find((entry) => entry.model === model.id);
                                     return (
                                         <button
                                             key={model.id}
@@ -338,6 +349,7 @@ export function ChatModelPicker({
                                                         {model.description}
                                                     </span>
                                                 )}
+                                                {rate && <span className="mt-0.5 block text-[11px] text-secondary">参考倍率：输入 ×{rate.inputWeight} · 输出 ×{rate.outputWeight}</span>}
                                             </span>
                                             {active && (
                                                 <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />

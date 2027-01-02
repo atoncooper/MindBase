@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback, memo, useMemo } from "react";
+import Link from "next/link";
 import { Markdown } from "@/components/markdown";
 import {
   ExternalLink,
@@ -752,6 +753,7 @@ function ChatMessage({
             >
               本次消耗 {formatTokenCount(tokenTotal)} tokens
             </span>
+            <Link href="/quota" className="ml-2 text-[11px] text-accent hover:underline">查看额度明细</Link>
           </div>
         )}
 

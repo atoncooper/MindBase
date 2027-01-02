@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { config } from "../config/index.js";
 import { createLogger } from "../logger.js";
 import { resolveTier, resolveTierDetailed, type ResolvedTier } from "../utils/membership.js";
-import { costMicroYuan, type UsagePrices } from "../repository/usage-ledger.js";
+import { costMicroYuan, type UsagePrices, type UsageLedgerRepository } from "../repository/usage-ledger.js";
+import { formatDateIn } from "../utils/datetime.js";
 import type { QuotaCounterStore } from "../repository/quota.js";
 import type { DegradeLevel } from "../utils/degrade.js";
 import {
@@ -419,6 +420,17 @@ export class QuotaService {
   private readonly nowFn: () => Date;
   private readonly tierDetailOf: (uid: string | undefined) => Promise<ResolvedTier>;
   private readonly planCatalog?: AiQuotaPlanProvider;
+  private detailLedger?: Pick<UsageLedgerRepository, "recordDetail" | "listDetails">;
+
+  /** Observability only: attaching a ledger never changes quota decisions. */
+  setDetailLedger(ledger: Pick<UsageLedgerRepository, "recordDetail" | "listDetails">): void {
+    this.detailLedger = ledger;
+  }
+
+  async listUsageDetails(uid: string, fromDay: string, toDay: string, limit: number) {
+    if (!this.detailLedger?.listDetails) return null;
+    return this.detailLedger.listDetails(uid, fromDay, toDay, limit);
+  }
   /** 进程内见过的 Coding Plan 模型 id（Redis 计数键无法枚举，仅作 byModel 的键名候选）。 */
   private readonly externalModelsSeen = new Set<string>();
 
@@ -932,6 +944,14 @@ export class QuotaService {
     const blocked = windows.find((w) => w.limit >= 0 && w.used + cost > w.limit);
     if (blocked) return false;
     await this.addUsage(uid, kind, cost, now);
+    if (this.detailLedger?.recordDetail) {
+      void this.detailLedger.recordDetail({
+        id: randomUUID(), uid, day: formatDateIn(now), timestamp: now.getTime(),
+        purpose: kind, model: "", inputTokens: 0, outputTokens: 0, totalTokens: 0,
+        tokensBreakdownAvailable: false, credits: cost, inputWeight: 0, outputWeight: 0,
+        usageSource: "fixed", billingSource: "platform", operations: n,
+      }).catch((err: unknown) => log.warn("[QUOTA] operation detail write failed: " + (err instanceof Error ? err.message : err)));
+    }
     return true;
   }
 

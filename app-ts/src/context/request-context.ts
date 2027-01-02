@@ -11,6 +11,9 @@ export interface RequestContext {
   requestId: string;
   uid?: string;
   startedAt: number;
+  turnId?: string;
+  sessionId?: string;
+  assistantMessageId?: string;
   /** Optional direct SSE sink (chat route) so long-running tools can emit live frames. */
   emit?: (frame: SseFrame) => void;
 }

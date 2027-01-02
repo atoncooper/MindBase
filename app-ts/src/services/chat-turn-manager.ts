@@ -282,7 +282,7 @@ export class ChatTurnManager {
     let lastCancelCheck = Date.now();
     try {
       await runWithRequestContext(
-        { requestId: input.requestId ?? randomUUID(), uid: input.uid, startedAt: Date.now() },
+        { requestId: input.requestId ?? randomUUID(), uid: input.uid, turnId, sessionId: input.sessionId, startedAt: Date.now() },
         async () => {
           // Step-boundary checkpoint persistence: the agent loop emits a JSON-safe
           // snapshot after every completed ReAct step. Store the latest one on the

@@ -1,15 +1,17 @@
-# usage-logger — Higress Wasm 插件（网关侧用量上报，v0）
+# usage-logger — Higress Wasm 插件（网关侧用量上报）
 
-> 职责与 v0 边界（诚实声明）见 [main.go](main.go) 头部注释：请求头阶段 fire-and-forget 上报
-> 归因元数据（x-uid / X-Request-Id / path / model）到主 app `/internal/ai-usage`，
-> 与 backend 的 credential_usage 双账本对账；token 级数据由 ai-statistics 指标承接。
+> 请求头阶段上报请求；响应结束后，如果非流式 JSON 或 SSE 中含完整 usage，
+> 同一请求 ID 更新网关账本的 Token 数据。供应商未返回 usage、连接中断、
+> 超过解析缓冲限制或异步上报失败时，数据仍标记为缺失。
+> 插件不持久化提示词或响应正文，须确认插件已部署且上报接口可达。
+> 若 app-ts 配置了 `quota.gatewayUsageToken`，插件配置中的 `usageToken` 必须匹配；该值属于密钥，须通过部署环境的秘密管理配置。
 
 ## 构建（产物不入库）
 
 Higress Wasm 插件用 TinyGo 编译（产物 `*.wasm` 已 gitignore，不提交二进制）：
 
 ```bash
-tinygo build -o usage-logger.wasm -scheduler=none -target=wasi ./main.go
+tinygo build -o usage-logger.wasm -scheduler=none -target=wasi .
 ```
 
 ## 加载
